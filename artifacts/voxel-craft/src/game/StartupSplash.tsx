@@ -40,7 +40,7 @@ export default function StartupSplash() {
   return createPortal(
     <div className="startup-splash" role="status" aria-live="polite">
       <div className="startup-splash-title">TipeTek</div>
-      <div className="startup-splash-caption">RESSOURCEN WERDEN GELADEN</div>
+      <div className="startup-splash-caption">TipeCraft is loading recources</div>
       <div className="startup-splash-track" aria-hidden="true">
         <span />
       </div>

@@ -6,7 +6,7 @@ Use captured build logs to diagnose failed Expo Launch store publishes.
 
 Read this reference when an App Store or Google Play publish through Expo Launch fails or the user asks why it failed. Google Play availability is determined by the Expo skill's publishing guidance, not this diagnostic reference. For web deployment failures, use the deployment skill instead.
 
-Do not run or suggest EAS CLI commands. Replit owns the build and submission flow; Agent may read diagnostics and fix project files, but the user retries from the Publish pane.
+Do not run or suggest EAS CLI commands. Replit owns the build and submission flow; Agent may read diagnostics and fix project files, and the user starts Expo Launch from the Publish pane after any required republish of changed project files.
 
 ## `getExpoLaunchLogs()`
 
@@ -84,11 +84,21 @@ Each launch contains:
    for the captured error, preserving the standard's behavior and security
    requirements. Do not turn account, signing, provider or user-action failures
    into app nonconformance or run unrelated conversion checks.
-5. If a repair changes app source, dependencies, configuration or upload contents,
-   follow the Expo skill's republish order before the user starts Expo Launch
-   again. For other repairs, the user retries from the Publish pane. If the
-   upload failure remains unresolved, use the support handoff below instead of
-   prescribing an unchanged retry.
+5. If a verified repair changes app source, dependencies, configuration or
+   upload contents, follow the Expo skill's republish order and the
+   `deployment` skill's publishing rules before the user starts Expo Launch
+   again. Because Expo Launch builds from the published Replit source
+   checkpoint, when the user must initiate publishing, call
+   `SuggestUserAction({ action: "deploy", message: "Republish the Replit app before starting Expo Launch again." })`
+   so the user gets the Publish action card even if they only asked to fix the
+   failure, then tell them to start Expo Launch from Publish after that
+   republish succeeds. Do not call `SuggestUserAction({ action: "deploy", ... })`
+   when the repair is unverified, blocked on another unresolved issue or
+   signing or account prerequisite, or did not change app source,
+   dependencies, configuration or upload contents. For non-code repairs that
+   changed none of those inputs, the user retries directly from the Publish
+   pane. If an upload failure remains unresolved, use the support handoff
+   below instead of prescribing an unchanged retry.
 
 Do not print the complete log stream at once because long output is truncated. If the actionable error is not in the final 7,000 characters, rerun the call with earlier windows such as `logs.slice(-14000, -7000)`.
 

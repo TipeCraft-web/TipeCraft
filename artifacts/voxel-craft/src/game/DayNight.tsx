@@ -7,7 +7,7 @@ interface Props {
   dayTimeRef:   React.MutableRefObject<number>;
 }
 
-const DAY_LENGTH_SECONDS = 20 * 60;
+const DAY_LENGTH_SECONDS = 20  * 60;
 const DAY_SPEED = 1 / DAY_LENGTH_SECONDS;
 
 const SKY_NIGHT   = new THREE.Color(0x111a30);

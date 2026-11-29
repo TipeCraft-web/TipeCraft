@@ -1,5 +1,5 @@
 import { useRef, useEffect, useLayoutEffect, useMemo } from 'react';
-import { useFrame } from '@react-three/fiber';
+import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import {
   worldManager,
@@ -9,7 +9,9 @@ import { getAtlas } from './textures';
 import { buildChunkGeometryData, type ChunkGeometryData } from './chunkMeshing';
 import type { ChunkBuildResponse, ChunkBuildTask } from './chunkWorkerProtocol';
 
-const MAX_SYNC_CHUNKS_PER_FRAME = 1;
+const MAX_SYNC_CHUNKS_PER_FRAME = 2;
+// Zeitbudget pro Frame für GPU-Uploads während des Spielens (in Millisekunden)
+const FRAME_UPLOAD_BUDGET_MS = 4.0;
 
 export interface BreakingState {
   active: boolean;
@@ -75,9 +77,9 @@ interface ActiveChunkJob {
 
 interface ChunkWorkerSlot {
   worker: Worker;
-  busy: boolean;
+  inFlight: number;
   failed: boolean;
-  job: ActiveChunkJob | null;
+  jobs: Map<number, ActiveChunkJob>;
 }
 
 interface CompletedChunkJob {
@@ -129,12 +131,14 @@ function addChunkMeshes(
   if (opaque) {
     const mesh = new THREE.Mesh(opaque, opaqueMaterial);
     mesh.receiveShadow = true;
+    mesh.matrixAutoUpdate = false; // Statische Chunks brauchen keine Matrix-Neuberechnung pro Frame
     group.add(mesh);
     entry.opaque = mesh;
   }
   const transparent = createGeometry(data.transparent);
   if (transparent) {
     const mesh = new THREE.Mesh(transparent, transparentMaterial);
+    mesh.matrixAutoUpdate = false;
     group.add(mesh);
     entry.transparent = mesh;
   }
@@ -161,19 +165,26 @@ export default function World({
   onWorldLoadProgress,
   onWorldReady,
 }: WorldProps) {
+  const { camera } = useThree();
   const groupRef = useRef<THREE.Group>(null);
   const chunkMap = useRef<Map<string, ChunkEntry>>(new Map());
   const lastLoadProgressRef = useRef(-1);
   const readyWorldRevisionRef = useRef(-1);
-  const chunkLoadOrder = useMemo(() => {
-    const offsets: { x: number; z: number }[] = [];
+  const camDirRef = useRef(new THREE.Vector3(0, 0, -1));
+
+  // Basis-Spiralreihenfolge + vorberechnete Distanzen für schnelle Blickrichtungs-Sortierung
+  const chunkOffsets = useMemo(() => {
+    const offsets: { x: number; z: number; distSq: number; invDist: number }[] = [];
     for (let x = -viewDistance; x <= viewDistance; x++) {
-      for (let z = -viewDistance; z <= viewDistance; z++) offsets.push({ x, z });
+      for (let z = -viewDistance; z <= viewDistance; z++) {
+        const distSq = x * x + z * z;
+        const dist = Math.sqrt(distSq);
+        offsets.push({ x, z, distSq, invDist: dist > 0 ? 1 / dist : 0 });
+      }
     }
-    return offsets.sort((a, b) =>
-      a.x * a.x + a.z * a.z - b.x * b.x - b.z * b.z || a.x - b.x || a.z - b.z
-    );
+    return offsets.sort((a, b) => a.distSq - b.distSq || a.x - b.x || a.z - b.z);
   }, [viewDistance]);
+
   const crackMeshRef = useRef<THREE.Mesh>(null);
   const crackMaterialRef = useRef<THREE.MeshBasicMaterial>(null);
   const crackTextures = useMemo(
@@ -203,9 +214,7 @@ export default function World({
   const dirtyQueueRef = useRef(new Set<string>());
   const nextJobIdRef = useRef(0);
   const currentRevisionRef = useRef(worldRevision);
-  const currentViewDistanceRef = useRef(viewDistance);
   currentRevisionRef.current = worldRevision;
-  currentViewDistanceRef.current = viewDistance;
 
   const buildChunkLocally = (job: ActiveChunkJob) => {
     if (job.revision !== currentRevisionRef.current || !groupRef.current) return;
@@ -245,24 +254,26 @@ export default function World({
     workerSetupCompleteRef.current = false;
     const slots: ChunkWorkerSlot[] = [];
     if (typeof Worker !== 'undefined') {
-      const hardwareThreads = typeof navigator === 'undefined' ? 2 : navigator.hardwareConcurrency || 2;
-      const workerCount = Math.max(1, Math.min(3, hardwareThreads - 1));
+      // Mehr CPU-Kerne nutzen (bis zu 8 Worker parallel)
+      const hardwareThreads = typeof navigator === 'undefined' ? 4 : navigator.hardwareConcurrency || 4;
+      const workerCount = Math.max(2, Math.min(8, hardwareThreads - 1));
 
       for (let index = 0; index < workerCount; index++) {
         try {
           const worker = new Worker(new URL('./chunkWorker.ts', import.meta.url), { type: 'module' });
-          const slot: ChunkWorkerSlot = { worker, busy: false, failed: false, job: null };
+          const slot: ChunkWorkerSlot = { worker, inFlight: 0, failed: false, jobs: new Map() };
           slots.push(slot);
 
           worker.onmessage = (event: MessageEvent<ChunkBuildResponse>) => {
-            const job = slot.job;
-            slot.busy = false;
-            slot.job = null;
+            const response = event.data;
+            const job = slot.jobs.get(response.jobId);
+            if (job) {
+              slot.jobs.delete(response.jobId);
+              slot.inFlight = Math.max(0, slot.inFlight - 1);
+            }
             if (!job) return;
             if (pendingJobsRef.current.get(job.key) !== job.jobId) return;
 
-            const response = event.data;
-            if (response.jobId !== job.jobId || response.key !== job.key) return;
             if ('error' in response) {
               pendingJobsRef.current.delete(job.key);
               console.error(`Chunk worker failed for ${job.key}: ${response.error}`);
@@ -281,12 +292,14 @@ export default function World({
             console.error('Chunk worker crashed; falling back to main-thread generation.', event.message);
             slot.failed = true;
             slot.worker.terminate();
-            const job = slot.job;
-            slot.busy = false;
-            slot.job = null;
-            if (job && pendingJobsRef.current.get(job.key) === job.jobId) {
-              pendingJobsRef.current.delete(job.key);
-              buildChunkLocally(job);
+            const failedJobs = Array.from(slot.jobs.values());
+            slot.jobs.clear();
+            slot.inFlight = 0;
+            for (const job of failedJobs) {
+              if (pendingJobsRef.current.get(job.key) === job.jobId) {
+                pendingJobsRef.current.delete(job.key);
+                buildChunkLocally(job);
+              }
             }
           };
         } catch (error) {
@@ -329,8 +342,12 @@ export default function World({
     for (const key of worldManager.dirtyChunks) dirtyQueueRef.current.add(key);
     worldManager.dirtyChunks.clear();
 
-    const completed = completedJobsRef.current.shift();
-    if (completed) {
+    // 1. Fertige Worker-Ergebnisse hochladen:
+    // Während des Ladebildschirms (isWorldLoading) ALLE fertigen Chunks sofort hochladen!
+    // Im Spiel selbst mit Zeitbudget (4ms), damit die Framerate stabil bei 60+ FPS bleibt.
+    const uploadStart = performance.now();
+    while (completedJobsRef.current.length > 0) {
+      const completed = completedJobsRef.current.shift()!;
       const { job, response } = completed;
       if (pendingJobsRef.current.get(job.key) === job.jobId) {
         pendingJobsRef.current.delete(job.key);
@@ -354,8 +371,12 @@ export default function World({
           }
         }
       }
+      if (!isWorldLoading && performance.now() - uploadStart >= FRAME_UPLOAD_BUDGET_MS) {
+        break;
+      }
     }
 
+    // 2. Zu weit entfernte Chunks aufräumen
     for (const key of Array.from(chunkMap.current.keys())) {
       const [cxStr, czStr] = key.split(',');
       const cx = Number(cxStr), cz = Number(czStr);
@@ -364,7 +385,15 @@ export default function World({
       }
     }
 
-    const nextJobKey = (): string | null => {
+    // 3. Offene Chunks sammeln und nach Blickrichtung priorisieren
+    camera.getWorldDirection(camDirRef.current);
+    const dirX = camDirRef.current.x;
+    const dirZ = camDirRef.current.z;
+
+    const getOrderedKeysToLoad = (limit: number): string[] => {
+      const result: string[] = [];
+
+      // Dirty Chunks (z. B. Block abgebaut/platziert) haben immer höchste Priorität
       for (const key of dirtyQueueRef.current) {
         if (pendingJobsRef.current.has(key)) continue;
         const [cxStr, czStr] = key.split(',');
@@ -373,18 +402,60 @@ export default function World({
           dirtyQueueRef.current.delete(key);
           continue;
         }
-        return key;
+        result.push(key);
+        if (result.length >= limit) return result;
       }
-      for (const offset of chunkLoadOrder) {
-        const key = getChunkKey(pcx + offset.x, pcz + offset.z);
-        if (!chunkMap.current.has(key) && !pendingJobsRef.current.has(key)) return key;
+
+      // Fehlende Chunks sammeln und nach Distanz + Blickrichtung bewerten
+      const candidates: { key: string; score: number }[] = [];
+      for (let i = 0; i < chunkOffsets.length; i++) {
+        const offset = chunkOffsets[i];
+        const cx = pcx + offset.x;
+        const cz = pcz + offset.z;
+        const key = getChunkKey(cx, cz);
+        if (chunkMap.current.has(key) || pendingJobsRef.current.has(key)) continue;
+
+        // Dot-Product: +1 direkt vor dem Spieler, -1 hinter dem Spieler
+        const dot = (offset.x * dirX + offset.z * dirZ) * offset.invDist;
+        // Chunks direkt vor dem Spieler erhalten einen starken Prioritäts-Bonus
+        const score = offset.distSq - dot * 12;
+        candidates.push({ key, score });
+
+        // Wir brauchen nicht alle 300+ Kandidaten sortieren, die nächsten 48 reichen völlig
+        if (candidates.length >= 48) break;
       }
-      return null;
+
+      candidates.sort((a, b) => a.score - b.score);
+      for (let i = 0; i < candidates.length && result.length < limit; i++) {
+        result.push(candidates[i].key);
+      }
+      return result;
     };
 
-    const dispatchJob = (slot: ChunkWorkerSlot, key: string) => {
+    const availableWorkers = workerSlotsRef.current.filter(slot => !slot.failed);
+
+    const dispatchJob = (key: string) => {
       const [cxStr, czStr] = key.split(',');
       const cx = Number(cxStr), cz = Number(czStr);
+
+      // Räumliche Worker-Affinität: Derselbe Chunk-Bereich landet beim selben Worker,
+      // sodass bereits gecachte Nachbar-Chunks im Worker wiederverwendet werden!
+      const preferredIdx = (((cx * 31 + cz) % availableWorkers.length) + availableWorkers.length) % availableWorkers.length;
+      let targetSlot = availableWorkers[preferredIdx];
+
+      // Falls der bevorzugte Worker voll ist (max. 2 Jobs gleichzeitig in der Pipeline),
+      // nimm den Worker mit den wenigsten aktiven Jobs
+      if (targetSlot.inFlight >= 2) {
+        let minLoad = targetSlot.inFlight;
+        for (let i = 0; i < availableWorkers.length; i++) {
+          if (availableWorkers[i].inFlight < minLoad) {
+            minLoad = availableWorkers[i].inFlight;
+            targetSlot = availableWorkers[i];
+          }
+        }
+      }
+      if (targetSlot.inFlight >= 2) return false;
+
       const job: ActiveChunkJob = {
         jobId: ++nextJobIdRef.current,
         key,
@@ -400,37 +471,40 @@ export default function World({
         renderMinY: worldManager.getChunkRenderMinY(cx, cz),
         chunks,
       };
-      slot.busy = true;
-      slot.job = job;
+
+      targetSlot.inFlight++;
+      targetSlot.jobs.set(job.jobId, job);
       pendingJobsRef.current.set(key, job.jobId);
       dirtyQueueRef.current.delete(key);
 
       try {
-        slot.worker.postMessage(task, chunks.map(chunk => chunk.data.buffer as ArrayBuffer));
+        targetSlot.worker.postMessage(task, chunks.map(chunk => chunk.data.buffer as ArrayBuffer));
+        return true;
       } catch (error) {
-        slot.busy = false;
-        slot.job = null;
+        targetSlot.inFlight = Math.max(0, targetSlot.inFlight - 1);
+        targetSlot.jobs.delete(job.jobId);
         pendingJobsRef.current.delete(key);
         console.error('Unable to send chunk data to a worker; using main-thread generation.', error);
         buildChunkLocally(job);
+        return true;
       }
     };
 
     if (workerSetupCompleteRef.current) {
-      const availableWorkers = workerSlotsRef.current.filter(slot => !slot.failed);
       if (availableWorkers.length > 0) {
-        const maxOutstandingJobs = availableWorkers.length + 1;
-        for (const slot of availableWorkers) {
-          if (pendingJobsRef.current.size >= maxOutstandingJobs) break;
-          if (slot.busy) continue;
-          const key = nextJobKey();
-          if (!key) break;
-          dispatchJob(slot, key);
+        // Jeder Worker darf bis zu 2 Jobs in der Pipeline halten (kein Leerlauf!)
+        const maxOutstandingJobs = availableWorkers.length * 2;
+        const capacity = maxOutstandingJobs - pendingJobsRef.current.size;
+        if (capacity > 0) {
+          const keysToLoad = getOrderedKeysToLoad(capacity);
+          for (let i = 0; i < keysToLoad.length; i++) {
+            if (!dispatchJob(keysToLoad[i])) break;
+          }
         }
       } else {
-        for (let built = 0; built < MAX_SYNC_CHUNKS_PER_FRAME; built++) {
-          const key = nextJobKey();
-          if (!key) break;
+        const keysToLoad = getOrderedKeysToLoad(MAX_SYNC_CHUNKS_PER_FRAME);
+        for (let i = 0; i < keysToLoad.length; i++) {
+          const key = keysToLoad[i];
           const [cxStr, czStr] = key.split(',');
           const job: ActiveChunkJob = {
             jobId: ++nextJobIdRef.current,
@@ -498,3 +572,4 @@ export default function World({
     </>
   );
 }
+

@@ -20,7 +20,7 @@ Flat `src/` at repo root → move under `client/src/`, add `server/` +
 | Base44 | Replit |
 | --- | --- |
 | `base44.entities.*` | `javascript_database` + drizzle + `/api/*` routes |
-| `base44.auth.*` | `javascript_log_in_with_replit` blueprint |
+| `base44.auth.*` | `replit-auth` skill if installed; see Auth rule in SKILL.md |
 | `InvokeLLM` / `GenerateImage` / `ExtractDataFromUploadedFile` | AI Integrations (OpenAI) |
 | `UploadFile` | `javascript_object_storage` blueprint |
 | `SendEmail` / `SendSMS` | `integrations` skill (or the `## Integrations` guidance in your instructions), else stub |
@@ -28,10 +28,12 @@ Flat `src/` at repo root → move under `client/src/`, add `server/` +
 
 ## Cleanup
 
-Drop `@base44/sdk` + `@base44/vite-plugin`. Delete
-`base44Client.js`, `entities.js`, `integrations.js`, `app-params.js`,
-`NavigationTracker.jsx`, `VisualEditAgent.jsx`,
-`UserNotRegisteredError.jsx`.
+Drop `@base44/vite-plugin`. Delete `entities.js`, `integrations.js`,
+`NavigationTracker.jsx`, `VisualEditAgent.jsx`.
+
+Once `base44.auth.*` is replaced, also drop `@base44/sdk` and delete
+`base44Client.js`, `app-params.js`, and `UserNotRegisteredError.jsx`.
+If login was kept as-is, leave them in place; the imported login needs them.
 
 ## First message
 

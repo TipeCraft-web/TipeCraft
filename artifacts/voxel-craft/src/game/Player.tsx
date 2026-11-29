@@ -24,7 +24,7 @@ const GRAVITY        = 22;
 const PLAYER_H       = 1.8;
 const PLAYER_W       = 0.58;
 const EYE_H          = 1.6;
-const MAX_REACH_CREATIVE = 6;
+const MAX_REACH_CREATIVE = 8;
 const MAX_REACH_SURVIVAL = 4;
 
 interface PlayerProps {

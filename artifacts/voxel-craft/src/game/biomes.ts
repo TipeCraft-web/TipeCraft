@@ -34,7 +34,7 @@ export interface BiomeDef {
 
 export const BIOME_DEFS: Record<Biome, BiomeDef> = {
   [Biome.PLAINS]: {
-    name: 'Plains', baseHeight: 12, heightVariation: 4,
+    name: 'Plains', baseHeight: 20, heightVariation: 10,
     surfaceBlock: BlockType.GRASS, subSurfaceBlock: BlockType.DIRT, underBlock: BlockType.STONE,
     seaFillBlock: BlockType.WATER, treeDensity: 0.01, treeLog: BlockType.OAK_LOG,
     treeLeaf: BlockType.LEAF, treeTrunkMin: 0, treeTrunkMax: 3, treeLeafRadius: 2,
@@ -55,7 +55,7 @@ export const BIOME_DEFS: Record<Biome, BiomeDef> = {
     snowCap: false, sandDesert: true, color: '#F4D04E',
   },
   [Biome.OCEAN]: {
-    name: 'Ocean', baseHeight: 19, heightVariation: 3,
+    name: 'Ocean', baseHeight: 22, heightVariation: 3,
     surfaceBlock: BlockType.GRAVEL, subSurfaceBlock: BlockType.GRAVEL, underBlock: BlockType.STONE,
     seaFillBlock: BlockType.WATER, treeDensity: 0, treeLog: BlockType.STONE,
     treeLeaf: BlockType.STONE, treeTrunkMin: 0, treeTrunkMax: 0, treeLeafRadius: 0,

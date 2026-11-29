@@ -22,7 +22,10 @@ Security reasoning:
    `shared/schema.ts`, `IStorage` in `server/storage.ts`, routes
    under `/api/*`, then `npm run db:push`.
 
-2. **Auth:** `javascript_log_in_with_replit` blueprint (Replit Auth).
+2. **Auth:** If `.local/skills/replit-auth/SKILL.md` exists, follow it.
+   Otherwise keep the imported login working as-is and tell the user
+   that moving login to Replit is a separate follow-up; don't search for
+   an installer or claim the project can't use Replit Auth.
    If the user explicitly asks for Clerk, use the `clerk-auth` skill.
    Never hand-roll cookie sessions or design login/signup/reset forms.
    Don't use the strings "Replit" or "Replit Auth" in UI; just "Log in".
