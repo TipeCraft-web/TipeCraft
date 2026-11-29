@@ -16,7 +16,7 @@ export const WORLD_HEIGHT = WORLD_MAX_Y - WORLD_MIN_Y + 1;
 export const WORLD_BORDER_LIMIT = 16_777_216;
 export const DEFAULT_CHUNK_RENDER_MIN_Y = 24;
 export const SEA_LEVEL = 62;
-export const FAR_LANDS_START = 250_000;
+export const FAR_LANDS_START = 2_000_000;
 
 export type WorldType = 'normal' | 'superflat';
 export type ChunkData = Uint8Array;
@@ -104,7 +104,7 @@ interface ColumnSample {
 function sampleColumn(wx: number, wz: number): ColumnSample {
   const farDist = Math.max(Math.abs(wx), Math.abs(wz));
   if (farDist >= FAR_LANDS_START) {
-    const scale = 1 + (farDist - FAR_LANDS_START) * 0.08;
+    const scale = 1 + (farDist - FAR_LANDS_START) * 0.8;
     const n1 = contNoise(wx * 0.002 * scale, wz * 0.002 * scale);
     const n2 = weirdnessNoise(wx * 0.005 * scale, wz * 0.005 * scale);
     const height = Math.max(20, Math.min(220, Math.floor(95 + n1 * 70 + n2 * 45)));
@@ -146,19 +146,19 @@ function sampleColumn(wx: number, wz: number): ColumnSample {
     smoothStep((-0.05 - eros) * 2.2) *
     smoothStep((pv + 0.15) * 1.4);
 
-  // Hügeligeres, abwechslungsreiches Basis-Terrain (sanfte Kuppen, Täler & mittelhohe Hügel)
+  // Hügeligeres, kontinuierliches Gelände (ohne Biom-Abhängigkeit -> keine harten Biom-Kanten!)
   const rollingHills =
-    detailNoise(wx * 0.0055 + 17.3, wz * 0.0055 - 29.4) * 9.5 +
-    detailNoise(wx * 0.013, wz * 0.013) * 4.8 +
-    detailNoise(wx * 0.032, wz * 0.032) * 1.4;
+    detailNoise(wx * 0.0048 + 17.3, wz * 0.0048 - 29.1) * 11.5 +
+    detailNoise(wx * 0.0115, wz * 0.0115) * 5.8 +
+    detailNoise(wx * 0.028, wz * 0.028) * 2.1;
 
   const mediumHills =
-    smoothStep((-0.15 - eros) * 1.6) *
-    smoothStep((pv + 0.2) * 1.2) *
+    smoothStep((0.18 - eros) * 2.0) *
+    smoothStep((pv + 0.35) * 1.2) *
     16;
 
   const plainsHeight =
-    69 +
+    70 +
     cont * 12 +
     (1 - eros) * 10 +
     pv * 8 +
@@ -226,6 +226,10 @@ function sampleColumn(wx: number, wz: number): ColumnSample {
     isRiver,
     isMountain: biome === Biome.MOUNTAINS || mountainScore > 0.45,
   };
+}
+
+export function getBiomeAt(wx: number, wz: number): Biome {
+  return sampleColumn(Math.floor(wx), Math.floor(wz)).biome;
 }
 
 const BIOME_STRUCTURES: Record<Biome, StructureKey[]> = {
@@ -373,7 +377,7 @@ function generateChunk(cx: number, cz: number, worldType: WorldType): ChunkData 
     for (let gx = 0; gx < gridX; gx++) {
       const wx = originX + gx * 2;
       const farDist = Math.max(Math.abs(wx), Math.abs(wz));
-      const fScale = farDist >= FAR_LANDS_START ? 1 + (farDist - FAR_LANDS_START) * 0.08 : 1;
+      const fScale = farDist >= FAR_LANDS_START ? 1 + (farDist - FAR_LANDS_START) * 0.8 : 1;
 
       for (let gy = 0; gy < gridYCount; gy++) {
         const wy = minGridY + gy * 4;
@@ -835,6 +839,7 @@ class WorldManager {
       if (y <= WORLD_MIN_Y || y > WORLD_MAX_Y) continue;
 
       const current = this.getBlock(x, y, z);
+      const curLevel = getWaterLevel(current);
       const above = this.getBlock(x, y + 1, z);
       const aboveIsWater = isWaterBlock(above);
       const below = this.getBlock(x, y - 1, z);

@@ -740,6 +740,32 @@ export function isLightEmitting(type: BlockType): boolean {
     type === BlockType.LAVA || type === BlockType.MAGMA || type === BlockType.SOUL_FIRE;
 }
 
+export function getBlockLightEmission(type: BlockType): number {
+  switch (type) {
+    case BlockType.GLOWSTONE:
+    case BlockType.SEA_LANTERN:
+    case BlockType.LANTERN:
+    case BlockType.SHROOMLIGHT:
+    case BlockType.JACK_O_LANTERN:
+    case BlockType.BEACON:
+    case BlockType.LAVA:
+      return 15;
+    case BlockType.RESPAWN_ANCHOR:
+    case BlockType.SOUL_FIRE:
+      return 12;
+    case BlockType.CRYING_OBSIDIAN:
+    case BlockType.REDSTONE_ORE:
+    case BlockType.ENCHANTING_TABLE:
+      return 9;
+    case BlockType.MAGMA:
+    case BlockType.AMETHYST_CLUSTER:
+    case BlockType.SCULK_CATALYST:
+      return 7;
+    default:
+      return 0;
+  }
+}
+
 export const HOTBAR_CREATIVE: BlockType[] = [
   BlockType.GRASS, BlockType.STONE, BlockType.PLANKS, BlockType.SAND,
   BlockType.COBBLESTONE, BlockType.GRAVEL, BlockType.OAK_LOG, BlockType.GLASS,
@@ -750,3 +776,4 @@ export const HOTBAR_SURVIVAL: BlockType[] = [
   BlockType.DIRT, BlockType.STONE, BlockType.PLANKS, BlockType.COBBLESTONE,
   BlockType.AIR, BlockType.AIR, BlockType.AIR, BlockType.AIR, BlockType.AIR,
 ];
+

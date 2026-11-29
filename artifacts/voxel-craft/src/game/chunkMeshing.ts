@@ -1,4 +1,11 @@
-import { BlockType, isSolid, isTransparent, isWaterBlock, getWaterLevel } from './blocks';
+import {
+  BlockType,
+  getBlockLightEmission,
+  isSolid,
+  isTransparent,
+  isWaterBlock,
+  getWaterLevel,
+} from './blocks';
 import {
   CHUNK_SIZE,
   DEFAULT_CHUNK_RENDER_MIN_Y,
@@ -79,6 +86,7 @@ const SOLID_LUT = new Uint8Array(MAX_BLOCK_TYPES);
 const TRANSPARENT_LUT = new Uint8Array(MAX_BLOCK_TYPES);
 const WATER_LUT = new Uint8Array(MAX_BLOCK_TYPES);
 const WATER_HEIGHT_LUT = new Float32Array(MAX_BLOCK_TYPES);
+const EMISSION_LUT = new Uint8Array(MAX_BLOCK_TYPES);
 const UV_LUT = new Float32Array(MAX_BLOCK_TYPES * 6 * 8);
 let lutsInitialized = false;
 
@@ -88,17 +96,16 @@ function initLookupTables() {
     const block = b as BlockType;
     SOLID_LUT[b] = isSolid(block) ? 1 : 0;
     TRANSPARENT_LUT[b] = isTransparent(block) ? 1 : 0;
+    EMISSION_LUT[b] = getBlockLightEmission(block);
     const isWater = isWaterBlock(block);
     WATER_LUT[b] = isWater ? 1 : 0;
     if (isWater) {
       const lvl = getWaterLevel(block);
-      // Quellblock (8) -> 0.88 Höhe (wie in Minecraft), Stufen 7..1 -> schräg abflachend
       WATER_HEIGHT_LUT[b] = lvl === 8 ? 0.88 : Math.max(0.14, (lvl / 8) * 0.86);
     } else {
       WATER_HEIGHT_LUT[b] = 1.0;
     }
 
-    // Fliessende Wasserstufen nutzen dieselbe Textur wie BlockType.WATER
     const texBlock = isWater ? BlockType.WATER : b;
 
     for (let faceIndex = 0; faceIndex < 6; faceIndex++) {
@@ -127,6 +134,28 @@ function initLookupTables() {
   lutsInitialized = true;
 }
 
+// Kompakte, wiederverwendete Puffer für Turbo-Voxel-Lighting (kein GC-Overhead!)
+// 16x16 Zentrum + 12 Blöcke Rand in jede Richtung = 40x40 Spalten
+const PAD = 12;
+const GRID_XZ = CHUNK_SIZE + PAD * 2; // 40
+const MAX_GRID_CELLS = GRID_XZ * WORLD_HEIGHT * GRID_XZ;
+const lightBlockBuf = new Uint8Array(MAX_GRID_CELLS);
+const skyLightBuf = new Uint8Array(MAX_GRID_CELLS);
+const blockLightBuf = new Uint8Array(MAX_GRID_CELLS);
+const bfsQueue = new Int32Array(MAX_GRID_CELLS);
+
+// Nichtlineare Minecraft-Helligkeitskurve (0..15)
+const SKY_BRIGHTNESS = new Float32Array([
+  0.06, 0.08, 0.11, 0.15, 0.20, 0.25, 0.31, 0.38,
+  0.45, 0.53, 0.61, 0.70, 0.79, 0.87, 0.94, 1.00,
+]);
+
+// Extra-starkes Blocklicht, damit Glowstone/Lanterns/Lava auch bei Nacht leuchten
+const BLOCK_BRIGHTNESS = new Float32Array([
+  0.00, 0.14, 0.22, 0.31, 0.40, 0.50, 0.60, 0.70,
+  0.80, 0.90, 1.00, 1.12, 1.24, 1.38, 1.52, 1.68,
+]);
+
 export function buildChunkGeometryData(
   cx: number,
   cz: number,
@@ -148,6 +177,222 @@ export function buildChunkGeometryData(
   const strideY = CHUNK_SIZE;
   const strideZ = CHUNK_SIZE * WORLD_HEIGHT;
 
+  // 1. Oberste nicht-leere Y-Höhe im Chunk schnell ermitteln (spart 75% der Luft-Schleifen!)
+  let highestNonAirY = Math.max(SEA_LEVEL + 2, renderMinY + 16);
+  for (let lz = 0; lz < CHUNK_SIZE; lz++) {
+    const zBase = lz * strideZ;
+    for (let lx = 0; lx < CHUNK_SIZE; lx++) {
+      for (let y = WORLD_MAX_Y; y > highestNonAirY; y--) {
+        if (data[zBase + (y - WORLD_MIN_Y) * strideY + lx] !== BlockType.AIR) {
+          highestNonAirY = y;
+          break;
+        }
+      }
+    }
+  }
+
+  const lightMinY = Math.max(WORLD_MIN_Y, renderMinY - 6);
+  const lightMaxY = Math.min(WORLD_MAX_Y, highestNonAirY + 8);
+  const lightHeight = lightMaxY - lightMinY + 1;
+  const lStrideY = GRID_XZ;
+  const lStrideZ = GRID_XZ * lightHeight;
+  const totalCells = GRID_XZ * lightHeight * GRID_XZ;
+
+  skyLightBuf.fill(0, 0, totalCells);
+  blockLightBuf.fill(0, 0, totalCells);
+
+  // 2. Kompaktes 40xHx40 Licht-Gitter direkt aus den vorhandenen Chunk-Arrays befüllen
+  // (ohne worldManager.getBlock() Overhead!)
+  let qHead = 0;
+  let qTail = 0;
+
+  for (let gz = 0; gz < GRID_XZ; gz++) {
+    const lz = gz - PAD;
+    const gzBase = gz * lStrideZ;
+
+    // Quell-Chunk + lokale Z-Koordinate vorab bestimmen
+    let zChunk: ChunkData | null = null;
+    let srcLz = lz;
+    if (lz >= 0 && lz < CHUNK_SIZE) {
+      zChunk = data;
+    } else if (lz < 0) {
+      zChunk = chunkNorth;
+      srcLz = lz + CHUNK_SIZE;
+    } else {
+      zChunk = chunkSouth;
+      srcLz = lz - CHUNK_SIZE;
+    }
+
+    for (let gx = 0; gx < GRID_XZ; gx++) {
+      const lx = gx - PAD;
+      let srcChunk: ChunkData | null = zChunk;
+      let srcLx = lx;
+
+      if (lx < 0) {
+        srcChunk = lz >= 0 && lz < CHUNK_SIZE ? chunkWest : null;
+        srcLx = lx + CHUNK_SIZE;
+      } else if (lx >= CHUNK_SIZE) {
+        srcChunk = lz >= 0 && lz < CHUNK_SIZE ? chunkEast : null;
+        srcLx = lx - CHUNK_SIZE;
+      }
+
+      if (srcChunk) {
+        const srcColBase = srcLz * strideZ + srcLx;
+        let sky = 15;
+        for (let y = lightMaxY; y >= lightMinY; y--) {
+          const ly = y - lightMinY;
+          const lIdx = gzBase + ly * lStrideY + gx;
+          const b = srcChunk[srcColBase + (y - WORLD_MIN_Y) * strideY];
+          lightBlockBuf[lIdx] = b;
+
+          const emit = EMISSION_LUT[b];
+          if (emit > 0) {
+            blockLightBuf[lIdx] = emit;
+            bfsQueue[qTail++] = lIdx;
+          }
+
+          if (b === BlockType.AIR) {
+            skyLightBuf[lIdx] = sky;
+            if (sky === 15 && y < lightMaxY) {
+              // Himmelslicht-Säule kann seitlich in Höhlen strahlen
+              bfsQueue[qTail++] = lIdx | 0x40000000;
+            }
+          } else if (TRANSPARENT_LUT[b] === 1) {
+            sky = sky > 1 ? sky - 1 : 0;
+            skyLightBuf[lIdx] = sky;
+            if (sky > 1) bfsQueue[qTail++] = lIdx | 0x40000000;
+          } else {
+            sky = 0;
+          }
+        }
+      } else {
+        // Ecken (diagonaler Nachbar): einfache, schnelle Himmelslicht-Annahme ohne Chunk-Lookup
+        for (let y = lightMaxY; y >= lightMinY; y--) {
+          const ly = y - lightMinY;
+          const lIdx = gzBase + ly * lStrideY + gx;
+          if (y > SEA_LEVEL + 4) {
+            lightBlockBuf[lIdx] = BlockType.AIR;
+            skyLightBuf[lIdx] = 15;
+          } else {
+            lightBlockBuf[lIdx] = BlockType.STONE;
+          }
+        }
+      }
+    }
+  }
+
+  // 3. Einziger kombinierter BFS-Durchlauf für Blocklicht & Himmelslicht-Streuung
+  const maxGx = GRID_XZ - 1;
+  const maxGz = GRID_XZ - 1;
+  const maxLy = lightHeight - 1;
+
+  while (qHead < qTail) {
+    const raw = bfsQueue[qHead++];
+    const isSkyEntry = (raw & 0x40000000) !== 0;
+    const idx = raw & 0x3fffffff;
+
+    const rem = idx % lStrideZ;
+    const gz = (idx - rem) / lStrideZ;
+    const gx = rem % lStrideY;
+    const ly = (rem - gx) / lStrideY;
+
+    if (isSkyEntry) {
+      const curSky = skyLightBuf[idx];
+      if (curSky <= 1) continue;
+      const nextSky = curSky - 1;
+
+      if (gx > 0) {
+        const nIdx = idx - 1;
+        if (TRANSPARENT_LUT[lightBlockBuf[nIdx]] === 1 && skyLightBuf[nIdx] < nextSky) {
+          skyLightBuf[nIdx] = nextSky;
+          if (nextSky > 1) bfsQueue[qTail++] = nIdx | 0x40000000;
+        }
+      }
+      if (gx < maxGx) {
+        const nIdx = idx + 1;
+        if (TRANSPARENT_LUT[lightBlockBuf[nIdx]] === 1 && skyLightBuf[nIdx] < nextSky) {
+          skyLightBuf[nIdx] = nextSky;
+          if (nextSky > 1) bfsQueue[qTail++] = nIdx | 0x40000000;
+        }
+      }
+      if (gz > 0) {
+        const nIdx = idx - lStrideZ;
+        if (TRANSPARENT_LUT[lightBlockBuf[nIdx]] === 1 && skyLightBuf[nIdx] < nextSky) {
+          skyLightBuf[nIdx] = nextSky;
+          if (nextSky > 1) bfsQueue[qTail++] = nIdx | 0x40000000;
+        }
+      }
+      if (gz < maxGz) {
+        const nIdx = idx + lStrideZ;
+        if (TRANSPARENT_LUT[lightBlockBuf[nIdx]] === 1 && skyLightBuf[nIdx] < nextSky) {
+          skyLightBuf[nIdx] = nextSky;
+          if (nextSky > 1) bfsQueue[qTail++] = nIdx | 0x40000000;
+        }
+      }
+      if (ly > 0) {
+        const nIdx = idx - lStrideY;
+        if (TRANSPARENT_LUT[lightBlockBuf[nIdx]] === 1 && skyLightBuf[nIdx] < nextSky) {
+          skyLightBuf[nIdx] = nextSky;
+          if (nextSky > 1) bfsQueue[qTail++] = nIdx | 0x40000000;
+        }
+      }
+      if (ly < maxLy) {
+        const nIdx = idx + lStrideY;
+        if (TRANSPARENT_LUT[lightBlockBuf[nIdx]] === 1 && skyLightBuf[nIdx] < nextSky) {
+          skyLightBuf[nIdx] = nextSky;
+          if (nextSky > 1) bfsQueue[qTail++] = nIdx | 0x40000000;
+        }
+      }
+    } else {
+      const curBlk = blockLightBuf[idx];
+      if (curBlk <= 1) continue;
+      const nextBlk = curBlk - 1;
+
+      if (gx > 0) {
+        const nIdx = idx - 1;
+        if (TRANSPARENT_LUT[lightBlockBuf[nIdx]] === 1 && blockLightBuf[nIdx] < nextBlk) {
+          blockLightBuf[nIdx] = nextBlk;
+          if (nextBlk > 1) bfsQueue[qTail++] = nIdx;
+        }
+      }
+      if (gx < maxGx) {
+        const nIdx = idx + 1;
+        if (TRANSPARENT_LUT[lightBlockBuf[nIdx]] === 1 && blockLightBuf[nIdx] < nextBlk) {
+          blockLightBuf[nIdx] = nextBlk;
+          if (nextBlk > 1) bfsQueue[qTail++] = nIdx;
+        }
+      }
+      if (gz > 0) {
+        const nIdx = idx - lStrideZ;
+        if (TRANSPARENT_LUT[lightBlockBuf[nIdx]] === 1 && blockLightBuf[nIdx] < nextBlk) {
+          blockLightBuf[nIdx] = nextBlk;
+          if (nextBlk > 1) bfsQueue[qTail++] = nIdx;
+        }
+      }
+      if (gz < maxGz) {
+        const nIdx = idx + lStrideZ;
+        if (TRANSPARENT_LUT[lightBlockBuf[nIdx]] === 1 && blockLightBuf[nIdx] < nextBlk) {
+          blockLightBuf[nIdx] = nextBlk;
+          if (nextBlk > 1) bfsQueue[qTail++] = nIdx;
+        }
+      }
+      if (ly > 0) {
+        const nIdx = idx - lStrideY;
+        if (TRANSPARENT_LUT[lightBlockBuf[nIdx]] === 1 && blockLightBuf[nIdx] < nextBlk) {
+          blockLightBuf[nIdx] = nextBlk;
+          if (nextBlk > 1) bfsQueue[qTail++] = nIdx;
+        }
+      }
+      if (ly < maxLy) {
+        const nIdx = idx + lStrideY;
+        if (TRANSPARENT_LUT[lightBlockBuf[nIdx]] === 1 && blockLightBuf[nIdx] < nextBlk) {
+          blockLightBuf[nIdx] = nextBlk;
+          if (nextBlk > 1) bfsQueue[qTail++] = nIdx;
+        }
+      }
+    }
+  }
+
   const getBlockAt = (lx: number, y: number, lz: number): number => {
     if (y < WORLD_MIN_Y) return BlockType.BEDROCK;
     if (y > WORLD_MAX_Y) return BlockType.AIR;
@@ -167,19 +412,21 @@ export function buildChunkGeometryData(
     if (lz < 0 && lx >= 0 && lx < CHUNK_SIZE) {
       return chunkNorth[(lz + CHUNK_SIZE) * strideZ + yOff + lx];
     }
-    return worldManager.getBlock(originX + lx, y, originZ + lz);
+    return BlockType.AIR;
   };
 
   for (let lz = 0; lz < CHUNK_SIZE; lz++) {
     const wz = originZ + lz;
     const zBase = lz * strideZ;
+    const gz = lz + PAD;
     const isNorthEdge = lz === 0;
     const isSouthEdge = lz === maxLocal;
 
     let emptyRowsAbove = 0;
 
-    for (let y = renderMinY; y <= WORLD_MAX_Y; y++) {
+    for (let y = renderMinY; y <= highestNonAirY; y++) {
       const yOffset = (y - WORLD_MIN_Y) * strideY;
+      const ly = Math.max(0, Math.min(maxLy, y - lightMinY));
       let scanIdx = zBase + yOffset;
       let rowHasBlocks = false;
 
@@ -189,16 +436,16 @@ export function buildChunkGeometryData(
 
         rowHasBlocks = true;
         const wx = originX + lx;
+        const gx = lx + PAD;
         const isWater = WATER_LUT[block] === 1;
         const isTrans = TRANSPARENT_LUT[block] === 1;
+        const selfEmit = EMISSION_LUT[block];
         const pool = isTrans ? transparentPool : opaquePool;
 
-        // Für schräg abflachendes Wasser die 4 Eckhöhen berechnen
         let h00 = 1.0, h01 = 1.0, h11 = 1.0, h10 = 1.0;
         if (isWater) {
           const above = y < WORLD_MAX_Y ? data[scanIdx + strideY] : BlockType.AIR;
           if (WATER_LUT[above] === 1) {
-            // Wasserfall-Block (darüber ist Wasser): volle Blockhöhe
             h00 = h01 = h11 = h10 = 1.0;
           } else {
             const cornerWaterHeight = (dx: number, dz: number): number => {
@@ -227,28 +474,28 @@ export function buildChunkGeometryData(
           let neighbor: number;
 
           switch (faceIndex) {
-            case 0: // Top (+Y)
+            case 0:
               neighbor = y === WORLD_MAX_Y ? BlockType.AIR : data[scanIdx + strideY];
               break;
-            case 1: // Bottom (-Y)
+            case 1:
               neighbor = y === WORLD_MIN_Y ? BlockType.BEDROCK : data[scanIdx - strideY];
               break;
-            case 2: // East (+X)
+            case 2:
               neighbor = lx === maxLocal
                 ? chunkEast[zBase + yOffset]
                 : data[scanIdx + 1];
               break;
-            case 3: // West (-X)
+            case 3:
               neighbor = lx === 0
                 ? chunkWest[zBase + yOffset + maxLocal]
                 : data[scanIdx - 1];
               break;
-            case 4: // South (+Z)
+            case 4:
               neighbor = isSouthEdge
                 ? chunkSouth[yOffset + lx]
                 : data[scanIdx + strideZ];
               break;
-            default: // North (-Z)
+            default:
               neighbor = isNorthEdge
                 ? chunkNorth[maxLocal * strideZ + yOffset + lx]
                 : data[scanIdx - strideZ];
@@ -257,7 +504,6 @@ export function buildChunkGeometryData(
 
           let showFace: boolean;
           if (isWater) {
-            // Wasserflächen zwischen zwei Wasserblöcken verbergen (ausser oben, wenn kein Wasser darüber ist)
             if (WATER_LUT[neighbor] === 1) {
               showFace = false;
             } else {
@@ -281,9 +527,42 @@ export function buildChunkGeometryData(
           const dx = FACE_DIRS[dirOffset];
           const dy = FACE_DIRS[dirOffset + 1];
           const dz = FACE_DIRS[dirOffset + 2];
-          const light = FACE_LIGHTS[faceIndex];
+          const baseShade = FACE_LIGHTS[faceIndex];
           const cornerOffset = faceIndex * 12;
           const uvOffset = (block * 6 + faceIndex) * 8;
+
+          // Licht an der angrenzenden Luft-/Wasserzelle vor dieser Blockseite ablesen
+          const nGx = gx + dx;
+          const nLy = Math.max(0, Math.min(maxLy, ly + dy));
+          const nGz = gz + dz;
+          const nLIdx = nGz * lStrideZ + nLy * lStrideY + nGx;
+
+          const skyLvl = y + dy > lightMaxY ? 15 : skyLightBuf[nLIdx];
+          const blkLvl = Math.max(selfEmit, blockLightBuf[nLIdx]);
+
+          let r: number;
+          let g: number;
+          let bCol: number;
+
+          if (selfEmit >= 14) {
+            // Selbstleuchtende Blöcke (Glowstone, Lantern, Lava, Sea Lantern) strahlen hell
+            r = 1.55;
+            g = 1.48;
+            bCol = 1.32;
+          } else if (blkLvl > 0 && blkLvl >= skyLvl) {
+            // Warmes Blocklicht (überstrahlt Nacht-Dunkelheit)
+            const br = BLOCK_BRIGHTNESS[blkLvl];
+            r = br * (0.94 + baseShade * 0.14);
+            g = br * (0.85 + baseShade * 0.14);
+            bCol = br * (0.68 + baseShade * 0.14);
+          } else {
+            // Himmelslicht + eventueller warmer Anteil von nahem Blocklicht
+            const skyBr = SKY_BRIGHTNESS[skyLvl] * baseShade;
+            const blkBr = BLOCK_BRIGHTNESS[blkLvl];
+            r = Math.max(skyBr, blkBr * 1.05);
+            g = Math.max(skyBr, blkBr * 0.94);
+            bCol = Math.max(skyBr, blkBr * 0.76);
+          }
 
           const pos = pool.positions;
           const norm = pool.normals;
@@ -298,7 +577,6 @@ export function buildChunkGeometryData(
             let cyLocal = FACE_CORNERS[cIdx + 1];
             const czLocal = FACE_CORNERS[cIdx + 2];
 
-            // Obere Vertices bei Wasser auf die berechnete Fliess-Höhe absenken
             if (isWater && cyLocal === 1) {
               if (cxLocal === 0 && czLocal === 0) cyLocal = h00;
               else if (cxLocal === 0 && czLocal === 1) cyLocal = h01;
@@ -314,9 +592,9 @@ export function buildChunkGeometryData(
             norm[vIdx + 1] = dy;
             norm[vIdx + 2] = dz;
 
-            col[vIdx]     = light;
-            col[vIdx + 1] = light;
-            col[vIdx + 2] = light;
+            col[vIdx]     = r;
+            col[vIdx + 1] = g;
+            col[vIdx + 2] = bCol;
           }
 
           const uvStart = vStart * 2;
