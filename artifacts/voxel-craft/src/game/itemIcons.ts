@@ -1,7 +1,8 @@
 import type { CSSProperties } from 'react';
-import { BlockType } from './blocks';
+import { BlockType, isItemOnly } from './blocks';
+import { blockTextureUrl } from './textures';
 
-type PickaxePalette = {
+type ToolPalette = {
   outline: string;
   head: string;
   highlight: string;
@@ -10,7 +11,7 @@ type PickaxePalette = {
   handleLight: string;
 };
 
-const PICKAXE_PALETTES: Partial<Record<BlockType, PickaxePalette>> = {
+const TOOL_PALETTES: Partial<Record<BlockType, ToolPalette>> = {
   [BlockType.WOODEN_PICKAXE]: {
     outline: '#382516', head: '#a96e38', highlight: '#e2bd76',
     shade: '#704324', handle: '#75441f', handleLight: '#bd8750',
@@ -27,9 +28,25 @@ const PICKAXE_PALETTES: Partial<Record<BlockType, PickaxePalette>> = {
     outline: '#164b4b', head: '#37bbaa', highlight: '#a8fff0',
     shade: '#218478', handle: '#75441f', handleLight: '#bd8750',
   },
+  [BlockType.WOODEN_SWORD]: {
+    outline: '#382516', head: '#a96e38', highlight: '#e2bd76',
+    shade: '#704324', handle: '#75441f', handleLight: '#bd8750',
+  },
+  [BlockType.STONE_SWORD]: {
+    outline: '#33383b', head: '#858b8d', highlight: '#d3d7d7',
+    shade: '#5a6062', handle: '#75441f', handleLight: '#bd8750',
+  },
+  [BlockType.IRON_SWORD]: {
+    outline: '#41494c', head: '#b9c4c6', highlight: '#f4ffff',
+    shade: '#78868a', handle: '#75441f', handleLight: '#bd8750',
+  },
+  [BlockType.DIAMOND_SWORD]: {
+    outline: '#164b4b', head: '#37bbaa', highlight: '#a8fff0',
+    shade: '#218478', handle: '#75441f', handleLight: '#bd8750',
+  },
 };
 
-function pickaxeSvg(palette: PickaxePalette): string {
+function pickaxeSvg(palette: ToolPalette): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" shape-rendering="crispEdges">
     <path fill="${palette.outline}" d="M1 2h6v1h4v2h3v2h2v3h-3V9h-4V8H6v2H4V8H2V6H1z"/>
     <path fill="${palette.highlight}" d="M2 3h5v1h4v2h2v1H9V6H6V5H3v1H2z"/>
@@ -41,21 +58,121 @@ function pickaxeSvg(palette: PickaxePalette): string {
   </svg>`;
 }
 
-const PICKAXE_ICONS = new Map<BlockType, string>(
-  Object.entries(PICKAXE_PALETTES).map(([type, palette]) => [
-    Number(type) as BlockType,
-    `url("data:image/svg+xml,${encodeURIComponent(pickaxeSvg(palette!))}")`,
-  ]),
-);
+function swordSvg(palette: ToolPalette): string {
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" shape-rendering="crispEdges">
+    <path fill="${palette.outline}" d="M11 1h4v4h-1v1h-1v1h-1v1h-1v1h-1v1H9v1H8v1H6v-1H5v1H4v1H3v1H1v-2h1v-1h1v-1h1V9H3V8h1V7h1v1h1V7h1V6h1V5h1V4h1V3h1V2h1z"/>
+    <path fill="${palette.highlight}" d="M12 2h2v1h-1v1h-1v1h-1v1h-1v1H9v1H8V7h1V6h1V5h1V4h1V3h1z"/>
+    <path fill="${palette.head}" d="M13 3h1v2h-1v1h-1v1h-1v1h-1v1H9V8h1V7h1V6h1V5h1V4h1z"/>
+    <path fill="${palette.shade}" d="M4 8h2v1h1v1h1v2H7v-1H6v-1H5V9H4z"/>
+    <path fill="${palette.handle}" d="M4 10h2v2H4zM2 12h2v2H2z"/>
+    <path fill="${palette.handleLight}" d="M4 10h1v1H4zM2 12h1v1H2z"/>
+  </svg>`;
+}
 
+const STICK_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" shape-rendering="crispEdges">
+  <path fill="#382516" d="M11 2h3v3h-1v1h-1v1h-1v1h-1v1H9v1H8v1H7v1H6v1H5v1H2v-3h1v-1h1V9h1V8h1V7h1V6h1V5h1V4h1V3h1z"/>
+  <path fill="#bd8750" d="M12 3h1v1h-1v1h-1v1h-1v1H9v1H8v1H7v1H6v1H5v1H4v1H3v-1h1v-1h1v-1h1V9h1V8h1V7h1V6h1V5h1V4h1z"/>
+  <path fill="#75441f" d="M12 4h1v1h-1v1h-1v1h-1v1H9v1H8v1H7v1H6v1H5v1H3v-1h1v-1h1v-1h1v-1h1V9h1V8h1V7h1V6h1V5h1z"/>
+</svg>`;
+
+const COAL_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" shape-rendering="crispEdges">
+  <path fill="#101014" d="M5 2h5v1h2v2h1v5h-1v2h-2v1H5v-1H3v-2H2V6h1V4h2z"/>
+  <path fill="#282830" d="M5 3h5v1h2v5h-1v2H5v-1H3V6h1V4h1z"/>
+  <path fill="#454552" d="M5 4h3v2H6v2H4V5h1z"/>
+  <path fill="#191920" d="M8 7h3v3H7V8h1z"/>
+</svg>`;
+
+const IRON_INGOT_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" shape-rendering="crispEdges">
+  <path fill="#3e4245" d="M5 3h6v1h2v2h1v4h-1v2h-2v1H5v-1H3v-2H2V6h1V4h2z"/>
+  <path fill="#ffffff" d="M5 4h6v1h1v1H4V5h1z"/>
+  <path fill="#d8dadb" d="M4 6h8v3H4z"/>
+  <path fill="#9ea3a6" d="M3 9h10v2H3z"/>
+</svg>`;
+
+const DIAMOND_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" shape-rendering="crispEdges">
+  <path fill="#144d4d" d="M5 2h6v1h2v2h1v4h-1v3h-2v1H5v-1H3V9H2V5h1V3h2z"/>
+  <path fill="#a8fff5" d="M5 3h5v1h2v2H4V4h1z"/>
+  <path fill="#4aeddb" d="M3 6h10v3h-1v2H4V9H3z"/>
+  <path fill="#22a89c" d="M5 9h6v2H9v1H7v-1H5z"/>
+  <path fill="#ffffff" d="M5 4h2v2H5z"/>
+</svg>`;
+
+function svgDataUrl(svg: string): string {
+  return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
+}
+
+const FALLBACK_ITEM_ICONS = new Map<BlockType, string>([
+  [BlockType.WOODEN_PICKAXE,  svgDataUrl(pickaxeSvg(TOOL_PALETTES[BlockType.WOODEN_PICKAXE]!))],
+  [BlockType.STONE_PICKAXE,   svgDataUrl(pickaxeSvg(TOOL_PALETTES[BlockType.STONE_PICKAXE]!))],
+  [BlockType.IRON_PICKAXE,    svgDataUrl(pickaxeSvg(TOOL_PALETTES[BlockType.IRON_PICKAXE]!))],
+  [BlockType.DIAMOND_PICKAXE, svgDataUrl(pickaxeSvg(TOOL_PALETTES[BlockType.DIAMOND_PICKAXE]!))],
+  [BlockType.WOODEN_SWORD,    svgDataUrl(swordSvg(TOOL_PALETTES[BlockType.WOODEN_SWORD]!))],
+  [BlockType.STONE_SWORD,     svgDataUrl(swordSvg(TOOL_PALETTES[BlockType.STONE_SWORD]!))],
+  [BlockType.IRON_SWORD,      svgDataUrl(swordSvg(TOOL_PALETTES[BlockType.IRON_SWORD]!))],
+  [BlockType.DIAMOND_SWORD,   svgDataUrl(swordSvg(TOOL_PALETTES[BlockType.DIAMOND_SWORD]!))],
+  [BlockType.STICK,           svgDataUrl(STICK_SVG)],
+  [BlockType.COAL,            svgDataUrl(COAL_SVG)],
+  [BlockType.IRON_INGOT,      svgDataUrl(IRON_INGOT_SVG)],
+  [BlockType.DIAMOND,         svgDataUrl(DIAMOND_SVG)],
+]);
+
+/**
+ * Liefert den Dateinamen im Ordner /textures/items/<name>.png für jeden Block/Item-Typ.
+ * Beispiel: BlockType.DIAMOND_SWORD -> "diamond_sword"
+ *           BlockType.OAK_LOG       -> "oak_log"
+ */
+export function getItemTextureFileName(type: BlockType): string | null {
+  const enumName = BlockType[type];
+  if (!enumName || type === BlockType.AIR) return null;
+  return enumName.toLowerCase();
+}
+
+export function itemTextureUrl(type: BlockType): string | null {
+  const fileName = getItemTextureFileName(type);
+  if (!fileName) return null;
+  return `${import.meta.env.BASE_URL}textures/items/${fileName}.png`;
+}
+
+/**
+ * Zweistufiges Item-Icon-System:
+ * 1. Primär: /textures/items/<block_name>.png (falls vom Nutzer im Ordner hinterlegt)
+ * 2. Fallback:
+ *    - Bei reinen Items (Werkzeuge, Schwerter, Barren, Kohle, Stock, Diamant): scharfes 16x16 Pixel-SVG
+ *    - Bei allen Blöcken: automatisch die Seitentextur des jeweiligen Blocks (blockTextureUrl)
+ */
 export function getToolIconStyle(type: BlockType): CSSProperties {
-  const image = PICKAXE_ICONS.get(type);
-  if (!image) return {};
+  if (type === BlockType.AIR) return {};
+
+  const customItemUrl = itemTextureUrl(type);
+  const layers: string[] = [];
+
+  if (customItemUrl) {
+    layers.push(`url("${customItemUrl}")`);
+  }
+
+  if (isItemOnly(type)) {
+    const fallbackSvg = FALLBACK_ITEM_ICONS.get(type);
+    if (fallbackSvg) {
+      layers.push(fallbackSvg);
+    }
+    return {
+      backgroundColor: 'transparent',
+      backgroundImage: layers.join(', '),
+      backgroundRepeat: 'no-repeat',
+      backgroundPosition: 'center',
+      backgroundSize: 'contain',
+      imageRendering: 'pixelated',
+    };
+  }
+
+  // Normale Blöcke: erst /textures/items/<name>.png prüfen, sonst Seitentextur des Blocks!
+  layers.push(`url("${blockTextureUrl(type)}")`);
+
   return {
-    backgroundImage: image,
+    backgroundImage: layers.join(', '),
     backgroundRepeat: 'no-repeat',
     backgroundPosition: 'center',
-    backgroundSize: 'contain',
+    backgroundSize: 'cover',
     imageRendering: 'pixelated',
   };
 }
