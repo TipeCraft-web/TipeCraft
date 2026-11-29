@@ -9,55 +9,60 @@ import {
   getBlockHardness, getMiningSpeedMultiplier,
   getSwordDamage, isPlaceableBlock,
 } from './blocks';
-import { getAtlas } from './textures';
 import { raycastMobs, damageMob } from './mobSystem';
 import { damageAnimal, raycastAnimals } from './Animals';
 import type { TouchState } from './TouchControls';
 import type { BreakingState } from './World';
 import { playBlockBreakSound, primeBlockAudio } from './blockSounds';
+import { getAtlas } from './textures';
 import PlayerAvatar from './PlayerAvatar';
 
 const SPEED              = 5;
-const SWIM_SPEED         = 3.4;
 const CREATIVE_SPEED     = 8;
 const FLY_SPEED          = 12;
+const SWIM_SPEED         = 3.4;
 const JUMP_FORCE         = 7;
-const SWIM_UP_SPEED      = 4.2;
+const SWIM_UP_SPEED      = 4.6;
 const GRAVITY            = 22;
-const WATER_GRAVITY      = 4.5;
+const WATER_GRAVITY      = 5.5;
 const PLAYER_H           = 1.8;
 const PLAYER_W           = 0.58;
 const EYE_H              = 1.6;
 const MAX_REACH_CREATIVE = 8;
 const MAX_REACH_SURVIVAL = 4;
 
+const MAX_OXYGEN         = 10;
+const BUBBLE_DRAIN_SEC   = 1.5;
+const BUBBLE_REFILL_SEC  = 0.25;
+const DROWN_TICK_SEC     = 1.0;
+
 interface PlayerProps {
-  mode:                 'CREATIVE' | 'SURVIVAL';
-  setMode:              (m: 'CREATIVE' | 'SURVIVAL') => void;
-  playerChunkRef:       React.MutableRefObject<{ x: number; z: number }>;
-  onStateChange:        (s: {
+  mode:           'CREATIVE' | 'SURVIVAL';
+  setMode:        (m: 'CREATIVE' | 'SURVIVAL') => void;
+  playerChunkRef: React.MutableRefObject<{ x: number; z: number }>;
+  onStateChange:  (s: {
     health: number; hunger: number;
     hotbar: BlockType[]; selectedSlot: number;
     pos: THREE.Vector3;
     yaw: number;
   }) => void;
-  touchRef:             React.MutableRefObject<TouchState>;
-  breakingRef:          React.MutableRefObject<BreakingState>;
-  externalSlot:         number;
-  externalHotbar:       BlockType[];
-  canPlace:             (type: BlockType) => boolean;
-  onBlockBreak:         (type: BlockType, position: THREE.Vector3) => void;
-  onBlockPlace:         (type: BlockType) => void;
-  onWorldBlockChange?:  (x: number, y: number, z: number, blockType: BlockType) => void;
-  onChestOpen?:         (x: number, y: number, z: number) => void;
+  touchRef:       React.MutableRefObject<TouchState>;
+  breakingRef:    React.MutableRefObject<BreakingState>;
+  externalSlot:   number;
+  externalHotbar: BlockType[];
+  canPlace:       (type: BlockType) => boolean;
+  onBlockBreak:   (type: BlockType, position: THREE.Vector3) => void;
+  onBlockPlace:   (type: BlockType) => void;
+  onWorldBlockChange?: (x: number, y: number, z: number, blockType: BlockType) => void;
+  onChestOpen?:    (x: number, y: number, z: number) => void;
   onCraftingTableOpen?: (x: number, y: number, z: number) => void;
-  onFurnaceOpen?:       (x: number, y: number, z: number) => void;
-  worldBorderEnabled?:  boolean;
-  thirdPerson?:         boolean;
-  isDead?:              boolean;
-  respawnTrigger?:      number;
-  tpRef:                React.MutableRefObject<{ x: number; y: number; z: number } | null>;
-  pendingMobDamageRef:  React.MutableRefObject<number>;
+  onFurnaceOpen?: (x: number, y: number, z: number) => void;
+  worldBorderEnabled?: boolean;
+  thirdPerson?: boolean;
+  isDead?:         boolean;
+  respawnTrigger?: number;
+  tpRef:           React.MutableRefObject<{ x: number; y: number; z: number } | null>;
+  pendingMobDamageRef: React.MutableRefObject<number>;
 }
 
 function collidesAt(pos: THREE.Vector3): boolean {
@@ -84,27 +89,6 @@ function isBodyInWater(pos: THREE.Vector3): boolean {
   return false;
 }
 
-function createWaterOverlayDataUrl(): string {
-  try {
-    const atlas = getAtlas();
-    const img = atlas.image as HTMLCanvasElement | HTMLImageElement | undefined;
-    if (!img) return '';
-    const tileW = Math.floor((img.width || 768) / 48);
-    const tileH = Math.floor((img.height || 256) / 16);
-    const col = (BlockType.WATER % 16) * 3;
-    const row = Math.floor(BlockType.WATER / 16);
-    const canvas = document.createElement('canvas');
-    canvas.width = tileW;
-    canvas.height = tileH;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return '';
-    ctx.drawImage(img, col * tileW, row * tileH, tileW, tileH, 0, 0, tileW, tileH);
-    return canvas.toDataURL();
-  } catch {
-    return '';
-  }
-}
-
 function castRay(origin: THREE.Vector3, dir: THREE.Vector3, maxD: number) {
   const d = dir.clone().normalize();
   let bx = Math.floor(origin.x), by = Math.floor(origin.y), bz = Math.floor(origin.z);
@@ -126,6 +110,50 @@ function castRay(origin: THREE.Vector3, dir: THREE.Vector3, maxD: number) {
     else                      { t=tmz; bz+=sz; tmz+=dtz; nx=0;  ny=0;  nz=-sz; }
   }
   return { hit:false, hitPos:null, prevPos:null, normal:null, dist:maxD };
+}
+
+function getWaterPatternDataUrl(): string {
+  try {
+    const atlas = getAtlas();
+    const img = atlas.image as HTMLCanvasElement | HTMLImageElement | undefined;
+    if (!img) return '';
+    const tileW = Math.floor((img.width || 768) / 48);
+    const tileH = Math.floor((img.height || 256) / 16);
+    const col = (BlockType.WATER % 16) * 3;
+    const row = Math.floor(BlockType.WATER / 16);
+    const canvas = document.createElement('canvas');
+    canvas.width = tileW;
+    canvas.height = tileH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return '';
+    ctx.drawImage(img, col * tileW, row * tileH, tileW, tileH, 0, 0, tileW, tileH);
+    return canvas.toDataURL();
+  } catch {
+    return '';
+  }
+}
+
+function playBubblePopSound(): void {
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    const now = ctx.currentTime;
+    osc.frequency.setValueAtTime(520, now);
+    osc.frequency.exponentialRampToValueAtTime(1150, now + 0.055);
+    gain.gain.setValueAtTime(0.08, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.065);
+    osc.onended = () => { void ctx.close(); };
+  } catch {
+    // Ignore audio errors when blocked
+  }
 }
 
 export default function Player({
@@ -166,46 +194,95 @@ export default function Player({
   const prevToggle   = useRef(false);
   const prevTouchFlight = useRef(false);
   const isDeadRef    = useRef(isDead);
-  const isUnderwaterRef = useRef(false);
-  const waterOverlayRef = useRef<HTMLDivElement | null>(null);
   const avatarRef    = useRef<THREE.Group | null>(null);
   const cameraForward = useRef(new THREE.Vector3());
   const cameraBackward = useRef(new THREE.Vector3());
 
-  // Statisches, grossflaechiges Minecraft-Unterwasser-Overlay im DOM (ohne R3F-Konflikt)
+  // Underwater screen overlay + Survival oxygen bubbles
+  const waterOverlayRef = useRef<HTMLDivElement | null>(null);
+  const wasUnderwaterRef = useRef(false);
+  const oxygenBarRef = useRef<HTMLDivElement | null>(null);
+  const bubbleElsRef = useRef<HTMLDivElement[]>([]);
+  const oxygenRef = useRef(MAX_OXYGEN);
+  const oxygenTimerRef = useRef(0);
+  const drownTimerRef = useRef(0);
+  const lastRenderedBubblesRef = useRef(-1);
+
   useEffect(() => {
     const overlay = document.createElement('div');
-    const waterUrl = createWaterOverlayDataUrl();
+    const waterUrl = getWaterPatternDataUrl();
     Object.assign(overlay.style, {
       position: 'fixed',
       inset: '0',
       pointerEvents: 'none',
       zIndex: '15',
       display: 'none',
-      backgroundColor: 'rgba(18, 68, 175, 0.36)',
+      backgroundColor: 'rgba(18, 68, 175, 0.34)',
       backgroundImage: waterUrl ? `url("${waterUrl}")` : 'none',
       backgroundSize: 'cover',
       backgroundPosition: 'center',
       backgroundRepeat: 'no-repeat',
       imageRendering: 'pixelated',
-      opacity: '0.38',
-      boxShadow: 'inset 0 0 110px rgba(6, 28, 105, 0.85)',
+      opacity: '0.36',
+      boxShadow: 'inset 0 0 110px rgba(6, 28, 105, 0.80)',
     });
     document.body.appendChild(overlay);
     waterOverlayRef.current = overlay;
 
+    // Minecraft-style pixel oxygen bubbles positioned 50px higher above the hunger bar
+    const bar = document.createElement('div');
+    Object.assign(bar.style, {
+      position: 'fixed',
+      bottom: '148px',
+      left: 'calc(50% + 14px)',
+      display: 'none',
+      flexDirection: 'row-reverse',
+      alignItems: 'center',
+      gap: '3px',
+      pointerEvents: 'none',
+      zIndex: '28',
+      imageRendering: 'pixelated',
+    });
+
+    const bubbles: HTMLDivElement[] = [];
+    for (let i = 0; i < MAX_OXYGEN; i++) {
+      const bubble = document.createElement('div');
+      Object.assign(bubble.style, {
+        width: '13px',
+        height: '13px',
+        borderRadius: '2px',
+        boxSizing: 'border-box',
+        background: 'radial-gradient(circle at 35% 35%, #ffffff 0%, #9ce8ff 30%, #2492ff 75%, #0c48a8 100%)',
+        border: '1.5px solid #092c6e',
+        boxShadow: 'inset 1.5px 1.5px 0 rgba(255,255,255,0.85), 0 1px 0 rgba(0,0,0,0.65)',
+        transition: 'transform 110ms ease-out, opacity 110ms ease-out',
+      });
+      bar.appendChild(bubble);
+      bubbles.push(bubble);
+    }
+    document.body.appendChild(bar);
+    oxygenBarRef.current = bar;
+    bubbleElsRef.current = bubbles;
+
     return () => {
       overlay.remove();
       waterOverlayRef.current = null;
-      isUnderwaterRef.current = false;
+      wasUnderwaterRef.current = false;
+      bar.remove();
+      oxygenBarRef.current = null;
+      bubbleElsRef.current = [];
     };
   }, []);
 
   useEffect(() => {
     isDeadRef.current = isDead;
-    if (isDead && waterOverlayRef.current) {
-      waterOverlayRef.current.style.display = 'none';
-      isUnderwaterRef.current = false;
+    if (isDead) {
+      if (waterOverlayRef.current) waterOverlayRef.current.style.display = 'none';
+      wasUnderwaterRef.current = false;
+      oxygenRef.current = MAX_OXYGEN;
+      oxygenTimerRef.current = 0;
+      drownTimerRef.current = 0;
+      if (oxygenBarRef.current) oxygenBarRef.current.style.display = 'none';
     }
   }, [isDead]);
 
@@ -225,10 +302,13 @@ export default function Player({
     pendingMobDamageRef.current = 0;
     breakPos.current = null;
     breakStart.current = 0;
-    if (waterOverlayRef.current) {
-      waterOverlayRef.current.style.display = 'none';
-      isUnderwaterRef.current = false;
-    }
+    oxygenRef.current = MAX_OXYGEN;
+    oxygenTimerRef.current = 0;
+    drownTimerRef.current = 0;
+    lastRenderedBubblesRef.current = -1;
+    if (waterOverlayRef.current) waterOverlayRef.current.style.display = 'none';
+    if (oxygenBarRef.current) oxygenBarRef.current.style.display = 'none';
+    wasUnderwaterRef.current = false;
   }, [respawnTrigger, pendingMobDamageRef]);
 
   useEffect(() => { hotbar.current = [...externalHotbar]; }, [externalHotbar]);
@@ -353,16 +433,15 @@ export default function Player({
     }
     prevToggle.current = t.toggleMode;
 
-    const p = pos.current, v = vel.current;
-    const inWater = isBodyInWater(p);
+    const inWater = isBodyInWater(pos.current);
     const isFlying = flying.current && curMode === 'CREATIVE';
     const spd = isFlying
       ? FLY_SPEED
       : inWater
         ? SWIM_SPEED
         : (curMode === 'CREATIVE' ? CREATIVE_SPEED : SPEED);
-
     const sinY = Math.sin(yaw.current), cosY = Math.cos(yaw.current);
+
     const fwd = k.forward || false, bk = k.back || false;
     const lft = k.left    || false, rgt = k.right || false;
     const jmp = k.jump || t.jump;
@@ -379,28 +458,30 @@ export default function Player({
     const ml = Math.sqrt(mx*mx + mz*mz);
     if (ml > 0) { mx /= ml; mz /= ml; }
 
-    v.x = mx * spd;
-    v.z = mz * spd;
+    vel.current.x = mx * spd;
+    vel.current.z = mz * spd;
 
     if (isFlying) {
-      v.y = 0;
-      if (jmp)                  v.y =  FLY_SPEED;
-      if (k.sneak || t.flyDown) v.y = -FLY_SPEED;
+      vel.current.y = 0;
+      if (jmp)                  vel.current.y =  FLY_SPEED;
+      if (k.sneak || t.flyDown) vel.current.y = -FLY_SPEED;
     } else if (inWater) {
       if (jmp) {
-        v.y = SWIM_UP_SPEED;
+        vel.current.y = SWIM_UP_SPEED;
       } else if (k.sneak || t.flyDown) {
-        v.y = -SWIM_UP_SPEED;
+        vel.current.y = -SWIM_UP_SPEED;
       } else {
-        v.y = Math.max(v.y - WATER_GRAVITY * dt, -2.5);
+        vel.current.y -= WATER_GRAVITY * dt;
+        vel.current.y = Math.max(vel.current.y, -2.6);
       }
       grounded.current = false;
     } else {
-      if (jmp && grounded.current) { v.y = JUMP_FORCE; grounded.current = false; }
-      v.y -= GRAVITY * dt;
-      v.y  = Math.max(v.y, -50);
+      if (jmp && grounded.current) { vel.current.y = JUMP_FORCE; grounded.current = false; }
+      vel.current.y -= GRAVITY * dt;
+      vel.current.y  = Math.max(vel.current.y, -50);
     }
 
+    const p = pos.current, v = vel.current;
     tmpPos.current.set(p.x + v.x * dt, p.y, p.z);
     if (!collidesAt(tmpPos.current)) p.x = tmpPos.current.x; else v.x = 0;
 
@@ -411,7 +492,7 @@ export default function Player({
     } else {
       if (v.y < 0 && !isFlying) {
         grounded.current = true;
-        if (!inWater && curMode === 'SURVIVAL' && v.y < -12)
+        if (curMode === 'SURVIVAL' && !inWater && v.y < -12)
           health.current = Math.max(0, health.current - Math.floor((-v.y - 12) * 0.6));
       }
       v.y = 0;
@@ -451,17 +532,76 @@ export default function Player({
       camera.position.y += 0.35;
     }
 
-    // Kamera-Unterwasser-Check fuer das Vollbild-Wasseroverlay
-    const camBlock = worldManager.getBlock(
-      Math.floor(camera.position.x),
-      Math.floor(camera.position.y),
-      Math.floor(camera.position.z),
+    // Check if camera eye is submerged in water
+    const headUnderwater = isWaterBlock(
+      worldManager.getBlock(
+        Math.floor(camera.position.x),
+        Math.floor(camera.position.y),
+        Math.floor(camera.position.z),
+      ),
     );
-    const nowUnderwater = isWaterBlock(camBlock);
-    if (nowUnderwater !== isUnderwaterRef.current) {
-      isUnderwaterRef.current = nowUnderwater;
+    if (headUnderwater !== wasUnderwaterRef.current) {
+      wasUnderwaterRef.current = headUnderwater;
       if (waterOverlayRef.current) {
-        waterOverlayRef.current.style.display = nowUnderwater ? 'block' : 'none';
+        waterOverlayRef.current.style.display = headUnderwater ? 'block' : 'none';
+      }
+    }
+
+    // Update Survival oxygen bubbles & drowning damage
+    const bar = oxygenBarRef.current;
+    if (curMode !== 'SURVIVAL') {
+      oxygenRef.current = MAX_OXYGEN;
+      oxygenTimerRef.current = 0;
+      drownTimerRef.current = 0;
+      if (bar && bar.style.display !== 'none') bar.style.display = 'none';
+    } else {
+      if (headUnderwater) {
+        if (oxygenRef.current > 0) {
+          oxygenTimerRef.current += dt;
+          if (oxygenTimerRef.current >= BUBBLE_DRAIN_SEC) {
+            oxygenTimerRef.current -= BUBBLE_DRAIN_SEC;
+            oxygenRef.current = Math.max(0, oxygenRef.current - 1);
+            playBubblePopSound();
+          }
+        } else {
+          drownTimerRef.current += dt;
+          if (drownTimerRef.current >= DROWN_TICK_SEC) {
+            drownTimerRef.current -= DROWN_TICK_SEC;
+            health.current = Math.max(0, health.current - 2);
+          }
+        }
+      } else {
+        drownTimerRef.current = 0;
+        if (oxygenRef.current < MAX_OXYGEN) {
+          oxygenTimerRef.current += dt;
+          if (oxygenTimerRef.current >= BUBBLE_REFILL_SEC) {
+            oxygenTimerRef.current = 0;
+            oxygenRef.current = Math.min(MAX_OXYGEN, oxygenRef.current + 1);
+          }
+        } else {
+          oxygenTimerRef.current = 0;
+        }
+      }
+
+      const showBar = headUnderwater || oxygenRef.current < MAX_OXYGEN;
+      if (bar) {
+        const nextDisplay = showBar ? 'flex' : 'none';
+        if (bar.style.display !== nextDisplay) bar.style.display = nextDisplay;
+      }
+      if (showBar && lastRenderedBubblesRef.current !== oxygenRef.current) {
+        lastRenderedBubblesRef.current = oxygenRef.current;
+        const els = bubbleElsRef.current;
+        for (let i = 0; i < els.length; i++) {
+          const el = els[i];
+          if (!el) continue;
+          if (i < oxygenRef.current) {
+            el.style.opacity = '1';
+            el.style.transform = 'scale(1)';
+          } else {
+            el.style.opacity = '0';
+            el.style.transform = 'scale(1.35)';
+          }
+        }
       }
     }
 

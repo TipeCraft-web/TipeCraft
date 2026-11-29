@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useRef, useEffect, useMemo } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { worldManager } from './worldGen';
@@ -6,173 +6,163 @@ import { isWaterBlock } from './blocks';
 
 interface DayNightProps {
   playerPosRef: React.MutableRefObject<THREE.Vector3>;
-  dayTimeRef?: React.MutableRefObject<number>;
+  dayTimeRef: React.MutableRefObject<number>;
   isUnderwater?: boolean;
 }
 
-const CYCLE_DURATION = 600;
-const ORBIT_RADIUS = 135;
+const DAY_DURATION_SECONDS = 600;
+const MORNING_START_TIME = 0.28;
 
-export default function DayNight({ playerPosRef, dayTimeRef, isUnderwater }: DayNightProps) {
+const SKY_NIGHT = new THREE.Color('#060a14');
+const SKY_DAWN = new THREE.Color('#d97a54');
+const SKY_DAY = new THREE.Color('#78b9f2');
+const SKY_UNDERWATER = new THREE.Color('#13469e');
+
+const FOG_NIGHT = new THREE.Color('#090f1d');
+const FOG_DAWN = new THREE.Color('#c97b5b');
+const FOG_DAY = new THREE.Color('#9dcde8');
+const FOG_UNDERWATER = new THREE.Color('#164ca8');
+
+export default function DayNight({ playerPosRef, dayTimeRef, isUnderwater = false }: DayNightProps) {
   const { scene, camera } = useThree();
-  const sunLightRef = useRef<THREE.DirectionalLight>(null);
+  const dirLightRef = useRef<THREE.DirectionalLight>(null);
   const ambientRef = useRef<THREE.AmbientLight>(null);
-  const hemiRef = useRef<THREE.HemisphereLight>(null);
   const sunMeshRef = useRef<THREE.Mesh>(null);
   const moonMeshRef = useRef<THREE.Mesh>(null);
 
-  const timeRef = useRef(0.28);
-  const shadowConfigured = useRef(false);
-  const skyColor = useRef(new THREE.Color('#8ec8e8'));
-  const fogColor = useRef(new THREE.Color('#9dcde8'));
-  const underwaterColor = useRef(new THREE.Color('#164ca8'));
+  const lastSeedRef = useRef<number | null>(null);
+  const lastFrameTimeRef = useRef<number>(performance.now());
+  const tmpSky = useMemo(() => new THREE.Color(), []);
+  const tmpFog = useMemo(() => new THREE.Color(), []);
+
+  useEffect(() => {
+    dayTimeRef.current = MORNING_START_TIME;
+    lastSeedRef.current = worldManager.getWorldSeed();
+    lastFrameTimeRef.current = performance.now();
+  }, [dayTimeRef]);
+
+  useEffect(() => {
+    const light = dirLightRef.current;
+    if (!light) return;
+    light.shadow.mapSize.width = 1024;
+    light.shadow.mapSize.height = 1024;
+    light.shadow.camera.near = 1;
+    light.shadow.camera.far = 220;
+    light.shadow.camera.left = -44;
+    light.shadow.camera.right = 44;
+    light.shadow.camera.top = 44;
+    light.shadow.camera.bottom = -44;
+    light.shadow.bias = -0.0005;
+    light.shadow.camera.updateProjectionMatrix();
+  }, []);
 
   useFrame((_, delta) => {
-    const dt = Math.min(delta, 0.1);
+    const now = performance.now();
+    const gap = now - lastFrameTimeRef.current;
+    lastFrameTimeRef.current = now;
 
-    if (dayTimeRef && Math.abs(dayTimeRef.current - timeRef.current) > 0.015) {
-      timeRef.current = ((dayTimeRef.current % 1) + 1) % 1;
-    } else {
-      timeRef.current = (timeRef.current + dt / CYCLE_DURATION) % 1;
-      if (dayTimeRef) dayTimeRef.current = timeRef.current;
+    const currentSeed = worldManager.getWorldSeed();
+    if (lastSeedRef.current !== currentSeed) {
+      lastSeedRef.current = currentSeed;
+      dayTimeRef.current = MORNING_START_TIME;
+    } else if (gap > 250) {
+      // Nach Pause oder Rückkehr aus dem Startmenü keinen Zeitsprung zulassen
+      const px = playerPosRef.current.x;
+      const pz = playerPosRef.current.z;
+      if (Math.abs(px - 8) < 0.05 && Math.abs(pz - 8) < 0.05) {
+        dayTimeRef.current = MORNING_START_TIME;
+      }
     }
 
-    const t = timeRef.current;
+    const dt = Math.min(delta, 0.05);
+    dayTimeRef.current = (dayTimeRef.current + dt / DAY_DURATION_SECONDS) % 1;
+    const t = dayTimeRef.current;
+
     const angle = (t - 0.25) * Math.PI * 2;
-    const sunHeight = Math.sin(angle);
-    const sunHorizontal = Math.cos(angle);
+    const sunY = Math.sin(angle);
+    const sunX = Math.cos(angle);
 
-    const px = playerPosRef.current.x;
-    const py = playerPosRef.current.y;
-    const pz = playerPosRef.current.z;
-
-    // Eigenständige Kamera-Prüfung, falls isUnderwater nicht explizit übergeben wird
-    const camUnderwater = isUnderwater ?? isWaterBlock(
-      worldManager.getBlock(
-        Math.floor(camera.position.x),
-        Math.floor(camera.position.y),
-        Math.floor(camera.position.z),
-      ),
+    const camBlock = worldManager.getBlock(
+      Math.floor(camera.position.x),
+      Math.floor(camera.position.y),
+      Math.floor(camera.position.z),
     );
+    const submerged = isUnderwater || isWaterBlock(camBlock);
 
-    const sunIntensity = Math.max(0, sunHeight);
-    const twilight = Math.max(0, 1 - Math.abs(sunHeight) * 4);
+    const dayFactor = THREE.MathUtils.clamp((sunY + 0.15) / 0.45, 0, 1);
+    const dawnFactor = Math.max(0, 1 - Math.abs(sunY) * 4.5);
 
-    if (sunLightRef.current) {
-      const sun = sunLightRef.current;
-      sun.position.set(
-        px + sunHorizontal * ORBIT_RADIUS,
-        py + sunHeight * ORBIT_RADIUS,
-        pz + 38,
-      );
-      sun.target.position.set(px, py, pz);
-      sun.target.updateMatrixWorld();
+    if (submerged) {
+      tmpSky.copy(SKY_UNDERWATER);
+      tmpFog.copy(FOG_UNDERWATER);
+    } else {
+      tmpSky.copy(SKY_NIGHT).lerp(SKY_DAY, dayFactor);
+      if (dawnFactor > 0) tmpSky.lerp(SKY_DAWN, dawnFactor * 0.55);
 
-      sun.intensity = camUnderwater
-        ? sunIntensity * 0.45
-        : sunIntensity * 1.15;
+      tmpFog.copy(FOG_NIGHT).lerp(FOG_DAY, dayFactor);
+      if (dawnFactor > 0) tmpFog.lerp(FOG_DAWN, dawnFactor * 0.5);
+    }
 
-      // Nachts und unter Wasser Schatten deaktivieren (massiver FPS-Gewinn auf Mobile/iPad)
-      sun.castShadow = !camUnderwater && sunIntensity > 0.06;
+    if (scene.background instanceof THREE.Color) {
+      scene.background.copy(tmpSky);
+    } else {
+      scene.background = tmpSky.clone();
+    }
 
-      if (twilight > 0.05) {
-        sun.color.setRGB(1.0, 0.72 + sunIntensity * 0.28, 0.55 + sunIntensity * 0.42);
+    if (scene.fog instanceof THREE.Fog) {
+      scene.fog.color.copy(tmpFog);
+      if (submerged) {
+        scene.fog.near = 1.5;
+        scene.fog.far = 26;
       } else {
-        sun.color.setRGB(1.0, 0.98, 0.92);
+        const far = Math.max(80, camera.far - 48);
+        scene.fog.near = Math.max(16, far - 80);
+        scene.fog.far = far;
       }
+    }
 
-      if (!shadowConfigured.current && sun.shadow) {
-        sun.shadow.mapSize.width = 1024;
-        sun.shadow.mapSize.height = 1024;
-        sun.shadow.camera.near = 10;
-        sun.shadow.camera.far = 280;
-        sun.shadow.camera.left = -44;
-        sun.shadow.camera.right = 44;
-        sun.shadow.camera.top = 44;
-        sun.shadow.camera.bottom = -44;
-        sun.shadow.bias = -0.0006;
-        sun.shadow.camera.updateProjectionMatrix();
-        shadowConfigured.current = true;
-      }
+    const p = playerPosRef.current;
+    const light = dirLightRef.current;
+    if (light) {
+      const sunDist = 90;
+      light.position.set(p.x + sunX * sunDist, p.y + Math.max(12, sunY * sunDist), p.z + 24);
+      light.target.position.set(p.x, p.y, p.z);
+      light.target.updateMatrixWorld();
+
+      const sunIntensity = Math.max(0, sunY) * 1.15;
+      light.intensity = submerged ? sunIntensity * 0.45 : sunIntensity;
+      light.castShadow = !submerged && sunIntensity > 0.05;
     }
 
     if (ambientRef.current) {
-      ambientRef.current.intensity = camUnderwater
-        ? 0.65
-        : 0.22 + sunIntensity * 0.48;
-      if (camUnderwater) {
-        ambientRef.current.color.set('#4c88e8');
-      } else {
-        ambientRef.current.color.set('#ffffff');
-      }
-    }
-
-    if (hemiRef.current) {
-      hemiRef.current.intensity = camUnderwater
-        ? 0.45
-        : 0.16 + sunIntensity * 0.34;
+      const baseAmb = 0.24 + dayFactor * 0.52;
+      ambientRef.current.intensity = submerged ? Math.max(0.45, baseAmb * 0.85) : baseAmb;
     }
 
     if (sunMeshRef.current) {
-      sunMeshRef.current.visible = !camUnderwater && sunHeight > -0.15;
-      sunMeshRef.current.position.set(
-        px + sunHorizontal * (ORBIT_RADIUS + 20),
-        py + sunHeight * (ORBIT_RADIUS + 20),
-        pz + 38,
-      );
-      sunMeshRef.current.lookAt(px, py, pz);
+      sunMeshRef.current.visible = !submerged && sunY > -0.2;
+      sunMeshRef.current.position.set(p.x + sunX * 180, p.y + sunY * 180, p.z + 40);
+      sunMeshRef.current.lookAt(p.x, p.y, p.z);
     }
 
     if (moonMeshRef.current) {
-      moonMeshRef.current.visible = !camUnderwater && sunHeight < 0.15;
-      moonMeshRef.current.position.set(
-        px - sunHorizontal * (ORBIT_RADIUS + 20),
-        py - sunHeight * (ORBIT_RADIUS + 20),
-        pz - 38,
-      );
-      moonMeshRef.current.lookAt(px, py, pz);
-    }
-
-    if (camUnderwater) {
-      scene.background = underwaterColor.current;
-      if (scene.fog instanceof THREE.Fog) {
-        scene.fog.color.copy(underwaterColor.current);
-        scene.fog.near = 1.5;
-        scene.fog.far = 26;
-      }
-    } else {
-      const dayFactor = Math.max(0, Math.min(1, (sunHeight + 0.15) / 0.45));
-      skyColor.current.setRGB(
-        0.04 + dayFactor * 0.51 + twilight * 0.28,
-        0.06 + dayFactor * 0.72 + twilight * 0.10,
-        0.14 + dayFactor * 0.77,
-      );
-      fogColor.current.copy(skyColor.current);
-      scene.background = skyColor.current;
-
-      if (scene.fog instanceof THREE.Fog) {
-        scene.fog.color.copy(fogColor.current);
-        const maxDist = Math.max(220, camera.far - 64);
-        scene.fog.near = Math.max(16, maxDist - 64);
-        scene.fog.far = maxDist + 16;
-      }
+      moonMeshRef.current.visible = !submerged && sunY < 0.2;
+      moonMeshRef.current.position.set(p.x - sunX * 180, p.y - sunY * 180, p.z - 40);
+      moonMeshRef.current.lookAt(p.x, p.y, p.z);
     }
   });
 
   return (
     <>
-      <ambientLight ref={ambientRef} intensity={0.65} />
-      <hemisphereLight ref={hemiRef} args={['#9fd4f5', '#4b5d3b', 0.42]} />
-      <directionalLight ref={sunLightRef} intensity={1.15} castShadow />
-
-      <mesh ref={sunMeshRef} frustumCulled={false}>
+      <ambientLight ref={ambientRef} intensity={0.7} />
+      <directionalLight ref={dirLightRef} intensity={1.1} castShadow />
+      <mesh ref={sunMeshRef}>
         <planeGeometry args={[18, 18]} />
-        <meshBasicMaterial color="#fff3b0" fog={false} />
+        <meshBasicMaterial color="#fff4b8" fog={false} />
       </mesh>
-
-      <mesh ref={moonMeshRef} frustumCulled={false}>
+      <mesh ref={moonMeshRef}>
         <planeGeometry args={[14, 14]} />
-        <meshBasicMaterial color="#dbe8ff" fog={false} />
+        <meshBasicMaterial color="#dce8ff" fog={false} />
       </mesh>
     </>
   );

@@ -146,14 +146,24 @@ function sampleColumn(wx: number, wz: number): ColumnSample {
     smoothStep((-0.05 - eros) * 2.2) *
     smoothStep((pv + 0.15) * 1.4);
 
-  // Kontinuierliche Geländehöhe (keine Biom-Abhängigkeit -> keine harten Biom-Kanten!)
+  // Hügeligeres, abwechslungsreiches Basis-Terrain (sanfte Kuppen, Täler & mittelhohe Hügel)
+  const rollingHills =
+    detailNoise(wx * 0.0055 + 17.3, wz * 0.0055 - 29.4) * 9.5 +
+    detailNoise(wx * 0.013, wz * 0.013) * 4.8 +
+    detailNoise(wx * 0.032, wz * 0.032) * 1.4;
+
+  const mediumHills =
+    smoothStep((-0.15 - eros) * 1.6) *
+    smoothStep((pv + 0.2) * 1.2) *
+    16;
+
   const plainsHeight =
-    68 +
-    cont * 10 +
-    (1 - eros) * 7 +
-    pv * 5 +
-    detailNoise(wx * 0.012, wz * 0.012) * 3.2 +
-    detailNoise(wx * 0.032, wz * 0.032) * 1.1;
+    69 +
+    cont * 12 +
+    (1 - eros) * 10 +
+    pv * 8 +
+    rollingHills +
+    mediumHills;
 
   const oceanDepth = 42 + (cont + 0.5) * 22 + detailNoise(wx * 0.015, wz * 0.015) * 3;
   let height = plainsHeight * (1 - oceanFactor) + oceanDepth * oceanFactor;
@@ -825,7 +835,6 @@ class WorldManager {
       if (y <= WORLD_MIN_Y || y > WORLD_MAX_Y) continue;
 
       const current = this.getBlock(x, y, z);
-      const curLevel = getWaterLevel(current);
       const above = this.getBlock(x, y + 1, z);
       const aboveIsWater = isWaterBlock(above);
       const below = this.getBlock(x, y - 1, z);

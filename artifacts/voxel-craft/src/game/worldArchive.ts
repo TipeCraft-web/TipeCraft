@@ -2,7 +2,9 @@ import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { BlockType } from './blocks';
 import {
   CHUNK_SIZE,
+  SEA_LEVEL,
   WORLD_HEIGHT,
+  WORLD_MIN_Y,
   type WorldSnapshot,
   type WorldType,
 } from './worldGen';
@@ -35,67 +37,144 @@ export interface WorldArchive {
 }
 
 interface WorldArchiveManifest {
-  version: 1;
+  version: number;
   worldType: WorldType;
   seed: number;
-  chunks: { key: string; renderMinY: number }[];
-  game: WorldArchiveGameState;
+  chunks: { key: string; renderMinY?: number }[];
+  game: Partial<WorldArchiveGameState>;
 }
 
-const CHUNK_BYTES = CHUNK_SIZE * WORLD_HEIGHT * CHUNK_SIZE;
-const MAX_ARCHIVE_BYTES = 128 * 1024 * 1024;
-const MAX_CHUNKS = 10_000;
+const CHUNK_AREA = CHUNK_SIZE * CHUNK_SIZE;
+const CHUNK_BYTES = CHUNK_AREA * WORLD_HEIGHT;
+const MAX_ARCHIVE_BYTES = 256 * 1024 * 1024;
+const MAX_CHUNKS = 25_000;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function isFiniteNumber(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value);
+function toFiniteNumber(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
 }
 
-function validateGameState(value: unknown): value is WorldArchiveGameState {
-  if (!isRecord(value)) return false;
-  const position = value.position;
-  if (!isRecord(position) || !['x', 'y', 'z'].every(axis => isFiniteNumber(position[axis]))) return false;
-  if (value.mode !== 'CREATIVE' && value.mode !== 'SURVIVAL') return false;
-  if (value.modeLocked !== undefined && typeof value.modeLocked !== 'boolean') return false;
-  if (!isFiniteNumber(value.health) || !isFiniteNumber(value.hunger)) return false;
-  if (!Array.isArray(value.hotbar) || value.hotbar.length !== 9 ||
-      !value.hotbar.every(item => Number.isInteger(item) && item >= 0 && item <= BlockType.DIAMOND_SWORD)) return false;
-  if (typeof value.selectedSlot !== 'number' || !Number.isInteger(value.selectedSlot) ||
-      value.selectedSlot < 0 || value.selectedSlot > 8) return false;
-  if (!isRecord(value.counts) || !Object.values(value.counts).every(item =>
-    Number.isInteger(item) && (item as number) >= 0 && (item as number) <= 1_000_000
-  )) return false;
-  if (typeof value.viewDistance !== 'number' || !Number.isInteger(value.viewDistance) ||
-      value.viewDistance < 5 || value.viewDistance > 32) return false;
-  if (typeof value.fogEnabled !== 'boolean' || typeof value.worldBorderEnabled !== 'boolean') return false;
-  if (!Array.isArray(value.chests) || value.chests.length > MAX_CHUNKS ||
-      !value.chests.every(entry => Array.isArray(entry) && typeof entry[0] === 'string' &&
-        Array.isArray(entry[1]) && entry[1].length === 27 &&
-        entry[1].every(item => Number.isInteger(item) && item >= 0 && item <= BlockType.DIAMOND_SWORD))) return false;
-  if (!Array.isArray(value.furnaces) || value.furnaces.length > MAX_CHUNKS ||
-      !value.furnaces.every(entry => Array.isArray(entry) && typeof entry[0] === 'string' &&
-        isRecord(entry[1]) &&
-        ['ironOre', 'coal', 'ironIngots'].every(key =>
-          Number.isInteger(entry[1][key]) && (entry[1][key] as number) >= 0 && (entry[1][key] as number) <= 1_000_000
-        ))) return false;
-  return true;
+function sanitizeGameState(raw: unknown): WorldArchiveGameState {
+  const src = isRecord(raw) ? raw : {};
+  const posRaw = isRecord(src.position) ? src.position : {};
+
+  const hotbar = Array.from({ length: 9 }, (_, i) => {
+    const val = Array.isArray(src.hotbar) ? src.hotbar[i] : 0;
+    return typeof val === 'number' && Number.isInteger(val) && val >= 0 ? val : 0;
+  });
+
+  const counts: Record<number, number> = {};
+  if (isRecord(src.counts)) {
+    for (const [k, v] of Object.entries(src.counts)) {
+      const id = Number(k);
+      if (Number.isInteger(id) && id >= 0 && typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+        counts[id] = Math.floor(v);
+      }
+    }
+  }
+
+  const chests: [string, number[]][] = [];
+  if (Array.isArray(src.chests)) {
+    for (const entry of src.chests) {
+      if (Array.isArray(entry) && typeof entry[0] === 'string' && Array.isArray(entry[1])) {
+        const slots = Array.from({ length: 27 }, (_, i) => {
+          const item = entry[1][i];
+          return typeof item === 'number' && Number.isInteger(item) && item >= 0 ? item : 0;
+        });
+        chests.push([entry[0], slots]);
+      }
+    }
+  }
+
+  const furnaces: [string, WorldArchiveFurnace][] = [];
+  if (Array.isArray(src.furnaces)) {
+    for (const entry of src.furnaces) {
+      if (Array.isArray(entry) && typeof entry[0] === 'string' && isRecord(entry[1])) {
+        furnaces.push([
+          entry[0],
+          {
+            ironOre: Math.max(0, Math.floor(toFiniteNumber(entry[1].ironOre, 0))),
+            coal: Math.max(0, Math.floor(toFiniteNumber(entry[1].coal, 0))),
+            ironIngots: Math.max(0, Math.floor(toFiniteNumber(entry[1].ironIngots, 0))),
+          },
+        ]);
+      }
+    }
+  }
+
+  const rawViewDist = Math.floor(toFiniteNumber(src.viewDistance, 10));
+  const selectedSlot = Math.floor(toFiniteNumber(src.selectedSlot, 0));
+
+  return {
+    mode: src.mode === 'SURVIVAL' ? 'SURVIVAL' : 'CREATIVE',
+    modeLocked: typeof src.modeLocked === 'boolean' ? src.modeLocked : undefined,
+    health: Math.max(1, Math.min(20, toFiniteNumber(src.health, 20))),
+    hunger: Math.max(0, Math.min(20, toFiniteNumber(src.hunger, 20))),
+    hotbar,
+    selectedSlot: selectedSlot >= 0 && selectedSlot <= 8 ? selectedSlot : 0,
+    counts,
+    position: {
+      x: toFiniteNumber(posRaw.x, 0),
+      y: toFiniteNumber(posRaw.y, SEA_LEVEL + 18),
+      z: toFiniteNumber(posRaw.z, 0),
+    },
+    viewDistance: Math.max(4, Math.min(32, rawViewDist)),
+    fogEnabled: typeof src.fogEnabled === 'boolean' ? src.fogEnabled : true,
+    worldBorderEnabled: typeof src.worldBorderEnabled === 'boolean' ? src.worldBorderEnabled : true,
+    chests,
+    furnaces,
+  };
+}
+
+function migrateLegacyChunkData(raw: Uint8Array): Uint8Array | null {
+  if (raw.byteLength === CHUNK_BYTES) return raw;
+  if (raw.byteLength === 0 || raw.byteLength % CHUNK_AREA !== 0) return null;
+
+  const oldHeight = raw.byteLength / CHUNK_AREA;
+  if (oldHeight < 16 || oldHeight > 1024) return null;
+
+  // Ältere Versionen hatten Y = 0..(oldHeight - 1) ohne negativen Tiefenbereich (-64..-1)
+  const migrated = new Uint8Array(CHUNK_BYTES);
+  const oldStrideZ = CHUNK_SIZE * oldHeight;
+  const newStrideZ = CHUNK_SIZE * WORLD_HEIGHT;
+  const zeroOffsetY = Math.max(0, -WORLD_MIN_Y);
+  const copyHeight = Math.min(oldHeight, WORLD_HEIGHT - zeroOffsetY);
+
+  for (let lz = 0; lz < CHUNK_SIZE; lz++) {
+    const oldZBase = lz * oldStrideZ;
+    const newZBase = lz * newStrideZ;
+
+    // Untergrund unter Y = 0 sauber auffüllen
+    migrated[newZBase] = BlockType.BEDROCK;
+    for (let y = WORLD_MIN_Y + 1; y < 0; y++) {
+      const rowStart = newZBase + (y - WORLD_MIN_Y) * CHUNK_SIZE;
+      migrated.fill(BlockType.DEEPSLATE, rowStart, rowStart + CHUNK_SIZE);
+    }
+
+    // Alte Blockdaten ab Y = 0 übertragen
+    for (let oldY = 0; oldY < copyHeight; oldY++) {
+      const oldRow = oldZBase + oldY * CHUNK_SIZE;
+      const newRow = newZBase + (oldY + zeroOffsetY) * CHUNK_SIZE;
+      migrated.set(raw.subarray(oldRow, oldRow + CHUNK_SIZE), newRow);
+    }
+  }
+
+  return migrated;
 }
 
 export function createWorldArchive(snapshot: WorldSnapshot, game: WorldArchiveGameState): Uint8Array {
-  if (snapshot.chunks.length > MAX_CHUNKS) {
-    throw new Error('Diese Welt enthält zu viele geladene Chunks für eine Weltdatei.');
-  }
   const files: Record<string, Uint8Array> = {};
-  const chunkMeta = snapshot.chunks.map(({ key, renderMinY, data }) => {
-    if (data.byteLength !== CHUNK_BYTES) {
-      throw new Error(`Chunk ${key} has an invalid size.`);
-    }
+  const chunkMeta: { key: string; renderMinY: number }[] = [];
+
+  for (const { key, renderMinY, data } of snapshot.chunks) {
+    if (data.byteLength !== CHUNK_BYTES) continue;
     files[`chunks/${key}.bin`] = data;
-    return { key, renderMinY };
-  });
+    chunkMeta.push({ key, renderMinY });
+  }
+
   const manifest: WorldArchiveManifest = {
     version: 1,
     worldType: snapshot.worldType,
@@ -104,51 +183,62 @@ export function createWorldArchive(snapshot: WorldSnapshot, game: WorldArchiveGa
     game,
   };
   files['world.json'] = strToU8(JSON.stringify(manifest));
-  const archive = zipSync(files, { level: 1 });
-  if (archive.byteLength > MAX_ARCHIVE_BYTES) {
-    throw new Error('Die Weltdatei wäre größer als 128 MB.');
-  }
-  return archive;
+
+  // Level 0 verhindert lange Komprimierungs-Pausen beim Speichern auf dem iPad
+  return zipSync(files, { level: 0 });
 }
 
 export function readWorldArchive(bytes: Uint8Array): WorldArchive {
   if (bytes.byteLength === 0 || bytes.byteLength > MAX_ARCHIVE_BYTES) {
-    throw new Error('Die Weltdatei ist leer oder größer als 128 MB.');
+    throw new Error('Die Weltdatei ist leer oder zu groß.');
   }
+
   const files = unzipSync(bytes);
   const manifestFile = files['world.json'];
-  if (!manifestFile) throw new Error('In der Datei fehlt world.json.');
-
-  const parsed: unknown = JSON.parse(strFromU8(manifestFile));
-  if (!isRecord(parsed) || parsed.version !== 1 ||
-      (parsed.worldType !== 'normal' && parsed.worldType !== 'superflat') ||
-      !Number.isInteger(parsed.seed) || !Array.isArray(parsed.chunks) ||
-      parsed.chunks.length > MAX_CHUNKS || !validateGameState(parsed.game)) {
-    throw new Error('Die Weltdatei hat ein ungültiges oder nicht unterstütztes Format.');
+  if (!manifestFile) {
+    throw new Error('In der Datei fehlt world.json.');
   }
 
-  const chunks = parsed.chunks.map((rawChunk, index) => {
-    if (!isRecord(rawChunk) || typeof rawChunk.key !== 'string' ||
-        !Number.isInteger(rawChunk.renderMinY) || !rawChunk.key.match(/^-?\d+,-?\d+$/)) {
-      throw new Error(`Chunk ${index} enthält ungültige Metadaten.`);
-    }
-    const data = files[`chunks/${rawChunk.key}.bin`];
-    if (!data || data.byteLength !== CHUNK_BYTES) {
-      throw new Error(`Chunk ${rawChunk.key} fehlt oder ist beschädigt.`);
-    }
-    return {
+  const parsed: unknown = JSON.parse(strFromU8(manifestFile));
+  if (!isRecord(parsed)) {
+    throw new Error('Die Weltdatei konnte nicht gelesen werden.');
+  }
+
+  const worldType: WorldType = parsed.worldType === 'superflat' ? 'superflat' : 'normal';
+  const seed = typeof parsed.seed === 'number' && Number.isFinite(parsed.seed)
+    ? Math.floor(parsed.seed) >>> 0
+    : 1337;
+
+  const game = sanitizeGameState(parsed.game);
+  const rawChunks = Array.isArray(parsed.chunks) ? parsed.chunks.slice(0, MAX_CHUNKS) : [];
+
+  const chunks: { key: string; data: Uint8Array; renderMinY: number }[] = [];
+  for (const rawChunk of rawChunks) {
+    if (!isRecord(rawChunk) || typeof rawChunk.key !== 'string') continue;
+    const fileData = files[`chunks/${rawChunk.key}.bin`];
+    if (!fileData) continue; // Fehlende Chunks überspringen -> werden aus Seed neu generiert
+
+    const migrated = migrateLegacyChunkData(fileData);
+    if (!migrated) continue;
+
+    const renderMinY = typeof rawChunk.renderMinY === 'number' && Number.isFinite(rawChunk.renderMinY)
+      ? Math.floor(rawChunk.renderMinY)
+      : WORLD_MIN_Y;
+
+    chunks.push({
       key: rawChunk.key,
-      data,
-      renderMinY: rawChunk.renderMinY as number,
-    };
-  });
+      data: migrated,
+      renderMinY,
+    });
+  }
 
   return {
     snapshot: {
-      worldType: parsed.worldType,
-      seed: parsed.seed as number,
+      worldType,
+      seed,
       chunks,
     },
-    game: parsed.game,
+    game,
   };
 }
+
