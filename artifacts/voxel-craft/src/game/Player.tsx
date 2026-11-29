@@ -5,10 +5,11 @@ import * as THREE from 'three';
 import { Controls } from './Game';
 import { worldManager, CHUNK_SIZE, WORLD_MIN_Y, WORLD_BORDER_LIMIT } from './worldGen';
 import {
-  BlockType, isSolid, canHarvestBlockWithTool, getBlockDrop,
+  BlockType, isSolid, isWaterBlock, canHarvestBlockWithTool, getBlockDrop,
   getBlockHardness, getMiningSpeedMultiplier,
   getSwordDamage, isPlaceableBlock,
 } from './blocks';
+import { getAtlas } from './textures';
 import { raycastMobs, damageMob } from './mobSystem';
 import { damageAnimal, raycastAnimals } from './Animals';
 import type { TouchState } from './TouchControls';
@@ -16,44 +17,47 @@ import type { BreakingState } from './World';
 import { playBlockBreakSound, primeBlockAudio } from './blockSounds';
 import PlayerAvatar from './PlayerAvatar';
 
-const SPEED          = 5;
-const CREATIVE_SPEED = 8;
-const FLY_SPEED      = 12;
-const JUMP_FORCE     = 7;
-const GRAVITY        = 22;
-const PLAYER_H       = 1.8;
-const PLAYER_W       = 0.58;
-const EYE_H          = 1.6;
+const SPEED              = 5;
+const SWIM_SPEED         = 3.4;
+const CREATIVE_SPEED     = 8;
+const FLY_SPEED          = 12;
+const JUMP_FORCE         = 7;
+const SWIM_UP_SPEED      = 4.2;
+const GRAVITY            = 22;
+const WATER_GRAVITY      = 4.5;
+const PLAYER_H           = 1.8;
+const PLAYER_W           = 0.58;
+const EYE_H              = 1.6;
 const MAX_REACH_CREATIVE = 8;
 const MAX_REACH_SURVIVAL = 4;
 
 interface PlayerProps {
-  mode:           'CREATIVE' | 'SURVIVAL';
-  setMode:        (m: 'CREATIVE' | 'SURVIVAL') => void;
-  playerChunkRef: React.MutableRefObject<{ x: number; z: number }>;
-  onStateChange:  (s: {
+  mode:                 'CREATIVE' | 'SURVIVAL';
+  setMode:              (m: 'CREATIVE' | 'SURVIVAL') => void;
+  playerChunkRef:       React.MutableRefObject<{ x: number; z: number }>;
+  onStateChange:        (s: {
     health: number; hunger: number;
     hotbar: BlockType[]; selectedSlot: number;
     pos: THREE.Vector3;
     yaw: number;
   }) => void;
-  touchRef:       React.MutableRefObject<TouchState>;
-  breakingRef:    React.MutableRefObject<BreakingState>;
-  externalSlot:   number;
-  externalHotbar: BlockType[];
-  canPlace:       (type: BlockType) => boolean;
-  onBlockBreak:   (type: BlockType, position: THREE.Vector3) => void;
-  onBlockPlace:   (type: BlockType) => void;
-  onWorldBlockChange?: (x: number, y: number, z: number, blockType: BlockType) => void;
-  onChestOpen?:    (x: number, y: number, z: number) => void;
+  touchRef:             React.MutableRefObject<TouchState>;
+  breakingRef:          React.MutableRefObject<BreakingState>;
+  externalSlot:         number;
+  externalHotbar:       BlockType[];
+  canPlace:             (type: BlockType) => boolean;
+  onBlockBreak:         (type: BlockType, position: THREE.Vector3) => void;
+  onBlockPlace:         (type: BlockType) => void;
+  onWorldBlockChange?:  (x: number, y: number, z: number, blockType: BlockType) => void;
+  onChestOpen?:         (x: number, y: number, z: number) => void;
   onCraftingTableOpen?: (x: number, y: number, z: number) => void;
-  onFurnaceOpen?: (x: number, y: number, z: number) => void;
-  worldBorderEnabled?: boolean;
-  thirdPerson?: boolean;
-  isDead?:         boolean;
-  respawnTrigger?: number;
-  tpRef:           React.MutableRefObject<{ x: number; y: number; z: number } | null>;
-  pendingMobDamageRef: React.MutableRefObject<number>;
+  onFurnaceOpen?:       (x: number, y: number, z: number) => void;
+  worldBorderEnabled?:  boolean;
+  thirdPerson?:         boolean;
+  isDead?:              boolean;
+  respawnTrigger?:      number;
+  tpRef:                React.MutableRefObject<{ x: number; y: number; z: number } | null>;
+  pendingMobDamageRef:  React.MutableRefObject<number>;
 }
 
 function collidesAt(pos: THREE.Vector3): boolean {
@@ -66,6 +70,39 @@ function collidesAt(pos: THREE.Vector3): boolean {
       for (let bz = z0; bz <= z1; bz++)
         if (isSolid(worldManager.getBlock(bx, by, bz))) return true;
   return false;
+}
+
+function isBodyInWater(pos: THREE.Vector3): boolean {
+  const hw = PLAYER_W / 2;
+  const x0 = Math.floor(pos.x - hw), x1 = Math.floor(pos.x + hw - 0.001);
+  const y0 = Math.floor(pos.y + 0.1), y1 = Math.floor(pos.y + PLAYER_H - 0.2);
+  const z0 = Math.floor(pos.z - hw), z1 = Math.floor(pos.z + hw - 0.001);
+  for (let bx = x0; bx <= x1; bx++)
+    for (let by = y0; by <= y1; by++)
+      for (let bz = z0; bz <= z1; bz++)
+        if (isWaterBlock(worldManager.getBlock(bx, by, bz))) return true;
+  return false;
+}
+
+function createWaterOverlayDataUrl(): string {
+  try {
+    const atlas = getAtlas();
+    const img = atlas.image as HTMLCanvasElement | HTMLImageElement | undefined;
+    if (!img) return '';
+    const tileW = Math.floor((img.width || 768) / 48);
+    const tileH = Math.floor((img.height || 256) / 16);
+    const col = (BlockType.WATER % 16) * 3;
+    const row = Math.floor(BlockType.WATER / 16);
+    const canvas = document.createElement('canvas');
+    canvas.width = tileW;
+    canvas.height = tileH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return '';
+    ctx.drawImage(img, col * tileW, row * tileH, tileW, tileH, 0, 0, tileW, tileH);
+    return canvas.toDataURL();
+  } catch {
+    return '';
+  }
 }
 
 function castRay(origin: THREE.Vector3, dir: THREE.Vector3, maxD: number) {
@@ -103,7 +140,7 @@ export default function Player({
   const { camera, gl } = useThree();
   const [, getKeys] = useKeyboardControls<Controls>();
 
-  const pos          = useRef(new THREE.Vector3(8, 30, 8));
+  const pos          = useRef(new THREE.Vector3(8, 80, 8));
   const vel          = useRef(new THREE.Vector3());
   const yaw          = useRef(0);
   const pitch        = useRef(0);
@@ -129,11 +166,48 @@ export default function Player({
   const prevToggle   = useRef(false);
   const prevTouchFlight = useRef(false);
   const isDeadRef    = useRef(isDead);
+  const isUnderwaterRef = useRef(false);
+  const waterOverlayRef = useRef<HTMLDivElement | null>(null);
   const avatarRef    = useRef<THREE.Group | null>(null);
   const cameraForward = useRef(new THREE.Vector3());
   const cameraBackward = useRef(new THREE.Vector3());
 
-  useEffect(() => { isDeadRef.current = isDead; }, [isDead]);
+  // Statisches, grossflaechiges Minecraft-Unterwasser-Overlay im DOM (ohne R3F-Konflikt)
+  useEffect(() => {
+    const overlay = document.createElement('div');
+    const waterUrl = createWaterOverlayDataUrl();
+    Object.assign(overlay.style, {
+      position: 'fixed',
+      inset: '0',
+      pointerEvents: 'none',
+      zIndex: '15',
+      display: 'none',
+      backgroundColor: 'rgba(18, 68, 175, 0.36)',
+      backgroundImage: waterUrl ? `url("${waterUrl}")` : 'none',
+      backgroundSize: 'cover',
+      backgroundPosition: 'center',
+      backgroundRepeat: 'no-repeat',
+      imageRendering: 'pixelated',
+      opacity: '0.38',
+      boxShadow: 'inset 0 0 110px rgba(6, 28, 105, 0.85)',
+    });
+    document.body.appendChild(overlay);
+    waterOverlayRef.current = overlay;
+
+    return () => {
+      overlay.remove();
+      waterOverlayRef.current = null;
+      isUnderwaterRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    isDeadRef.current = isDead;
+    if (isDead && waterOverlayRef.current) {
+      waterOverlayRef.current.style.display = 'none';
+      isUnderwaterRef.current = false;
+    }
+  }, [isDead]);
 
   useEffect(() => {
     camera.rotation.order = 'YXZ';
@@ -141,7 +215,6 @@ export default function Player({
     pos.current.set(8, spawnY, 8);
   }, [camera]);
 
-  // Respawn trigger — reset position and vitals
   useEffect(() => {
     if (respawnTrigger === 0) return;
     const spawnY = worldManager.getTerrainHeight(8, 8) + 3;
@@ -152,6 +225,10 @@ export default function Player({
     pendingMobDamageRef.current = 0;
     breakPos.current = null;
     breakStart.current = 0;
+    if (waterOverlayRef.current) {
+      waterOverlayRef.current.style.display = 'none';
+      isUnderwaterRef.current = false;
+    }
   }, [respawnTrigger, pendingMobDamageRef]);
 
   useEffect(() => { hotbar.current = [...externalHotbar]; }, [externalHotbar]);
@@ -237,8 +314,6 @@ export default function Player({
       return;
     }
 
-    // Teleport command from 
-
     const dt = Math.min(delta, 0.05);
     const k  = getKeys();
     const t  = touchRef.current;
@@ -278,10 +353,16 @@ export default function Player({
     }
     prevToggle.current = t.toggleMode;
 
+    const p = pos.current, v = vel.current;
+    const inWater = isBodyInWater(p);
     const isFlying = flying.current && curMode === 'CREATIVE';
-    const spd = isFlying ? FLY_SPEED : (curMode === 'CREATIVE' ? CREATIVE_SPEED : SPEED);
-    const sinY = Math.sin(yaw.current), cosY = Math.cos(yaw.current);
+    const spd = isFlying
+      ? FLY_SPEED
+      : inWater
+        ? SWIM_SPEED
+        : (curMode === 'CREATIVE' ? CREATIVE_SPEED : SPEED);
 
+    const sinY = Math.sin(yaw.current), cosY = Math.cos(yaw.current);
     const fwd = k.forward || false, bk = k.back || false;
     const lft = k.left    || false, rgt = k.right || false;
     const jmp = k.jump || t.jump;
@@ -298,20 +379,28 @@ export default function Player({
     const ml = Math.sqrt(mx*mx + mz*mz);
     if (ml > 0) { mx /= ml; mz /= ml; }
 
-    vel.current.x = mx * spd;
-    vel.current.z = mz * spd;
+    v.x = mx * spd;
+    v.z = mz * spd;
 
     if (isFlying) {
-      vel.current.y = 0;
-      if (jmp)                  vel.current.y =  FLY_SPEED;
-      if (k.sneak || t.flyDown) vel.current.y = -FLY_SPEED;
+      v.y = 0;
+      if (jmp)                  v.y =  FLY_SPEED;
+      if (k.sneak || t.flyDown) v.y = -FLY_SPEED;
+    } else if (inWater) {
+      if (jmp) {
+        v.y = SWIM_UP_SPEED;
+      } else if (k.sneak || t.flyDown) {
+        v.y = -SWIM_UP_SPEED;
+      } else {
+        v.y = Math.max(v.y - WATER_GRAVITY * dt, -2.5);
+      }
+      grounded.current = false;
     } else {
-      if (jmp && grounded.current) { vel.current.y = JUMP_FORCE; grounded.current = false; }
-      vel.current.y -= GRAVITY * dt;
-      vel.current.y  = Math.max(vel.current.y, -50);
+      if (jmp && grounded.current) { v.y = JUMP_FORCE; grounded.current = false; }
+      v.y -= GRAVITY * dt;
+      v.y  = Math.max(v.y, -50);
     }
 
-    const p = pos.current, v = vel.current;
     tmpPos.current.set(p.x + v.x * dt, p.y, p.z);
     if (!collidesAt(tmpPos.current)) p.x = tmpPos.current.x; else v.x = 0;
 
@@ -322,7 +411,7 @@ export default function Player({
     } else {
       if (v.y < 0 && !isFlying) {
         grounded.current = true;
-        if (curMode === 'SURVIVAL' && v.y < -12)
+        if (!inWater && curMode === 'SURVIVAL' && v.y < -12)
           health.current = Math.max(0, health.current - Math.floor((-v.y - 12) * 0.6));
       }
       v.y = 0;
@@ -361,6 +450,21 @@ export default function Player({
       camera.position.addScaledVector(cameraBackward.current, cameraDistance);
       camera.position.y += 0.35;
     }
+
+    // Kamera-Unterwasser-Check fuer das Vollbild-Wasseroverlay
+    const camBlock = worldManager.getBlock(
+      Math.floor(camera.position.x),
+      Math.floor(camera.position.y),
+      Math.floor(camera.position.z),
+    );
+    const nowUnderwater = isWaterBlock(camBlock);
+    if (nowUnderwater !== isUnderwaterRef.current) {
+      isUnderwaterRef.current = nowUnderwater;
+      if (waterOverlayRef.current) {
+        waterOverlayRef.current.style.display = nowUnderwater ? 'block' : 'none';
+      }
+    }
+
     if (avatarRef.current) {
       avatarRef.current.visible = thirdPerson;
       avatarRef.current.position.set(p.x, p.y, p.z);
@@ -422,7 +526,6 @@ export default function Player({
           } else {
             const targetChanged = breakPos.current !== null && !breakPos.current.equals(hp);
             if (targetChanged) {
-              // Do not transfer an in-progress mine to a different block.
               breakPos.current = null;
               breakStart.current = 0;
               breakingRef.current.active = false;
@@ -528,3 +631,4 @@ export default function Player({
 
   return <PlayerAvatar groupRef={avatarRef} />;
 }
+
