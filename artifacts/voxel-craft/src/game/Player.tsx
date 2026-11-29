@@ -771,4 +771,3 @@ export default function Player({
 
   return <PlayerAvatar groupRef={avatarRef} />;
 }
-

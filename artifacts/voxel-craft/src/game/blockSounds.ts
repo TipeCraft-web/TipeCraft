@@ -171,9 +171,11 @@ export function primeBlockAudio(): void {
   if (context) {
     for (const name of SOUND_ASSETS) void loadTextureSound(context, name);
   }
+  startBackgroundMusic();
 }
 
 export function playBlockBreakSound(block: BlockType): void {
+  startBackgroundMusic();
   const context = getAudioContext();
   if (!context) return;
 
@@ -224,6 +226,7 @@ export function playBlockBreakSound(block: BlockType): void {
 }
 
 export function playMenuClickSound(): void {
+  startBackgroundMusic();
   const context = getAudioContext();
   if (!context) return;
 
@@ -257,3 +260,72 @@ export function playMenuClickSound(): void {
     play();
   }
 }
+
+// Hintergrundmusik (MP3-Endlosschleife aus textures/sounds/music.mp3)
+let bgMusicAudio: HTMLAudioElement | null = null;
+let bgMusicVolume = 0.28;
+let bgMusicMuted = false;
+let bgMusicListenersInstalled = false;
+
+function getBackgroundMusicAudio(): HTMLAudioElement | null {
+  if (typeof window === 'undefined' || typeof Audio === 'undefined') return null;
+  if (!bgMusicAudio) {
+    const audio = new Audio(`${import.meta.env.BASE_URL}textures/sounds/music.mp3`);
+    audio.loop = true;
+    audio.preload = 'auto';
+    audio.volume = bgMusicMuted ? 0 : bgMusicVolume;
+    bgMusicAudio = audio;
+  }
+  return bgMusicAudio;
+}
+
+export function startBackgroundMusic(): void {
+  const audio = getBackgroundMusicAudio();
+  if (!audio || bgMusicMuted) return;
+  if (!audio.paused) return;
+  void audio.play().catch(() => {
+    // Browser blockiert Autoplay bis zur ersten Nutzer-Interaktion
+  });
+}
+
+export function stopBackgroundMusic(): void {
+  if (!bgMusicAudio) return;
+  bgMusicAudio.pause();
+}
+
+export function setBackgroundMusicVolume(volume: number): void {
+  bgMusicVolume = Math.max(0, Math.min(1, volume));
+  if (bgMusicAudio) {
+    bgMusicAudio.volume = bgMusicMuted ? 0 : bgMusicVolume;
+  }
+}
+
+export function setBackgroundMusicMuted(muted: boolean): void {
+  bgMusicMuted = muted;
+  if (bgMusicAudio) {
+    bgMusicAudio.volume = bgMusicMuted ? 0 : bgMusicVolume;
+    if (bgMusicMuted) {
+      bgMusicAudio.pause();
+    } else {
+      startBackgroundMusic();
+    }
+  }
+}
+
+if (typeof window !== 'undefined' && !bgMusicListenersInstalled) {
+  bgMusicListenersInstalled = true;
+  const unlockMusic = () => {
+    startBackgroundMusic();
+  };
+  window.addEventListener('pointerdown', unlockMusic, { passive: true });
+  window.addEventListener('keydown', unlockMusic, { passive: true });
+  document.addEventListener('visibilitychange', () => {
+    if (!bgMusicAudio) return;
+    if (document.hidden) {
+      bgMusicAudio.pause();
+    } else if (!bgMusicMuted) {
+      startBackgroundMusic();
+    }
+  });
+}
+

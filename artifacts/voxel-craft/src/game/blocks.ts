@@ -750,4 +750,3 @@ export const HOTBAR_SURVIVAL: BlockType[] = [
   BlockType.DIRT, BlockType.STONE, BlockType.PLANKS, BlockType.COBBLESTONE,
   BlockType.AIR, BlockType.AIR, BlockType.AIR, BlockType.AIR, BlockType.AIR,
 ];
-
