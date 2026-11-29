@@ -2,6 +2,7 @@ import { useRef, useEffect, useLayoutEffect, useMemo } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import {
+  DEFAULT_CHUNK_RENDER_MIN_Y,
   worldManager,
   getChunkKey,
 } from './worldGen';
@@ -10,7 +11,6 @@ import { buildChunkGeometryData, type ChunkGeometryData } from './chunkMeshing';
 import type { ChunkBuildResponse, ChunkBuildTask } from './chunkWorkerProtocol';
 
 const MAX_SYNC_CHUNKS_PER_FRAME = 2;
-// Zeitbudget pro Frame für GPU-Uploads während des Spielens (in Millisekunden)
 const FRAME_UPLOAD_BUDGET_MS = 4.0;
 
 export interface BreakingState {
@@ -95,6 +95,7 @@ function createGeometry(buffers: ChunkGeometryData['opaque']): THREE.BufferGeome
   geometry.setAttribute('color', new THREE.BufferAttribute(buffers.colors, 3));
   geometry.setAttribute('uv', new THREE.BufferAttribute(buffers.uvs, 2));
   geometry.setIndex(new THREE.BufferAttribute(buffers.indices, 1));
+  geometry.computeBoundingSphere();
   return geometry;
 }
 
@@ -121,24 +122,29 @@ function addChunkMeshes(
   chunkMap: Map<string, ChunkEntry>,
   cx: number,
   cz: number,
+  pcx: number,
+  pcz: number,
   data: ChunkGeometryData,
   opaqueMaterial: THREE.MeshLambertMaterial,
   transparentMaterial: THREE.MeshLambertMaterial,
 ): boolean {
   if (!group) return false;
   const entry: ChunkEntry = { opaque: null, transparent: null };
+  const distSq = (cx - pcx) * (cx - pcx) + (cz - pcz) * (cz - pcz);
+  const nearPlayer = distSq <= 16;
+
   const opaque = createGeometry(data.opaque);
   if (opaque) {
     const mesh = new THREE.Mesh(opaque, opaqueMaterial);
-    mesh.receiveShadow = true;
-    mesh.matrixAutoUpdate = false; // Statische Chunks brauchen keine Matrix-Neuberechnung pro Frame
+    mesh.receiveShadow = nearPlayer;
+    mesh.frustumCulled = true;
     group.add(mesh);
     entry.opaque = mesh;
   }
   const transparent = createGeometry(data.transparent);
   if (transparent) {
     const mesh = new THREE.Mesh(transparent, transparentMaterial);
-    mesh.matrixAutoUpdate = false;
+    mesh.frustumCulled = true;
     group.add(mesh);
     entry.transparent = mesh;
   }
@@ -172,18 +178,31 @@ export default function World({
   const readyWorldRevisionRef = useRef(-1);
   const camDirRef = useRef(new THREE.Vector3(0, 0, -1));
 
-  // Basis-Spiralreihenfolge + vorberechnete Distanzen für schnelle Blickrichtungs-Sortierung
+  // Kreisförmige Sichtweite spart ca. 21% Chunks an den unsichtbaren Ecken
   const chunkOffsets = useMemo(() => {
     const offsets: { x: number; z: number; distSq: number; invDist: number }[] = [];
+    const maxDistSq = (viewDistance + 0.5) * (viewDistance + 0.5);
     for (let x = -viewDistance; x <= viewDistance; x++) {
       for (let z = -viewDistance; z <= viewDistance; z++) {
         const distSq = x * x + z * z;
+        if (distSq > maxDistSq) continue;
         const dist = Math.sqrt(distSq);
         offsets.push({ x, z, distSq, invDist: dist > 0 ? 1 / dist : 0 });
       }
     }
     return offsets.sort((a, b) => a.distSq - b.distSq || a.x - b.x || a.z - b.z);
   }, [viewDistance]);
+
+  const spawnRadius = Math.min(viewDistance, 3);
+  const spawnOffsets = useMemo(() => {
+    const list: { x: number; z: number }[] = [];
+    for (let x = -spawnRadius; x <= spawnRadius; x++) {
+      for (let z = -spawnRadius; z <= spawnRadius; z++) {
+        list.push({ x, z });
+      }
+    }
+    return list;
+  }, [spawnRadius]);
 
   const crackMeshRef = useRef<THREE.Mesh>(null);
   const crackMaterialRef = useRef<THREE.MeshBasicMaterial>(null);
@@ -216,14 +235,19 @@ export default function World({
   const currentRevisionRef = useRef(worldRevision);
   currentRevisionRef.current = worldRevision;
 
+  const getSafeRenderMinY = (cx: number, cz: number): number => {
+    return Math.min(DEFAULT_CHUNK_RENDER_MIN_Y, worldManager.getChunkRenderMinY(cx, cz));
+  };
+
   const buildChunkLocally = (job: ActiveChunkJob) => {
     if (job.revision !== currentRevisionRef.current || !groupRef.current) return;
+    const { x: pcx, z: pcz } = playerChunkRef.current;
     const data = worldManager.getOrGenerateChunk(job.cx, job.cz);
     const geometry = buildChunkGeometryData(
       job.cx,
       job.cz,
       data,
-      worldManager.getChunkRenderMinY(job.cx, job.cz),
+      getSafeRenderMinY(job.cx, job.cz),
     );
     worldManager.dirtyChunks.delete(job.key);
     dirtyQueueRef.current.delete(job.key);
@@ -233,6 +257,8 @@ export default function World({
       chunkMap.current,
       job.cx,
       job.cz,
+      pcx,
+      pcz,
       geometry,
       opaqueMat.current,
       transparentMat.current,
@@ -254,7 +280,6 @@ export default function World({
     workerSetupCompleteRef.current = false;
     const slots: ChunkWorkerSlot[] = [];
     if (typeof Worker !== 'undefined') {
-      // Mehr CPU-Kerne nutzen (bis zu 8 Worker parallel)
       const hardwareThreads = typeof navigator === 'undefined' ? 4 : navigator.hardwareConcurrency || 4;
       const workerCount = Math.max(2, Math.min(8, hardwareThreads - 1));
 
@@ -317,12 +342,17 @@ export default function World({
     };
   }, []);
 
-  useFrame(() => {
+  useFrame((_, delta) => {
     if (!groupRef.current) return;
     const { x: pcx, z: pcz } = playerChunkRef.current;
     const breaking = breakingRef.current;
     const crackMesh = crackMeshRef.current;
     const crackMaterial = crackMaterialRef.current;
+
+    // Wasserphysik im Tick-Takt aktualisieren
+    if (!isWorldLoading && typeof worldManager.tickFluids === 'function') {
+      worldManager.tickFluids(delta);
+    }
 
     if (crackMesh && crackMaterial) {
       if (!breaking.active) {
@@ -342,9 +372,6 @@ export default function World({
     for (const key of worldManager.dirtyChunks) dirtyQueueRef.current.add(key);
     worldManager.dirtyChunks.clear();
 
-    // 1. Fertige Worker-Ergebnisse hochladen:
-    // Während des Ladebildschirms (isWorldLoading) ALLE fertigen Chunks sofort hochladen!
-    // Im Spiel selbst mit Zeitbudget (4ms), damit die Framerate stabil bei 60+ FPS bleibt.
     const uploadStart = performance.now();
     while (completedJobsRef.current.length > 0) {
       const completed = completedJobsRef.current.shift()!;
@@ -364,6 +391,8 @@ export default function World({
               chunkMap.current,
               job.cx,
               job.cz,
+              pcx,
+              pcz,
               response.geometry,
               opaqueMat.current,
               transparentMat.current,
@@ -376,7 +405,6 @@ export default function World({
       }
     }
 
-    // 2. Zu weit entfernte Chunks aufräumen
     for (const key of Array.from(chunkMap.current.keys())) {
       const [cxStr, czStr] = key.split(',');
       const cx = Number(cxStr), cz = Number(czStr);
@@ -385,7 +413,6 @@ export default function World({
       }
     }
 
-    // 3. Offene Chunks sammeln und nach Blickrichtung priorisieren
     camera.getWorldDirection(camDirRef.current);
     const dirX = camDirRef.current.x;
     const dirZ = camDirRef.current.z;
@@ -393,7 +420,6 @@ export default function World({
     const getOrderedKeysToLoad = (limit: number): string[] => {
       const result: string[] = [];
 
-      // Dirty Chunks (z. B. Block abgebaut/platziert) haben immer höchste Priorität
       for (const key of dirtyQueueRef.current) {
         if (pendingJobsRef.current.has(key)) continue;
         const [cxStr, czStr] = key.split(',');
@@ -406,7 +432,6 @@ export default function World({
         if (result.length >= limit) return result;
       }
 
-      // Fehlende Chunks sammeln und nach Distanz + Blickrichtung bewerten
       const candidates: { key: string; score: number }[] = [];
       for (let i = 0; i < chunkOffsets.length; i++) {
         const offset = chunkOffsets[i];
@@ -415,13 +440,10 @@ export default function World({
         const key = getChunkKey(cx, cz);
         if (chunkMap.current.has(key) || pendingJobsRef.current.has(key)) continue;
 
-        // Dot-Product: +1 direkt vor dem Spieler, -1 hinter dem Spieler
         const dot = (offset.x * dirX + offset.z * dirZ) * offset.invDist;
-        // Chunks direkt vor dem Spieler erhalten einen starken Prioritäts-Bonus
         const score = offset.distSq - dot * 12;
         candidates.push({ key, score });
 
-        // Wir brauchen nicht alle 300+ Kandidaten sortieren, die nächsten 48 reichen völlig
         if (candidates.length >= 48) break;
       }
 
@@ -438,13 +460,9 @@ export default function World({
       const [cxStr, czStr] = key.split(',');
       const cx = Number(cxStr), cz = Number(czStr);
 
-      // Räumliche Worker-Affinität: Derselbe Chunk-Bereich landet beim selben Worker,
-      // sodass bereits gecachte Nachbar-Chunks im Worker wiederverwendet werden!
       const preferredIdx = (((cx * 31 + cz) % availableWorkers.length) + availableWorkers.length) % availableWorkers.length;
       let targetSlot = availableWorkers[preferredIdx];
 
-      // Falls der bevorzugte Worker voll ist (max. 2 Jobs gleichzeitig in der Pipeline),
-      // nimm den Worker mit den wenigsten aktiven Jobs
       if (targetSlot.inFlight >= 2) {
         let minLoad = targetSlot.inFlight;
         for (let i = 0; i < availableWorkers.length; i++) {
@@ -468,7 +486,7 @@ export default function World({
         ...job,
         worldType: worldManager.worldType,
         seed: worldManager.getWorldSeed(),
-        renderMinY: worldManager.getChunkRenderMinY(cx, cz),
+        renderMinY: getSafeRenderMinY(cx, cz),
         chunks,
       };
 
@@ -492,7 +510,6 @@ export default function World({
 
     if (workerSetupCompleteRef.current) {
       if (availableWorkers.length > 0) {
-        // Jeder Worker darf bis zu 2 Jobs in der Pipeline halten (kein Leerlauf!)
         const maxOutstandingJobs = availableWorkers.length * 2;
         const capacity = maxOutstandingJobs - pendingJobsRef.current.size;
         if (capacity > 0) {
@@ -519,13 +536,13 @@ export default function World({
       }
     }
 
+    // Sofort-Start: Ladebildschirm wartet nur auf den inneren Spawn-Radius
     if (isWorldLoading) {
-      const totalChunks = (viewDistance * 2 + 1) ** 2;
+      const totalChunks = spawnOffsets.length;
       let loadedChunks = 0;
-      for (let dx = -viewDistance; dx <= viewDistance; dx++) {
-        for (let dz = -viewDistance; dz <= viewDistance; dz++) {
-          if (chunkMap.current.has(getChunkKey(pcx + dx, pcz + dz))) loadedChunks++;
-        }
+      for (let i = 0; i < spawnOffsets.length; i++) {
+        const off = spawnOffsets[i];
+        if (chunkMap.current.has(getChunkKey(pcx + off.x, pcz + off.z))) loadedChunks++;
       }
 
       const progress = Math.floor((loadedChunks / totalChunks) * 100);

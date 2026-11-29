@@ -132,6 +132,10 @@ export enum BlockType {
   STICK=226, COAL=227, DIAMOND=228, IRON_INGOT=229,
   WOODEN_PICKAXE=230, STONE_PICKAXE=231, IRON_PICKAXE=232, DIAMOND_PICKAXE=233,
   WOODEN_SWORD=234, STONE_SWORD=235, IRON_SWORD=236, DIAMOND_SWORD=237,
+
+  // Flowing water levels (7 = steepest/highest flow, 1 = lowest edge flow)
+  WATER_FLOW_7=238, WATER_FLOW_6=239, WATER_FLOW_5=240, WATER_FLOW_4=241,
+  WATER_FLOW_3=242, WATER_FLOW_2=243, WATER_FLOW_1=244,
 }
 
 const h = (hex: number): [number,number,number] => [(hex>>16&255)/255, (hex>>8&255)/255, (hex&255)/255];
@@ -146,6 +150,13 @@ export const BLOCK_COLORS: Record<number, [number,number,number]> = {
   [BlockType.LEAF]:       h(0x228B22),
   [BlockType.SAND]:       h(0xF4D04E),
   [BlockType.WATER]:      h(0x4169E1),
+  [BlockType.WATER_FLOW_7]: h(0x4169E1),
+  [BlockType.WATER_FLOW_6]: h(0x4169E1),
+  [BlockType.WATER_FLOW_5]: h(0x4169E1),
+  [BlockType.WATER_FLOW_4]: h(0x4169E1),
+  [BlockType.WATER_FLOW_3]: h(0x4169E1),
+  [BlockType.WATER_FLOW_2]: h(0x4169E1),
+  [BlockType.WATER_FLOW_1]: h(0x4169E1),
   [BlockType.COAL_ORE]:   h(0x3a3a3a),
   [BlockType.IRON_ORE]:   h(0x8B7355),
   [BlockType.GLASS]:      h(0xadd8e6),
@@ -381,6 +392,9 @@ export const BLOCK_NAMES: Record<number, string> = {
   [BlockType.AIR]:'Air',[BlockType.GRASS]:'Grass',[BlockType.DIRT]:'Dirt',
   [BlockType.STONE]:'Stone',[BlockType.BEDROCK]:'Bedrock',[BlockType.WOOD]:'Oak Wood',
   [BlockType.LEAF]:'Oak Leaves',[BlockType.SAND]:'Sand',[BlockType.WATER]:'Water',
+  [BlockType.WATER_FLOW_7]:'Water',[BlockType.WATER_FLOW_6]:'Water',[BlockType.WATER_FLOW_5]:'Water',
+  [BlockType.WATER_FLOW_4]:'Water',[BlockType.WATER_FLOW_3]:'Water',[BlockType.WATER_FLOW_2]:'Water',
+  [BlockType.WATER_FLOW_1]:'Water',
   [BlockType.COAL_ORE]:'Coal Ore',[BlockType.IRON_ORE]:'Iron Ore',[BlockType.GLASS]:'Glass',
   [BlockType.PLANKS]:'Oak Planks',[BlockType.COBBLESTONE]:'Cobblestone',[BlockType.TNT]:'TNT',
   [BlockType.GRANITE]:'Granite',[BlockType.GRANITE_SMOOTH]:'Polished Granite',[BlockType.DIORITE]:'Diorite',
@@ -499,8 +513,26 @@ export function isItemOnly(type: BlockType): boolean {
   return ITEM_ONLY_TYPES.has(type);
 }
 
+export function isWaterBlock(type: BlockType): boolean {
+  return type === BlockType.WATER || (type >= BlockType.WATER_FLOW_7 && type <= BlockType.WATER_FLOW_1);
+}
+
+export function getWaterLevel(type: BlockType): number {
+  if (type === BlockType.WATER) return 8; // Source block
+  if (type >= BlockType.WATER_FLOW_7 && type <= BlockType.WATER_FLOW_1) {
+    return 8 - (type - BlockType.WATER_FLOW_7 + 1); // 7 down to 1
+  }
+  return 0;
+}
+
+export function waterTypeFromLevel(level: number): BlockType {
+  if (level >= 8) return BlockType.WATER;
+  if (level <= 0) return BlockType.AIR;
+  return (BlockType.WATER_FLOW_7 + (7 - level)) as BlockType;
+}
+
 export function isPlaceableBlock(type: BlockType): boolean {
-  return type !== BlockType.AIR && !isItemOnly(type);
+  return type !== BlockType.AIR && !isItemOnly(type) && !(type >= BlockType.WATER_FLOW_7 && type <= BlockType.WATER_FLOW_1);
 }
 
 function pickaxeTier(type: BlockType): number {
@@ -522,6 +554,7 @@ const LEAF_BLOCKS = new Set<BlockType>([
 const HAND_MINED_BLOCKS = new Set<BlockType>([
   BlockType.GRASS, BlockType.DIRT, BlockType.COARSE_DIRT, BlockType.ROOTED_DIRT,
   BlockType.MUD, BlockType.PODZOL, BlockType.MYCELIUM, BlockType.SOUL_SOIL,
+  BlockType.SAND, BlockType.RED_SAND, BlockType.GRAVEL, BlockType.CLAY, BlockType.MOSS_BLOCK,
   BlockType.WOOD, BlockType.OAK_LOG, BlockType.BIRCH_LOG, BlockType.SPRUCE_LOG,
   BlockType.DARK_OAK_LOG, BlockType.JUNGLE_LOG, BlockType.ACACIA_LOG,
   BlockType.STRIPPED_OAK_LOG, BlockType.WARPED_STEM, BlockType.CRIMSON_STEM,
@@ -529,6 +562,7 @@ const HAND_MINED_BLOCKS = new Set<BlockType>([
   BlockType.DARK_OAK_PLANKS, BlockType.JUNGLE_PLANKS, BlockType.ACACIA_PLANKS,
   BlockType.BAMBOO_BLOCK, BlockType.BAMBOO_PLANKS, BlockType.WARPED_PLANKS,
   BlockType.CRIMSON_PLANKS, BlockType.CRAFTING_TABLE, BlockType.CHEST,
+  BlockType.CACTUS, BlockType.PUMPKIN, BlockType.MELON, BlockType.HAY_BALE,
 ]);
 
 const PICKAXE_BLOCKS = new Set<BlockType>([
@@ -542,6 +576,20 @@ const PICKAXE_BLOCKS = new Set<BlockType>([
   BlockType.POLISHED_TUFF, BlockType.CHISELED_DEEPSLATE, BlockType.BASALT,
   BlockType.BLACKSTONE, BlockType.END_STONE, BlockType.END_STONE_BRICKS,
   BlockType.OBSIDIAN, BlockType.FURNACE, BlockType.ANVIL, BlockType.REINFORCED_DEEPSLATE,
+  BlockType.SANDSTONE, BlockType.SANDSTONE_SMOOTH, BlockType.SANDSTONE_CHISELED,
+  BlockType.RED_SANDSTONE, BlockType.RED_SANDSTONE_SMOOTH,
+  BlockType.TERRACOTTA, BlockType.WHITE_TERRACOTTA, BlockType.ORANGE_TERRACOTTA,
+  BlockType.YELLOW_TERRACOTTA, BlockType.RED_TERRACOTTA, BlockType.BROWN_TERRACOTTA,
+  BlockType.GRAY_TERRACOTTA, BlockType.CYAN_TERRACOTTA,
+  BlockType.COAL_ORE, BlockType.COPPER_ORE, BlockType.IRON_ORE,
+  BlockType.GOLD_ORE, BlockType.GOLD_DEEPSLATE, BlockType.LAPIS_ORE, BlockType.REDSTONE_ORE,
+  BlockType.DIAMOND_ORE, BlockType.DIAMOND_DEEPSLATE, BlockType.EMERALD_ORE,
+  BlockType.ANCIENT_DEBRIS, BlockType.NETHER_GOLD_ORE, BlockType.NETHERITE_ORE,
+  BlockType.NETHERRACK, BlockType.NETHER_BRICKS, BlockType.RED_NETHER_BRICKS,
+  BlockType.PRISMARINE, BlockType.PRISMARINE_BRICKS, BlockType.DARK_PRISMARINE,
+  BlockType.BRICKS, BlockType.QUARTZ_BLOCK, BlockType.SMOOTH_QUARTZ, BlockType.CHISELED_QUARTZ,
+  BlockType.IRON_BLOCK, BlockType.GOLD_BLOCK, BlockType.DIAMOND_BLOCK, BlockType.EMERALD_BLOCK,
+  BlockType.COPPER_BLOCK, BlockType.COAL_BLOCK, BlockType.LAPIS_BLOCK, BlockType.REDSTONE_BLOCK,
 ]);
 
 const HARDNESS_OVERRIDES: Partial<Record<BlockType, number>> = {
@@ -582,11 +630,15 @@ const HARDNESS_OVERRIDES: Partial<Record<BlockType, number>> = {
   [BlockType.CHEST]: 3,
   [BlockType.STONE]: 10,
   [BlockType.COBBLESTONE]: 10,
+  [BlockType.DEEPSLATE]: 14,
+  [BlockType.COBBLED_DEEPSLATE]: 14,
   [BlockType.COAL_ORE]: 10,
+  [BlockType.COPPER_ORE]: 11,
   [BlockType.IRON_ORE]: 12,
   [BlockType.GOLD_ORE]: 12,
+  [BlockType.GOLD_DEEPSLATE]: 15,
   [BlockType.DIAMOND_ORE]: 14,
-  [BlockType.DIAMOND_DEEPSLATE]: 14,
+  [BlockType.DIAMOND_DEEPSLATE]: 18,
   [BlockType.EMERALD_ORE]: 14,
   [BlockType.OBSIDIAN]: 50,
   [BlockType.REINFORCED_DEEPSLATE]: 100,
@@ -603,14 +655,10 @@ const HARDNESS_OVERRIDES: Partial<Record<BlockType, number>> = {
 
 const PICKAXE_EFFECTIVE_BLOCKS = new Set<BlockType>([
   ...PICKAXE_BLOCKS,
-  BlockType.COAL_ORE, BlockType.IRON_ORE, BlockType.GOLD_ORE,
-  BlockType.DIAMOND_ORE, BlockType.DIAMOND_DEEPSLATE, BlockType.EMERALD_ORE,
-  BlockType.LAPIS_ORE, BlockType.REDSTONE_ORE, BlockType.COPPER_ORE,
-  BlockType.ANCIENT_DEBRIS, BlockType.GOLD_DEEPSLATE,
 ]);
 
 export function getBlockHardness(block: BlockType): number {
-  if (block === BlockType.AIR || block === BlockType.WATER || block === BlockType.LAVA) return 0;
+  if (block === BlockType.AIR || isWaterBlock(block) || block === BlockType.LAVA) return 0;
   return HARDNESS_OVERRIDES[block]
     ?? (LEAF_BLOCKS.has(block) ? 1 : PICKAXE_BLOCKS.has(block) ? 10 : 4);
 }
@@ -623,20 +671,34 @@ export function getMiningSpeedMultiplier(block: BlockType, heldItem: BlockType):
 
 export function canHarvestBlockWithTool(block: BlockType, heldItem: BlockType): boolean {
   if (LEAF_BLOCKS.has(block) || block === BlockType.SNOW_BLOCK) return false;
-  const requiredTier = HAND_MINED_BLOCKS.has(block)
-    ? 0
-    : block === BlockType.DIAMOND_ORE || block === BlockType.DIAMOND_DEEPSLATE
-      ? 3
-      : block === BlockType.IRON_ORE || block === BlockType.COAL_ORE
-        ? 2
-        : PICKAXE_BLOCKS.has(block)
-          ? 1
-          : 4;
+  if (HAND_MINED_BLOCKS.has(block)) return true;
+
+  let requiredTier = 1;
+  if (block === BlockType.OBSIDIAN || block === BlockType.ANCIENT_DEBRIS || block === BlockType.NETHERITE_ORE) {
+    requiredTier = 4;
+  } else if (
+    block === BlockType.DIAMOND_ORE || block === BlockType.DIAMOND_DEEPSLATE ||
+    block === BlockType.EMERALD_ORE || block === BlockType.GOLD_ORE ||
+    block === BlockType.GOLD_DEEPSLATE || block === BlockType.REDSTONE_ORE
+  ) {
+    requiredTier = 3;
+  } else if (
+    block === BlockType.IRON_ORE || block === BlockType.LAPIS_ORE || block === BlockType.COPPER_ORE
+  ) {
+    requiredTier = 2;
+  } else if (!PICKAXE_BLOCKS.has(block)) {
+    requiredTier = 1;
+  }
+
   return pickaxeTier(heldItem) >= requiredTier;
 }
 
 export function getBlockDrop(block: BlockType): BlockType {
+  if (block === BlockType.GRASS) return BlockType.DIRT;
+  if (block === BlockType.STONE) return BlockType.COBBLESTONE;
+  if (block === BlockType.DEEPSLATE) return BlockType.COBBLED_DEEPSLATE;
   if (block === BlockType.COAL_ORE) return BlockType.COAL;
+  if (block === BlockType.IRON_ORE) return BlockType.IRON_INGOT;
   if (block === BlockType.DIAMOND_ORE || block === BlockType.DIAMOND_DEEPSLATE) return BlockType.DIAMOND;
   return block;
 }
@@ -652,13 +714,13 @@ export function getSwordDamage(heldItem: BlockType): number {
 }
 
 export function isSolid(type: BlockType): boolean {
-  return type !== BlockType.AIR && type !== BlockType.WATER && type !== BlockType.LAVA;
+  return type !== BlockType.AIR && !isWaterBlock(type) && type !== BlockType.LAVA;
 }
 
 export function isTransparent(type: BlockType): boolean {
   return (
-    type === BlockType.AIR || type === BlockType.WATER || type === BlockType.LAVA ||
-    type === BlockType.LEAF || type === BlockType.GLASS ||
+    type === BlockType.AIR || isWaterBlock(type) || type === BlockType.LAVA ||
+    type === BlockType.LEAF || type === BlockType.GLASS || type === BlockType.CACTUS ||
     type === BlockType.BIRCH_LEAF || type === BlockType.SPRUCE_LEAF ||
     type === BlockType.DARK_OAK_LEAF || type === BlockType.JUNGLE_LEAF ||
     type === BlockType.ACACIA_LEAF || type === BlockType.AZALEA_LEAF ||
@@ -688,3 +750,4 @@ export const HOTBAR_SURVIVAL: BlockType[] = [
   BlockType.DIRT, BlockType.STONE, BlockType.PLANKS, BlockType.COBBLESTONE,
   BlockType.AIR, BlockType.AIR, BlockType.AIR, BlockType.AIR, BlockType.AIR,
 ];
+

@@ -1,4 +1,4 @@
-import { BlockType, isSolid, isTransparent } from './blocks';
+import { BlockType, isSolid, isTransparent, isWaterBlock, getWaterLevel } from './blocks';
 import {
   CHUNK_SIZE,
   DEFAULT_CHUNK_RENDER_MIN_Y,
@@ -24,8 +24,8 @@ export interface ChunkGeometryData {
 }
 
 const FACE_DIRS = new Int8Array([
-  0,  1,  0, // 0: Top (+Y)
-  0, -1,  0, // 1: Bottom (-Y)
+  0,  1,  0, // 0: Top
+  0, -1,  0, // 1: Bottom
   1,  0,  0, // 2: East (+X)
  -1,  0,  0, // 3: West (-X)
   0,  0,  1, // 4: South (+Z)
@@ -43,7 +43,6 @@ const FACE_CORNERS = new Uint8Array([
   1,0,0, 0,0,0, 0,1,0, 1,1,0, // North
 ]);
 
-// Pre-allocated Buffer-Pool (verhindert Garbage Collection Ruckler)
 const MAX_VERTICES = 131072;
 
 class GeometryBuilderPool {
@@ -78,6 +77,8 @@ const transparentPool = new GeometryBuilderPool();
 const MAX_BLOCK_TYPES = 256;
 const SOLID_LUT = new Uint8Array(MAX_BLOCK_TYPES);
 const TRANSPARENT_LUT = new Uint8Array(MAX_BLOCK_TYPES);
+const WATER_LUT = new Uint8Array(MAX_BLOCK_TYPES);
+const WATER_HEIGHT_LUT = new Float32Array(MAX_BLOCK_TYPES);
 const UV_LUT = new Float32Array(MAX_BLOCK_TYPES * 6 * 8);
 let lutsInitialized = false;
 
@@ -87,11 +88,23 @@ function initLookupTables() {
     const block = b as BlockType;
     SOLID_LUT[b] = isSolid(block) ? 1 : 0;
     TRANSPARENT_LUT[b] = isTransparent(block) ? 1 : 0;
+    const isWater = isWaterBlock(block);
+    WATER_LUT[b] = isWater ? 1 : 0;
+    if (isWater) {
+      const lvl = getWaterLevel(block);
+      // Quellblock (8) -> 0.88 Höhe (wie in Minecraft), Stufen 7..1 -> schräg abflachend
+      WATER_HEIGHT_LUT[b] = lvl === 8 ? 0.88 : Math.max(0.14, (lvl / 8) * 0.86);
+    } else {
+      WATER_HEIGHT_LUT[b] = 1.0;
+    }
+
+    // Fliessende Wasserstufen nutzen dieselbe Textur wie BlockType.WATER
+    const texBlock = isWater ? BlockType.WATER : b;
 
     for (let faceIndex = 0; faceIndex < 6; faceIndex++) {
       const variant = faceIndex === 0 ? 0 : faceIndex === 1 ? 2 : 1;
-      const col = (b % 16) * 3 + variant;
-      const row = Math.floor(b / 16);
+      const col = (texBlock % 16) * 3 + variant;
+      const row = Math.floor(texBlock / 16);
       const u = col / 48;
       const v = 1 - (row + 1) / 16;
       const w = 1 / 48;
@@ -124,7 +137,6 @@ export function buildChunkGeometryData(
   opaquePool.reset();
   transparentPool.reset();
 
-  // Nachbar-Chunks einmalig holen (spart tausende Map-Lookups & Modulo-Rechnungen)
   const chunkEast  = worldManager.getOrGenerateChunk(cx + 1, cz);
   const chunkWest  = worldManager.getOrGenerateChunk(cx - 1, cz);
   const chunkSouth = worldManager.getOrGenerateChunk(cx, cz + 1);
@@ -136,7 +148,28 @@ export function buildChunkGeometryData(
   const strideY = CHUNK_SIZE;
   const strideZ = CHUNK_SIZE * WORLD_HEIGHT;
 
-  // Schleifenreihenfolge exakt an blockIndex(lx, y, lz) angepasst: lz -> y -> lx
+  const getBlockAt = (lx: number, y: number, lz: number): number => {
+    if (y < WORLD_MIN_Y) return BlockType.BEDROCK;
+    if (y > WORLD_MAX_Y) return BlockType.AIR;
+    const yOff = (y - WORLD_MIN_Y) * strideY;
+    if (lx >= 0 && lx < CHUNK_SIZE && lz >= 0 && lz < CHUNK_SIZE) {
+      return data[lz * strideZ + yOff + lx];
+    }
+    if (lx >= CHUNK_SIZE && lz >= 0 && lz < CHUNK_SIZE) {
+      return chunkEast[lz * strideZ + yOff + (lx - CHUNK_SIZE)];
+    }
+    if (lx < 0 && lz >= 0 && lz < CHUNK_SIZE) {
+      return chunkWest[lz * strideZ + yOff + (lx + CHUNK_SIZE)];
+    }
+    if (lz >= CHUNK_SIZE && lx >= 0 && lx < CHUNK_SIZE) {
+      return chunkSouth[(lz - CHUNK_SIZE) * strideZ + yOff + lx];
+    }
+    if (lz < 0 && lx >= 0 && lx < CHUNK_SIZE) {
+      return chunkNorth[(lz + CHUNK_SIZE) * strideZ + yOff + lx];
+    }
+    return worldManager.getBlock(originX + lx, y, originZ + lz);
+  };
+
   for (let lz = 0; lz < CHUNK_SIZE; lz++) {
     const wz = originZ + lz;
     const zBase = lz * strideZ;
@@ -147,53 +180,97 @@ export function buildChunkGeometryData(
 
     for (let y = renderMinY; y <= WORLD_MAX_Y; y++) {
       const yOffset = (y - WORLD_MIN_Y) * strideY;
-      let idx = zBase + yOffset;
+      let scanIdx = zBase + yOffset;
       let rowHasBlocks = false;
 
-      for (let lx = 0; lx < CHUNK_SIZE; lx++, idx++) {
-        const block = data[idx];
+      for (let lx = 0; lx < CHUNK_SIZE; lx++, scanIdx++) {
+        const block = data[scanIdx];
         if (block === BlockType.AIR) continue;
 
         rowHasBlocks = true;
         const wx = originX + lx;
+        const isWater = WATER_LUT[block] === 1;
         const isTrans = TRANSPARENT_LUT[block] === 1;
         const pool = isTrans ? transparentPool : opaquePool;
+
+        // Für schräg abflachendes Wasser die 4 Eckhöhen berechnen
+        let h00 = 1.0, h01 = 1.0, h11 = 1.0, h10 = 1.0;
+        if (isWater) {
+          const above = y < WORLD_MAX_Y ? data[scanIdx + strideY] : BlockType.AIR;
+          if (WATER_LUT[above] === 1) {
+            // Wasserfall-Block (darüber ist Wasser): volle Blockhöhe
+            h00 = h01 = h11 = h10 = 1.0;
+          } else {
+            const cornerWaterHeight = (dx: number, dz: number): number => {
+              let sum = WATER_HEIGHT_LUT[block];
+              let count = 1;
+              const offsets = [[dx, 0], [0, dz], [dx, dz]];
+              for (let k = 0; k < 3; k++) {
+                const nb = getBlockAt(lx + offsets[k][0], y, lz + offsets[k][1]);
+                const nbAbove = getBlockAt(lx + offsets[k][0], y + 1, lz + offsets[k][1]);
+                if (WATER_LUT[nbAbove] === 1) return 1.0;
+                if (WATER_LUT[nb] === 1) {
+                  sum += WATER_HEIGHT_LUT[nb];
+                  count++;
+                }
+              }
+              return sum / count;
+            };
+            h00 = cornerWaterHeight(-1, -1);
+            h01 = cornerWaterHeight(-1,  1);
+            h11 = cornerWaterHeight( 1,  1);
+            h10 = cornerWaterHeight( 1, -1);
+          }
+        }
 
         for (let faceIndex = 0; faceIndex < 6; faceIndex++) {
           let neighbor: number;
 
           switch (faceIndex) {
             case 0: // Top (+Y)
-              neighbor = y === WORLD_MAX_Y ? BlockType.AIR : data[idx + strideY];
+              neighbor = y === WORLD_MAX_Y ? BlockType.AIR : data[scanIdx + strideY];
               break;
             case 1: // Bottom (-Y)
-              neighbor = y === WORLD_MIN_Y ? BlockType.BEDROCK : data[idx - strideY];
+              neighbor = y === WORLD_MIN_Y ? BlockType.BEDROCK : data[scanIdx - strideY];
               break;
             case 2: // East (+X)
               neighbor = lx === maxLocal
                 ? chunkEast[zBase + yOffset]
-                : data[idx + 1];
+                : data[scanIdx + 1];
               break;
             case 3: // West (-X)
               neighbor = lx === 0
                 ? chunkWest[zBase + yOffset + maxLocal]
-                : data[idx - 1];
+                : data[scanIdx - 1];
               break;
             case 4: // South (+Z)
               neighbor = isSouthEdge
                 ? chunkSouth[yOffset + lx]
-                : data[idx + strideZ];
+                : data[scanIdx + strideZ];
               break;
             default: // North (-Z)
               neighbor = isNorthEdge
                 ? chunkNorth[maxLocal * strideZ + yOffset + lx]
-                : data[idx - strideZ];
+                : data[scanIdx - strideZ];
               break;
           }
 
-          const showFace = isTrans
-            ? neighbor === BlockType.AIR || (SOLID_LUT[neighbor] === 1 && neighbor !== block)
-            : TRANSPARENT_LUT[neighbor] === 1;
+          let showFace: boolean;
+          if (isWater) {
+            // Wasserflächen zwischen zwei Wasserblöcken verbergen (ausser oben, wenn kein Wasser darüber ist)
+            if (WATER_LUT[neighbor] === 1) {
+              showFace = false;
+            } else {
+              showFace = neighbor === BlockType.AIR || SOLID_LUT[neighbor] === 1 || TRANSPARENT_LUT[neighbor] === 1;
+              if (faceIndex !== 0 && SOLID_LUT[neighbor] === 1 && TRANSPARENT_LUT[neighbor] === 0) {
+                showFace = false;
+              }
+            }
+          } else if (isTrans) {
+            showFace = neighbor === BlockType.AIR || (SOLID_LUT[neighbor] === 1 && neighbor !== block);
+          } else {
+            showFace = TRANSPARENT_LUT[neighbor] === 1;
+          }
 
           if (!showFace) continue;
 
@@ -212,15 +289,26 @@ export function buildChunkGeometryData(
           const norm = pool.normals;
           const col = pool.colors;
           const uvs = pool.uvs;
-          const idxBuf = pool.indices;
+          const outIndices = pool.indices;
 
           for (let c = 0; c < 4; c++) {
             const vIdx = (vStart + c) * 3;
             const cIdx = cornerOffset + c * 3;
+            const cxLocal = FACE_CORNERS[cIdx];
+            let cyLocal = FACE_CORNERS[cIdx + 1];
+            const czLocal = FACE_CORNERS[cIdx + 2];
 
-            pos[vIdx]     = wx + FACE_CORNERS[cIdx];
-            pos[vIdx + 1] = y  + FACE_CORNERS[cIdx + 1];
-            pos[vIdx + 2] = wz + FACE_CORNERS[cIdx + 2];
+            // Obere Vertices bei Wasser auf die berechnete Fliess-Höhe absenken
+            if (isWater && cyLocal === 1) {
+              if (cxLocal === 0 && czLocal === 0) cyLocal = h00;
+              else if (cxLocal === 0 && czLocal === 1) cyLocal = h01;
+              else if (cxLocal === 1 && czLocal === 1) cyLocal = h11;
+              else cyLocal = h10;
+            }
+
+            pos[vIdx]     = wx + cxLocal;
+            pos[vIdx + 1] = y  + cyLocal;
+            pos[vIdx + 2] = wz + czLocal;
 
             norm[vIdx]     = dx;
             norm[vIdx + 1] = dy;
@@ -237,19 +325,17 @@ export function buildChunkGeometryData(
           }
 
           const iStart = (vStart / 4) * 6;
-          idxBuf[iStart]     = vStart;
-          idxBuf[iStart + 1] = vStart + 1;
-          idxBuf[iStart + 2] = vStart + 2;
-          idxBuf[iStart + 3] = vStart;
-          idxBuf[iStart + 4] = vStart + 2;
-          idxBuf[iStart + 5] = vStart + 3;
+          outIndices[iStart]     = vStart;
+          outIndices[iStart + 1] = vStart + 1;
+          outIndices[iStart + 2] = vStart + 2;
+          outIndices[iStart + 3] = vStart;
+          outIndices[iStart + 4] = vStart + 2;
+          outIndices[iStart + 5] = vStart + 3;
 
           pool.vertexCount += 4;
         }
       }
 
-      // Early-Exit nach oben: Wenn über dem Meeresspiegel 32 Schichten komplett leer sind,
-      // kommt in dieser Spalte nichts mehr (spart ~400 leere Y-Durchläufe bis Y=512).
       if (y > SEA_LEVEL) {
         if (!rowHasBlocks) {
           emptyRowsAbove++;
