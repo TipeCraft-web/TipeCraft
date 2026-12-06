@@ -8,17 +8,14 @@
 
 👉 **Play TipeCraft directly in your browser:** [tipecraft.onrender.com](https://tipecraft.onrender.com)  
 
-💾 **Download Windows Desktop App:** [Download via OneDrive](https://1drv.ms/u/c/2F9E4450505DFC5F/IQDYlazUxcogQpmL5iocYNSuAecset6ArlFdx1-T0AsySjI)  
+💾 **Download Windows Desktop App:** [Download via OneDrive](https://1drv.ms/u/c/2F9E4450505DFC5F/IQCvZdv41cG-RL1qJnpOGwWRAcWeVJTZ-6YaHs7yndEXEqg)  
 
-🐧 **Download Linux Desktop-App :** [Download via OneDrive](https://1drv.ms/u/c/2F9E4450505DFC5F/IQCqbTC_JD3jSbIPg-KmnJPHAQWWRj6GpJ_CjXQpXMxkdI0)
+🐧 **Download Linux Desktop-App :** [Download via OneDrive](https://1drv.ms/u/c/2F9E4450505DFC5F/IQB0AeFc9EQ0TryuSAIG7FXcAWXAty7RBXHPLS1LIZGaEtk)
 
-🍎 **macOS App (Apple Silicon M1/M2/M3):** [Download via OneDrive](https://1drv.ms/f/c/2F9E4450505DFC5F/IgCNGaq1PoogTo_JxAH997voAajSmVspT1eynbftF94I2Dk)  
+🍎 **macOS App (Apple Silicon M1/M2/M3):** [Download via OneDrive](https://1drv.ms/u/c/2F9E4450505DFC5F/IQDAG6msVvHKTqZ2AN1vb8GvASQVuzLbb610zuBHhTY0QXs)  
 
-💻 **macOS App (Intel):** [Download via OneDrive](https://1drv.ms/u/c/2F9E4450505DFC5F/IQDEYYMNtlUzTbKVITLzPZ3UAUHd9iw9JqzBtk8OH8)
 
-📱 **Download Android App (.APK):** [Download via OneDrive](https://1drv.ms/u/c/2F9E4450505DFC5F/IQAcEDPbTUsGQIS8d3MNmsEXAYJqlvNqa0e_oMEohSuLlUo)  
-
-*⏳ Coming soon: iOS version!*
+*⏳ Coming soon: iOS and android versions!*
 
 **TipeCraft** is a fully functional, high-performance 3D sandbox  **minecraft** like game in the browser, built completely from scratch! **TipeCraft** features a massive, procedurally generated voxel world with endless possibilities for building, exploring, and surviving.
 
@@ -47,17 +44,14 @@ This project is **Open Source** under the **Creative Commons Attribution-NonComm
 
 👉 **Spiele TipeCraft direkt im Browser:** [tipecraft.onrender.com](https://tipecraft.onrender.com)  
 
-💾 **Windows Desktop-App herunterladen:** [Download via OneDrive](https://1drv.ms/u/c/2F9E4450505DFC5F/IQDYlazUxcogQpmL5iocYNSuAecset6ArlFdx1-T0AsySjI)  
+💾 **Windows Desktop-App herunterladen:** [Download via OneDrive](https://1drv.ms/u/c/2F9E4450505DFC5F/IQCvZdv41cG-RL1qJnpOGwWRAcWeVJTZ-6YaHs7yndEXEqg)  
 
 🐧 **Linux Desktop-App herunterladen:** [Download via OneDrive](https://1drv.ms/u/c/2F9E4450505DFC5F/IQCqbTC_JD3jSbIPg-KmnJPHAQWWRj6GpJ_CjXQpXMxkdI0)
 
-🍎 **macOS App (Apple Silicon M1/M2/M3):** [Download via OneDrive](https://1drv.ms/f/c/2F9E4450505DFC5F/IgCNGaq1PoogTo_JxAH997voAajSmVspT1eynbftF94I2Dk)  
+🍎 **macOS App (Apple Silicon M1/M2/M3):** [Download via OneDrive](https://1drv.ms/u/c/2F9E4450505DFC5F/IQDAG6msVvHKTqZ2AN1vb8GvASQVuzLbb610zuBHhTY0QXs)  
 
-💻 **macOS App (Intel-Prozessoren):** [Download via OneDrive](https://1drv.ms/f/c/2F9E4450505DFC5F/IgBLbzeJo3tTRI1EQt92WcWpAS6qe6c-PyFydCV7ZT36s5A)
 
-📱 **Android-App (.APK) herunterladen:** [Download via OneDrive](https://1drv.ms/u/c/2F9E4450505DFC5F/IQAcEDPbTUsGQIS8d3MNmsEXAYJqlvNqa0e_oMEohSuLlUo)  
-
-*⏳ Demnächst verfügbar: Versione für  iOS!*
+*⏳ Demnächst verfügbar: Versionen für Android und iOS!*
 
 **Tipecraft** ist ein voll funktionsfähiges, performantes **Minecraft** artiges 3D-Sandbox-Spiel im Browser, komplett von Grund auf selbst programmiert! **TipeCraft** bietet eine riesige, prozedural generierte Voxel-Welt mit unzähligen Möglichkeiten zum Bauen, Erkunden und Überleben.
 
