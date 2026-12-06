@@ -1,4 +1,3 @@
-
 import express, { type Express } from "express";
 import cors from "cors";
 import pinoHttp from "pino-http";
@@ -8,13 +7,10 @@ import path from "path";
 
 const app: Express = express();
 
-// 1. DIESEN BLOCK GANZ NACH OBEN SETZEN!
 app.get("/sitemap.xml", (_req, res) => {
   res.header("Content-Type", "application/xml");
-  res.send('<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://sitemaps.org"><url><loc>https://replit.app</loc><lastmod>2026-09-17</lastmod><changefreq>weekly</changefreq><priority>1.0</priority></url></urlset>');
+  res.send('<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://sitemaps.org"><url><loc>https://onrender.com</loc><lastmod>2026-09-17</lastmod><changefreq>weekly</changefreq><priority>1.0</priority></url></urlset>');
 });
-
-
 
 app.use(
   pinoHttp({
@@ -38,29 +34,19 @@ app.use(
 app.use(cors());
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
-app.use(express.static(path.join(__dirname, "public"))); 
+
 app.get("/api/multiplayer", (_req, res) => {
   res.status(200).json({ status: "signaling-ready" });
 });
 app.use("/api", router);
-// Sende die Sitemap direkt als Text, unabhängig von der Ordnerstruktur
-app.get("/sitemap.xml", (req, res) => {
-  res.header("Content-Type", "application/xml");
-  res.send(`<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://sitemaps.org">
-   <url>
-      <loc>https://replit.app</loc>
-      <lastmod>2026-09-17</lastmod>
-      <changefreq>weekly</changefreq>
-      <priority>1.0</priority>
-   </url>
-</urlset>`);
+
+// Frontend-Dateien aus voxel-craft ausliefern
+const frontendDistPath = path.resolve(import.meta.dirname, "../../voxel-craft/dist/public");
+app.use(express.static(frontendDistPath));
+
+// Fallback für React-Router (alle anderen Seiten auf index.html leiten)
+app.get("/{*splat}", (_req, res) => {
+  res.sendFile(path.join(frontendDistPath, "index.html"));
 });
-
-// Deine bestehende Zeile:
-app.use("/api", router);
-
-
-app.use("/api", router);
 
 export default app;
