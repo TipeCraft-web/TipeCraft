@@ -1,6 +1,6 @@
-# See https://docs.github.com/en/get-started/getting-started-with-git/ignoring-files for more about ignoring files.
+# See https://github.com for more about ignoring files.
 
-# compiled output
+# Compiled output
 dist
 tmp
 out
@@ -9,8 +9,14 @@ out-tsc
 .expo
 .expo-shared
 
-# dependencies
-node_modules
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Environment variables & secrets
+.env
+.env.local
+.env.*.local
 
 # IDEs and editors
 /.idea
@@ -28,25 +34,24 @@ node_modules
 !.vscode/launch.json
 !.vscode/extensions.json
 
-# misc
+# Misc
 /.sass-cache
 /connect.lock
 /coverage
 /libpeerconnection.log
 npm-debug.log
+pnpm-debug.log*
 yarn-error.log
 testem.log
 /typings
 
-# System Files
+# System files
 .DS_Store
 Thumbs.db
 
 .cursor/rules/nx-rules.mdc
 .github/instructions/nx.instructions.md
 
-# Replit
+# Cache & temporary folders
 .cache/
 .local/
-.replit
-replit.nix
