@@ -14,16 +14,14 @@ body, html {
 }
 
 .game-shell {
-  width: 100vw;
-  height: 100vh;
-  /*
-   * Mobile browsers may keep the address bar inside 100vh. Dynamic viewport
-   * height keeps the game inside the actually visible area, with a small
-   * bottom buffer for browser chrome and home indicators.
-   */
-  height: calc(100vh - 8px);
-  height: calc(100dvh - env(safe-area-inset-bottom, 0px) - 8px);
+  position: relative;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100svh;
+  height: calc(100dvh - env(safe-area-inset-bottom, 0px));
+  overflow: hidden;
 }
+
 
 .startup-splash {
   position: fixed;
