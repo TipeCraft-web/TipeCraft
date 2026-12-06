@@ -32,8 +32,57 @@ The project is cross-platform optimized and runs smoothly in web browsers, as a 
 - **Tool-Tier System:** Pickaxes with specific mining tiers required to get block drops.
 
 ### 🛠️ Roadmap 
--
 
+- [ ] Alle GitHub-Links auf der Website, in README & in den Desktop-Apps auf den neuen Link aktualisieren
+- [ ] Desktop-Icons als echte Multi-Size `.ico` (16x16 bis 256x256) erstellen und einbinden
+- [ ] Alle Desktop-Apps (Web-Vorschau) über GitHub Actions neu bauen (mit neuer Render-URL & neuem Icon)
+- [ ] Prüfen, ob alle Dateien/Assets von Replit gesichert sind -> danach Replit-Projekt & Replit-Account löschen
+- [ ] `/health`-Route im Backend einbauen & Cronjob (z. B. cron-job.org alle 10–14 Min.) einrichten, damit der Render „Waking Up“-Screen verschwindet
+- [ ] Google Site Indexierung einrichten (`sitemap.xml`, `robots.txt` & Google Search Console für `tipecraft.onrender.com`)
+- [ ] Besseres GUI (übersichtlicheres HUD, Inventar & Menüs)
+- [ ] Fix: Inventar schliessen → Cursor wieder korrekt sperren/anzeigen (`PointerLock`)
+- [ ] Fix: X-Ray verhindern, wenn man in Blöcken steckt (Block-Overlay einblenden)
+- [ ] Fix: Mobile Scrollen zur Website-Beschreibung während des Spiels blockieren (`touch-action: none`)
+- [ ] Fix: Verbuggten Loading-Screen auf Mobile bei Web-Welten beheben (Timeout & Abbrechen-Button)
+- [ ] Fix: Desktop-Windows-Icons scharf und korrekt rendern
+- [ ] Fix: Web-Welten stoppen random (WebSocket Ping/Pong-Heartbeat einbauen)
+- [ ] Fix: Tageszeiten in Web-Welten synchronisieren
+- [ ] Fix: Chat in Web-Welten zuverlässig synchronisieren + einfachen Wortfilter & Kick/Ban einbauen
+- [ ] Fix: Worldborder in Web-Welten server-/hostseitig absichern (nicht clientseitig umgehbar)
+- [ ] Fix: Strukturen generieren an Chunk-Grenzen korrekt
+- [ ] Fix: Mob-3D-Modelle (Pivot-Punkte & UV-Mapping) korrigieren
+- [ ] Fix: Random Crashes durch Speicherlecks (`geometry.dispose()` / `material.dispose()`) beheben
+- [ ] Supabase-Datenbank mit Render-Backend verbinden (für echte Unique-Player-Zahlen & dauerhafte Daten)
+- [ ] Kostenlose 100-Minuten-Singleplayer-Demo pro Gerät ohne Account (`localStorage` + `IndexedDB`)
+- [ ] Account-System für Multiplayer & unbegrenztes Spielen
+- [ ] Altersabfrage ab 13 Jahren bei Registrierung (unter 13: nur Singleplayer oder Eltern-Account + 2h-Cooldown & Haftungshinweis)
+- [ ] F3 Debug Screen (FPS, XYZ-Koordinaten, Chunk-Infos)
+- [ ] Debug-Welt (flache Testwelt für Blöcke & Mechaniken)
+- [ ] Eigenständige Server-Software (`wss://`) zum kostenlosen Download
+- [ ] Welt-Einstellung `isLobby: true | false` für Server-Welten
+- [ ] First-Person-Arme & gehaltene Blöcke/Items in der Hand
+- [ ] Offhand-Slot & Schild-Logik
+- [ ] Rüstungssystem
+- [ ] Fernkampfwaffen
+- [ ] Bessere 3D-Mob-Modelle & mehr Mobs
+- [ ] Better Crafting (akkuratere Rezepte)
+- [ ] XP-System
+- [ ] Verzaubern (Enchanting)
+- [ ] Achievements (Erfolge)
+- [ ] Infinite Crafting *(Zusatz-Feature)*
+- [ ] Mehr Blöcke & Biome
+- [ ] Bessere Strukturen
+- [ ] Dimensionen
+- [ ] Command- & Barrier-Blöcke
+- [ ] Resource Packs (eigene Texturen laden)
+- [ ] Shader-Unterstützung
+- [ ] Mod-Support *(falls technisch über Plugin-/Script-API möglich)*
+
+## after more than 1000 players
+- [ ] Impressum (mit Eltern als gesetzliche Vertreter), Datenschutzerklärung & Nutzungsbedingungen auf der Website einbinden
+- [ ] Shop-System einrichten (nur Cosmetics, freiwillige Spenden & 1-Klick-Server-Hosting)
+- [ ] Ränge einführen: **Premium** (monatliches Abo) & **VIP** (einmaliger Jahrespass) mit Chat-Farben & Lobby-Fliegen
+- [ ] Transparenz-Hinweis im Shop einbauen (*„Mindestens 25 %* der Einnahmen fliessen in Instandhaltung & Weiterentwicklung“* inkl. Schätzungs-Fussnote)
 
 ### 📄 License & Open Source Guidelines
 This project is **Open Source** under the **Creative Commons Attribution-NonCommercial-ShareAlike (CC BY-NC-SA)** license. The game is 100% free and will always remain completely ad-free! No commercial use allowed.
@@ -69,6 +118,62 @@ Das Projekt ist plattformübergreifend optimiert und läuft flüssig im Webbrows
 - **World-Border(2^20):** Die Worldborder schütz Spieler vor floating Point Fehlern
 - **Speichersystem(.tipeworld):** so verliert man seinen Fortschritt nicht
 ### 🛠️ Nächste Features (Geplant)
+
+- [ ] Alle GitHub-Links auf der Website, in README & in den Desktop-Apps auf den neuen Link aktualisieren
+- [ ] Desktop-Icons als echte Multi-Size `.ico` (16x16 bis 256x256) erstellen und einbinden
+- [ ] Alle Desktop-Apps (Web-Vorschau) über GitHub Actions neu bauen (mit neuer Render-URL & neuem Icon)
+- [ ] Prüfen, ob alle Dateien/Assets von Replit gesichert sind -> danach Replit-Projekt & Replit-Account löschen
+- [ ] `/health`-Route im Backend einbauen & Cronjob (z. B. cron-job.org alle 10–14 Min.) einrichten, damit der Render „Waking Up“-Screen verschwindet
+- [ ] Google Site Indexierung einrichten (`sitemap.xml`, `robots.txt` & Google Search Console für `tipecraft.onrender.com`)
+- [ ] Besseres GUI (übersichtlicheres HUD, Inventar & Menüs)
+- [ ] Fix: Inventar schliessen → Cursor wieder korrekt sperren/anzeigen (`PointerLock`)
+- [ ] Fix: X-Ray verhindern, wenn man in Blöcken steckt (Block-Overlay einblenden)
+- [ ] Fix: Mobile Scrollen zur Website-Beschreibung während des Spiels blockieren (`touch-action: none`)
+- [ ] Fix: Verbuggten Loading-Screen auf Mobile bei Web-Welten beheben (Timeout & Abbrechen-Button)
+- [ ] Fix: Desktop-Windows-Icons scharf und korrekt rendern
+- [ ] Fix: Web-Welten stoppen random (WebSocket Ping/Pong-Heartbeat einbauen)
+- [ ] Fix: Tageszeiten in Web-Welten synchronisieren
+- [ ] Fix: Chat in Web-Welten zuverlässig synchronisieren + einfachen Wortfilter & Kick/Ban einbauen
+- [ ] Fix: Worldborder in Web-Welten server-/hostseitig absichern (nicht clientseitig umgehbar)
+- [ ] Fix: Strukturen generieren an Chunk-Grenzen korrekt
+- [ ] Fix: Mob-3D-Modelle (Pivot-Punkte & UV-Mapping) korrigieren
+- [ ] Fix: Random Crashes durch Speicherlecks (`geometry.dispose()` / `material.dispose()`) beheben
+- [ ] Supabase-Datenbank mit Render-Backend verbinden (für echte Unique-Player-Zahlen & dauerhafte Daten)
+- [ ] Kostenlose 100-Minuten-Singleplayer-Demo pro Gerät ohne Account (`localStorage` + `IndexedDB`)
+- [ ] Account-System für Multiplayer & unbegrenztes Spielen
+- [ ] Altersabfrage ab 13 Jahren bei Registrierung (unter 13: nur Singleplayer oder Eltern-Account + 2h-Cooldown & Haftungshinweis)
+- [ ] F3 Debug Screen (FPS, XYZ-Koordinaten, Chunk-Infos)
+- [ ] Debug-Welt (flache Testwelt für Blöcke & Mechaniken)
+- [ ] Eigenständige Server-Software (`wss://`) zum kostenlosen Download
+- [ ] Welt-Einstellung `isLobby: true | false` für Server-Welten
+- [ ] First-Person-Arme & gehaltene Blöcke/Items in der Hand
+- [ ] Offhand-Slot & Schild-Logik
+- [ ] Rüstungssystem
+- [ ] Fernkampfwaffen
+- [ ] Bessere 3D-Mob-Modelle & mehr Mobs
+- [ ] Better Crafting (akkuratere Rezepte)
+- [ ] XP-System
+- [ ] Verzaubern (Enchanting)
+- [ ] Achievements (Erfolge)
+- [ ] Infinite Crafting *(Zusatz-Feature)*
+- [ ] Mehr Blöcke & Biome
+- [ ] Bessere Strukturen
+- [ ] Dimensionen
+- [ ] Command- & Barrier-Blöcke
+- [ ] Resource Packs (eigene Texturen laden)
+- [ ] Shader-Unterstützung
+- [ ] Mod-Support *(falls technisch über Plugin-/Script-API möglich)*
+
+##  Ab 1'000 Spielern 
+- [ ] Impressum (mit Eltern als gesetzliche Vertreter), Datenschutzerklärung & Nutzungsbedingungen auf der Website einbinden
+- [ ] Shop-System einrichten (nur Cosmetics, freiwillige Spenden & 1-Klick-Server-Hosting)
+- [ ] Ränge einführen: **Premium** (monatliches Abo) & **VIP** (einmaliger Jahrespass) mit Chat-Farben & Lobby-Fliegen
+- [ ] Transparenz-Hinweis im Shop einbauen (*„Mindestens 25 %* der Einnahmen fliessen in Instandhaltung & Weiterentwicklung“* inkl. Schätzungs-Fussnote)
+
+
+
+
+
 
 
 ### 📄 Lizenz & Open Source Richtlinien
