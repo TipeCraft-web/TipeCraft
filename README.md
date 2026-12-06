@@ -33,10 +33,6 @@ The project is cross-platform optimized and runs smoothly in web browsers, as a 
 
 ### 🛠️ Roadmap 
 
-- [ ] Alle GitHub-Links auf der Website, in README & in den Desktop-Apps auf den neuen Link aktualisieren
-- [ ] Desktop-Icons als echte Multi-Size `.ico` (16x16 bis 256x256) erstellen und einbinden
-- [ ] Alle Desktop-Apps (Web-Vorschau) über GitHub Actions neu bauen (mit neuer Render-URL & neuem Icon)
-- [ ] Prüfen, ob alle Dateien/Assets von Replit gesichert sind -> danach Replit-Projekt & Replit-Account löschen
 - [ ] `/health`-Route im Backend einbauen & Cronjob (z. B. cron-job.org alle 10–14 Min.) einrichten, damit der Render „Waking Up“-Screen verschwindet
 - [ ] Google Site Indexierung einrichten (`sitemap.xml`, `robots.txt` & Google Search Console für `tipecraft.onrender.com`)
 - [ ] Besseres GUI (übersichtlicheres HUD, Inventar & Menüs)
@@ -119,10 +115,6 @@ Das Projekt ist plattformübergreifend optimiert und läuft flüssig im Webbrows
 - **Speichersystem(.tipeworld):** so verliert man seinen Fortschritt nicht
 ### 🛠️ Nächste Features (Geplant)
 
-- [ ] Alle GitHub-Links auf der Website, in README & in den Desktop-Apps auf den neuen Link aktualisieren
-- [ ] Desktop-Icons als echte Multi-Size `.ico` (16x16 bis 256x256) erstellen und einbinden
-- [ ] Alle Desktop-Apps (Web-Vorschau) über GitHub Actions neu bauen (mit neuer Render-URL & neuem Icon)
-- [ ] Prüfen, ob alle Dateien/Assets von Replit gesichert sind -> danach Replit-Projekt & Replit-Account löschen
 - [ ] `/health`-Route im Backend einbauen & Cronjob (z. B. cron-job.org alle 10–14 Min.) einrichten, damit der Render „Waking Up“-Screen verschwindet
 - [ ] Google Site Indexierung einrichten (`sitemap.xml`, `robots.txt` & Google Search Console für `tipecraft.onrender.com`)
 - [ ] Besseres GUI (übersichtlicheres HUD, Inventar & Menüs)
