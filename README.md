@@ -6,7 +6,7 @@
 
 ## English
 
-👉 **Play TipeCraft directly in your browser:** [tipe-craft--tbctnnwmh9jkjhh.replit.app](https://tipe-craft--tbctnnwmh9jkjhh.replit.app/)  
+👉 **Play TipeCraft directly in your browser:** [tipecraft.onrender.com](tipecraft.onrender.com)  
 
 💾 **Download Windows Desktop App:** [Download via OneDrive](https://1drv.ms/u/c/2F9E4450505DFC5F/IQDYlazUxcogQpmL5iocYNSuAecset6ArlFdx1-T0AsySjI)  
 
@@ -45,7 +45,7 @@ This project is **Open Source** under the **Creative Commons Attribution-NonComm
 
 ## Deutsche Version
 
-👉 **Spiele TipeCraft direkt im Browser:** [voxel-world-builder--tbctnnwmh9jkjhh.replit.app](voxel-world-builder--tbctnnwmh9jkjhh.replit)  
+👉 **Spiele TipeCraft direkt im Browser:** [tipecraft.onrender.com](tipecraft.onrender.com)  
 
 💾 **Windows Desktop-App herunterladen:** [Download via OneDrive](https://1drv.ms/u/c/2F9E4450505DFC5F/IQDYlazUxcogQpmL5iocYNSuAecset6ArlFdx1-T0AsySjI)  
 
