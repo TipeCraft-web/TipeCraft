@@ -45,7 +45,9 @@ function blockSwatch(type: BlockType, size: number): React.CSSProperties {
 }
 
 export default function CraftingTable({ mode, counts, onCraft, onClose }: Props) {
-  const isTouch = useMemo(() => detectTouchDevice(), []);
+  // Modus per State umschaltbar gemacht (startet automatisch, lässt sich aber anklicken)
+  const [isTouch, setIsTouch] = useState(() => detectTouchDevice());
+
   const [grid, setGrid] = useState<BlockType[]>(() => Array(9).fill(BlockType.AIR));
   const [heldItem, setHeldItem] = useState<BlockType | null>(null);
   const [dragSourceSlot, setDragSourceSlot] = useState<number | null>(null);
@@ -148,6 +150,7 @@ export default function CraftingTable({ mode, counts, onCraft, onClose }: Props)
   };
 
   const handleDropIntoSlot = (event: React.DragEvent<HTMLDivElement>, targetSlot: number) => {
+    if (isTouch) return;
     event.preventDefault();
     if (dragSourceSlot !== null) {
       if (dragSourceSlot !== targetSlot) {
@@ -210,12 +213,30 @@ export default function CraftingTable({ mode, counts, onCraft, onClose }: Props)
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <div style={{ fontSize: 18, fontWeight: 700, letterSpacing: 1 }}>Werkbank (3×3)</div>
-            <span style={{
-              fontSize: 10, padding: '2px 6px', borderRadius: 4,
-              background: '#8e8e8e', color: '#fff', fontWeight: 700,
-            }}>
-              {isTouch ? 'Touch-Modus' : 'PC-Maus-Modus'}
-            </span>
+
+            {/* Klickbarer Umschalt-Button für den Modus */}
+            <div
+              onClick={() => setIsTouch(prev => !prev)}
+              onTouchEnd={e => {
+                e.stopPropagation();
+                e.preventDefault();
+                setIsTouch(prev => !prev);
+              }}
+              style={{
+                fontSize: 10,
+                fontWeight: 700,
+                padding: '3px 8px',
+                borderRadius: 4,
+                background: '#8e8e8e',
+                color: '#fff',
+                border: '1px solid #555',
+                cursor: 'pointer',
+                userSelect: 'none',
+              }}
+              title="Klicken zum Umschalten zwischen PC- und Touch-Modus"
+            >
+              {isTouch ? 'Touch-Modus (Klicken zum Wechseln)' : 'PC-Modus (Tippen zum Wechseln)'}
+            </div>
           </div>
           <div
             data-touch-btn="1"
@@ -453,4 +474,3 @@ export default function CraftingTable({ mode, counts, onCraft, onClose }: Props)
     </div>
   );
 }
-
