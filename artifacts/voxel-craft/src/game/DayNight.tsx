@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef } from 'react';
+import { getMasterGain } from './blockSounds';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { isWaterBlock } from './blocks';
@@ -68,7 +69,7 @@ function updateRainAudio(volume: number, muffled: boolean): void {
 
       source.connect(rainFilterNode);
       rainFilterNode.connect(rainGainNode);
-      rainGainNode.connect(sharedAudioCtx.destination);
+      rainGainNode.connect(getMasterGain(sharedAudioCtx));
       source.start();
       rainNoiseStarted = true;
     }
