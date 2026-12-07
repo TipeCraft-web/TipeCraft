@@ -3,8 +3,7 @@ import { Canvas, useThree } from '@react-three/fiber';
 import { KeyboardControls } from '@react-three/drei';
 import * as THREE from 'three';
 import { BlockType, HOTBAR_CREATIVE, isPlaceableBlock } from './blocks';
-import { worldManager, CHUNK_SIZE, WORLD_MIN_Y, WORLD_MAX_Y, type WorldType } from './worldGen';
-import GameOptionsPanel from './GameOptionsPanel';
+import { worldManager, CHUNK_SIZE, WORLD_MIN_Y, WORLD_MAX_Y, type WorldChunkSnapshot, type WorldType } from './worldGen';
 import World, { type BreakingState } from './World';
 import WorldBorderVisual from './WorldBorder';
 import Player from './Player';
@@ -19,7 +18,14 @@ import Chat from './Chat';
 import ItemDrops, { type DroppedItem } from './ItemDrops';
 import CraftingTable from './CraftingTable';
 import FurnaceUI, { type FurnaceContents } from './FurnaceUI';
-import { createWorldArchive, readWorldArchive } from './worldArchive';
+import { createWorldArchiveAsync, readWorldArchive, type WorldArchive, type WorldArchiveGameState } from './worldArchive';
+import StartMenu, { type CreateWorldOptions, type MenuScreen, type WorldListState } from './StartMenu';
+import PauseMenu, { SaveIndicator, type SaveState } from './PauseMenu';
+import { getSettings, updateSettings, useSettings } from './settings';
+import {
+  createWorld, deleteWorld, getWorld, listWorlds, loadWorldChunks, parseSeedInput, renameWorld,
+  saveWorldChunks, storeWorldFromArchive, suggestWorldName, updateWorldMeta, type SavedWorldMeta,
+} from './worldStorage';
 import {
   MultiplayerSession,
   type BlockChangeMessage,
@@ -29,8 +35,6 @@ import {
   type WorldInitMessage,
 } from './multiplayer';
 import RemotePlayerAvatar, { type RemotePlayerSnapshot } from './RemotePlayerAvatar';
-import startBackgroundUrl from '@assets/IMG_1402_1791524151994.jpeg';
-import { playMenuClickSound } from './blockSounds';
 import StartupSplash from './StartupSplash';
 
 export enum Controls {
@@ -54,20 +58,40 @@ const KEY_MAP = [
 const SURVIVAL_HOTBAR: BlockType[] = Array(9).fill(BlockType.AIR);
 const CHEST_SLOTS = 27;
 
-function runStartMenuAction(action: () => void): void {
-  playMenuClickSound();
-  action();
-}
-
-function SceneSettings({ viewDistance }: { viewDistance: number }) {
+function SceneSettings({ viewDistance, fov }: { viewDistance: number; fov: number }) {
   const { camera } = useThree();
 
   useEffect(() => {
     camera.far = Math.max(220, viewDistance * 16 + 64);
+    if (camera instanceof THREE.PerspectiveCamera) camera.fov = fov;
     camera.updateProjectionMatrix();
-  }, [camera, viewDistance]);
+  }, [camera, viewDistance, fov]);
 
   return null;
+}
+
+function downloadWorldFile(bytes: Uint8Array, name: string): void {
+  const safeName = name.replace(/[^a-zA-Z0-9äöüÄÖÜß_-]+/g, '-').replace(/^-+|-+$/g, '') || 'welt';
+  const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+  const url = URL.createObjectURL(new Blob([buffer], { type: 'application/zip' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `tipecraft-${safeName}-${new Date().toISOString().slice(0, 10)}.tipeworld`;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// Spielstand für Welten, die noch nie gespeichert wurden (z. B. nur zum Exportieren)
+function defaultGameState(mode: 'CREATIVE' | 'SURVIVAL', modeLocked: boolean): WorldArchiveGameState {
+  return {
+    mode, modeLocked, health: 20, hunger: 20,
+    hotbar: mode === 'CREATIVE' ? [...HOTBAR_CREATIVE] : Array(9).fill(0),
+    selectedSlot: 0, counts: {},
+    position: { x: 8, y: 80, z: 8 },
+    viewDistance: getSettings().viewDistance, fogEnabled: getSettings().fogEnabled,
+    worldBorderEnabled: getSettings().worldBorderEnabled,
+    chests: [], furnaces: [],
+  };
 }
 
 interface UIState {
@@ -82,22 +106,27 @@ interface UIState {
 
 export default function Game() {
   const [optionsOpen,    setOptionsOpen    ] = useState(false);
-  const [singlePlayerMenuOpen, setSinglePlayerMenuOpen] = useState(false);
-  const [multiplayerMenuOpen, setMultiplayerMenuOpen] = useState(false);
-  const [linksOpen, setLinksOpen] = useState(false);
+  const settings = useSettings();
+  const [menuScreen, setMenuScreen] = useState<MenuScreen>('title');
+  const [worlds, setWorlds] = useState<SavedWorldMeta[]>([]);
+  const [worldListState, setWorldListState] = useState<WorldListState>('loading');
+  const [selectedWorldId, setSelectedWorldId] = useState<string | null>(null);
+  const [worldMessage, setWorldMessage] = useState('');
+  const [currentWorldName, setCurrentWorldName] = useState<string | null>(null);
+  const [saveState, setSaveState] = useState<SaveState>('idle');
+  const [saveMessage, setSaveMessage] = useState('');
+  const [exporting, setExporting] = useState(false);
   const [joiningCode, setJoiningCode] = useState('');
   const [multiplayerStatus, setMultiplayerStatus] = useState('');
   const [multiplayerRole, setMultiplayerRole] = useState<MultiplayerRole | null>(null);
   const [multiplayerCode, setMultiplayerCode] = useState('');
   const [connectedPlayerCount, setConnectedPlayerCount] = useState(0);
   const [remotePlayers, setRemotePlayers] = useState<RemotePlayerSnapshot[]>([]);
-  const [selectedGameMode, setSelectedGameMode] = useState<'CREATIVE' | 'SURVIVAL'>('CREATIVE');
   const [survivalRulesLocked, setSurvivalRulesLocked] = useState(false);
-  const [selectedWorldType, setSelectedWorldType] = useState<WorldType>('normal');
   const [worldRevision, setWorldRevision] = useState(0);
-  const [viewDistance,   setViewDistance   ] = useState(8);
-  const [fogEnabled,     setFogEnabled     ] = useState(true);
-  const [worldBorderEnabled, setWorldBorderEnabled] = useState(true);
+  const [viewDistance,   setViewDistance   ] = useState(() => getSettings().viewDistance);
+  const [fogEnabled,     setFogEnabled     ] = useState(() => getSettings().fogEnabled);
+  const [worldBorderEnabled, setWorldBorderEnabled] = useState(() => getSettings().worldBorderEnabled);
   const [thirdPerson, setThirdPerson] = useState(false);
   const [started,        setStarted]        = useState(false);
   const [worldLoading, setWorldLoading] = useState(false);
@@ -128,7 +157,10 @@ export default function Game() {
   });
   const touchRef       = useRef<TouchState>(createTouchState());
   const playerPosRef   = useRef(new THREE.Vector3(8, 30, 8));
-  const worldFileInputRef = useRef<HTMLInputElement>(null);
+  const currentWorldIdRef = useRef<string | null>(null);
+  const worldSessionRef = useRef(0);
+  const saveChainRef = useRef<Promise<void>>(Promise.resolve());
+  const saveFlashRef = useRef<number | undefined>(undefined);
   const countsRef      = useRef<Record<number, number>>({});
   const nextDropIdRef  = useRef(1);
   const chestsRef      = useRef<Map<string, BlockType[]>>(new Map());
@@ -191,8 +223,10 @@ export default function Game() {
     countsRef.current = {};
     chestsRef.current.clear();
     furnacesRef.current.clear();
-    setSelectedWorldType(message.worldType);
-    setSelectedGameMode(message.mode);
+    worldSessionRef.current += 1;
+    currentWorldIdRef.current = null;
+    setCurrentWorldName(null);
+    setSaveState('idle');
     setSurvivalRulesLocked(message.modeLocked);
     setWorldBorderEnabled(message.worldBorderEnabled);
     setViewDistance(Math.max(5, Math.min(32, message.viewDistance)));
@@ -313,7 +347,7 @@ export default function Game() {
         multiplayerRoleRef.current = null;
         setMultiplayerRole(null);
         setWorldLoading(false);
-        setMultiplayerMenuOpen(true);
+        setMenuScreen('multiplayer');
       }
     },
     onRoomClosed: reason => {
@@ -329,12 +363,106 @@ export default function Game() {
       setMultiplayerStatus(reason);
       if (wasWaitingForWorld) {
         setWorldLoading(false);
-        setMultiplayerMenuOpen(true);
+        setMenuScreen('multiplayer');
       }
     },
   }), [handleMultiplayerData]);
 
+  // ── Welten im Browser speichern ──────────────────────────────────────────
+  const refreshWorlds = useCallback(async () => {
+    try {
+      const list = await listWorlds();
+      setWorlds(list);
+      setWorldListState('ready');
+      setSelectedWorldId(previous => (previous && list.some(world => world.id === previous) ? previous : list[0]?.id ?? null));
+    } catch {
+      setWorlds([]);
+      setWorldListState('unavailable');
+    }
+  }, []);
+
+  useEffect(() => { void refreshWorlds(); }, [refreshWorlds]);
+
+  const buildGameState = useCallback((): WorldArchiveGameState => {
+    const ui = uiStateRef.current;
+    const session = sessionSettingsRef.current;
+    return {
+      mode: ui.mode,
+      modeLocked: session.modeLocked,
+      health: ui.health,
+      hunger: ui.hunger,
+      hotbar: [...ui.hotbar],
+      selectedSlot: ui.selectedSlot,
+      counts: { ...countsRef.current },
+      position: { x: playerPosRef.current.x, y: playerPosRef.current.y, z: playerPosRef.current.z },
+      viewDistance: session.viewDistance,
+      fogEnabled: session.fogEnabled,
+      worldBorderEnabled: session.worldBorderEnabled,
+      chests: [...chestsRef.current.entries()].map(([key, contents]) => [key, [...contents]]),
+      furnaces: [...furnacesRef.current.entries()].map(([key, contents]) => [key, { ...contents }]),
+    };
+  }, []);
+
+  // Speichert Spielstand und alle neuen/veränderten Chunks. Mehrere Aufrufe laufen nacheinander.
+  const saveCurrentWorld = useCallback((showStatus: boolean): Promise<void> => {
+    const worldId = currentWorldIdRef.current;
+    if (!worldId || multiplayerRoleRef.current === 'guest') return Promise.resolve();
+    const sessionToken = worldSessionRef.current;
+    const game = buildGameState();
+
+    const task = async (): Promise<void> => {
+      if (worldSessionRef.current !== sessionToken) return;
+      if (showStatus) { setSaveState('saving'); setSaveMessage(''); }
+      let patch: Partial<Omit<SavedWorldMeta, 'id'>> | undefined = { game, mode: game.mode, lastPlayedAt: Date.now() };
+      try {
+        for (;;) {
+          if (worldSessionRef.current !== sessionToken) return;
+          const batch = worldManager.takeUnsavedChunks(24);
+          try {
+            await saveWorldChunks(worldId, batch, patch);
+          } catch (error) {
+            worldManager.requeueUnsavedChunks(batch.map(chunk => chunk.key));
+            throw error;
+          }
+          patch = undefined;
+          if (!worldManager.hasUnsavedChunks()) break;
+          await new Promise<void>(resolve => window.setTimeout(resolve, 0));
+        }
+        if (showStatus) {
+          setSaveState('saved');
+          window.clearTimeout(saveFlashRef.current);
+          saveFlashRef.current = window.setTimeout(() => setSaveState('idle'), 1800);
+        } else {
+          setSaveState(previous => (previous === 'error' ? 'idle' : previous));
+        }
+      } catch (error) {
+        setSaveState('error');
+        setSaveMessage(error instanceof Error ? error.message : 'Speichern fehlgeschlagen.');
+      }
+    };
+    saveChainRef.current = saveChainRef.current.then(task, task);
+    return saveChainRef.current;
+  }, [buildGameState]);
+
+  // Autospeichern: kurz nach dem Start, danach alle 30 Sekunden und beim Verlassen der Seite
+  useEffect(() => {
+    if (!started) return;
+    const firstSave = window.setTimeout(() => { void saveCurrentWorld(false); }, 4000);
+    const interval = window.setInterval(() => { void saveCurrentWorld(false); }, 30_000);
+    const onVisibility = () => { if (document.visibilityState === 'hidden') void saveCurrentWorld(false); };
+    const onPageHide = () => { void saveCurrentWorld(false); };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      window.clearTimeout(firstSave);
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', onPageHide);
+    };
+  }, [started, saveCurrentWorld]);
+
   const handlePauseGame = useCallback(() => {
+    void saveCurrentWorld(false);
     setGamePaused(true);
     setChatOpen(false);
     setOptionsOpen(false);
@@ -345,7 +473,7 @@ export default function Game() {
     touchRef.current = createTouchState();
     breakingRef.current.active = false;
     document.exitPointerLock?.();
-  }, []);
+  }, [saveCurrentWorld]);
 
   const handleResumeGame = useCallback(() => {
     setGamePaused(false);
@@ -359,6 +487,10 @@ export default function Game() {
   }, [inventoryOpen]);
 
   const handleReturnToTitle = useCallback(() => {
+    void saveCurrentWorld(false).then(() => refreshWorlds());
+    currentWorldIdRef.current = null;
+    setCurrentWorldName(null);
+    setSaveState('idle');
     multiplayerSessionRef.current?.close();
     multiplayerSessionRef.current = null;
     multiplayerRoleRef.current = null;
@@ -368,14 +500,12 @@ export default function Game() {
     setMultiplayerCode('');
     setConnectedPlayerCount(0);
     setRemotePlayers([]);
-    setMultiplayerMenuOpen(false);
-    setLinksOpen(false);
+    setMenuScreen('title');
     setMultiplayerStatus('');
     setGamePaused(false);
     setChatOpen(false);
     setStarted(false);
     setOptionsOpen(false);
-    setSinglePlayerMenuOpen(false);
     setInventoryOpen(false);
     setOpenChest(null);
     setOpenCraftingTable(null);
@@ -383,7 +513,7 @@ export default function Game() {
     touchRef.current = createTouchState();
     breakingRef.current.active = false;
     document.exitPointerLock?.();
-  }, []);
+  }, [saveCurrentWorld, refreshWorlds]);
 
   // Death detection
   useEffect(() => {
@@ -486,103 +616,13 @@ export default function Game() {
     setStarted(true);
   }, []);
 
-  const handleExportWorld = useCallback(() => {
-    try {
-      const archive = createWorldArchive(worldManager.snapshot(), {
-        mode: uiState.mode,
-        modeLocked: survivalRulesLocked,
-        health: uiState.health,
-        hunger: uiState.hunger,
-        hotbar: [...uiState.hotbar],
-        selectedSlot: uiState.selectedSlot,
-        counts: { ...countsRef.current },
-        position: {
-          x: playerPosRef.current.x,
-          y: playerPosRef.current.y,
-          z: playerPosRef.current.z,
-        },
-        viewDistance,
-        fogEnabled,
-        worldBorderEnabled,
-        chests: [...chestsRef.current.entries()].map(([key, contents]) => [key, [...contents]]),
-        furnaces: [...furnacesRef.current.entries()].map(([key, contents]) => [key, { ...contents }]),
-      });
-      const buffer = archive.buffer.slice(archive.byteOffset, archive.byteOffset + archive.byteLength) as ArrayBuffer;
-      const url = URL.createObjectURL(new Blob([buffer], { type: 'application/zip' }));
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `tipecraft-welt-${new Date().toISOString().slice(0, 10)}.tipeworld`;
-      link.click();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-      setArchiveMessage('Weltdatei wurde heruntergeladen.');
-    } catch (error) {
-      setArchiveMessage(error instanceof Error ? error.message : 'Welt konnte nicht exportiert werden.');
-    }
-  }, [uiState, viewDistance, fogEnabled, worldBorderEnabled, survivalRulesLocked]);
-
-  const handleImportWorld = useCallback(async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
-    const extension = file.name.toLowerCase().slice(file.name.lastIndexOf('.'));
-    if (extension !== '.tipeworld' && extension !== '.tipworld') {
-      setArchiveMessage('Bitte eine .tipeworld-Weltdatei auswählen.');
-      event.target.value = '';
-      return;
-    }
-    try {
-      const archive = readWorldArchive(new Uint8Array(await file.arrayBuffer()));
-      const { snapshot, game } = archive;
-      worldManager.restore(snapshot);
-      setSelectedWorldType(snapshot.worldType);
-      setSelectedGameMode(game.mode);
-      setSurvivalRulesLocked(game.modeLocked ?? (game.mode === 'SURVIVAL'));
-      setViewDistance(game.viewDistance);
-      setFogEnabled(game.fogEnabled);
-      setWorldBorderEnabled(game.worldBorderEnabled);
-      countsRef.current = { ...game.counts };
-      chestsRef.current = new Map(game.chests.map(([key, contents]) => [key, contents as BlockType[]]));
-      furnacesRef.current = new Map(game.furnaces.map(([key, contents]) => [key, { ...contents }]));
-      playerPosRef.current.set(game.position.x, game.position.y, game.position.z);
-      tpRef.current = { ...game.position };
-      playerChunkRef.current = {
-        x: Math.floor(game.position.x / CHUNK_SIZE),
-        z: Math.floor(game.position.z / CHUNK_SIZE),
-      };
-      nextDropIdRef.current = 1;
-      setDrops([]);
-      setDead(false);
-      setGamePaused(false);
-      setSinglePlayerMenuOpen(false);
-      setArchiveMessage('');
-      setUiState({
-        health: game.health,
-        hunger: game.hunger,
-        hotbar: game.hotbar as BlockType[],
-        selectedSlot: game.selectedSlot,
-        pos: { ...game.position },
-        mode: game.mode,
-        counts: { ...game.counts },
-      });
-      setWorldLoadProgress(1);
-      setStarted(false);
-      setWorldLoading(true);
-      setWorldRevision(revision => revision + 1);
-    } catch (error) {
-      setArchiveMessage(error instanceof Error ? error.message : 'Diese Weltdatei kann nicht importiert werden.');
-    } finally {
-      event.target.value = '';
-    }
-  }, []);
-
-  const handleCreateWorld = useCallback(() => {
-    const modeLocked = selectedGameMode === 'SURVIVAL';
-    sessionSettingsRef.current = {
-      ...sessionSettingsRef.current,
-      mode: selectedGameMode,
-      modeLocked,
-    };
+  // ── Welten starten, laden, importieren, exportieren ──────────────────────
+  const applyFreshWorld = useCallback((worldType: WorldType, seed: number, mode: 'CREATIVE' | 'SURVIVAL') => {
+    const modeLocked = mode === 'SURVIVAL';
+    sessionSettingsRef.current = { ...sessionSettingsRef.current, mode, modeLocked };
     setSurvivalRulesLocked(modeLocked);
-    worldManager.resetWorld(selectedWorldType);
+    worldSessionRef.current += 1;
+    worldManager.resetWorld(worldType, seed);
     blockHistoryRef.current.clear();
     setWorldRevision(revision => revision + 1);
     playerChunkRef.current = { x: 0, z: 0 };
@@ -594,21 +634,197 @@ export default function Game() {
     nextDropIdRef.current = 1;
     setDrops([]);
     setDead(false);
+    setGamePaused(false);
+    setOptionsOpen(false);
     setWorldLoadProgress(1);
     setWorldLoading(true);
     setUiState(prev => ({
       ...prev,
       health: 20,
       hunger: 20,
-      mode: selectedGameMode,
-      hotbar: selectedGameMode === 'CREATIVE' ? [...HOTBAR_CREATIVE] : [...SURVIVAL_HOTBAR],
+      mode,
+      hotbar: mode === 'CREATIVE' ? [...HOTBAR_CREATIVE] : [...SURVIVAL_HOTBAR],
       selectedSlot: 0,
       counts: {},
     }));
-    setSinglePlayerMenuOpen(false);
-  }, [selectedGameMode, selectedWorldType]);
+  }, []);
 
-  const handleStartWebWorld = useCallback(async () => {
+  const enterLoadedWorld = useCallback((
+    worldType: WorldType,
+    seed: number,
+    chunks: WorldChunkSnapshot[],
+    game: WorldArchiveGameState,
+    saved: { id: string; name: string } | null,
+  ) => {
+    const modeLocked = game.modeLocked ?? (game.mode === 'SURVIVAL');
+    worldSessionRef.current += 1;
+    worldManager.restore({ worldType, seed, chunks });
+    blockHistoryRef.current.clear();
+    currentWorldIdRef.current = saved?.id ?? null;
+    setCurrentWorldName(saved?.name ?? null);
+    setSaveState(saved ? 'idle' : 'unavailable');
+    sessionSettingsRef.current = { ...sessionSettingsRef.current, mode: game.mode, modeLocked, worldBorderEnabled: game.worldBorderEnabled };
+    setSurvivalRulesLocked(modeLocked);
+    setWorldBorderEnabled(game.worldBorderEnabled);
+    countsRef.current = { ...game.counts };
+    chestsRef.current = new Map(game.chests.map(([key, contents]) => [key, contents as BlockType[]]));
+    furnacesRef.current = new Map(game.furnaces.map(([key, contents]) => [key, { ...contents }]));
+    playerPosRef.current.set(game.position.x, game.position.y, game.position.z);
+    tpRef.current = { ...game.position };
+    playerChunkRef.current = {
+      x: Math.floor(game.position.x / CHUNK_SIZE),
+      z: Math.floor(game.position.z / CHUNK_SIZE),
+    };
+    breakingRef.current.active = false;
+    pendingMobDamageRef.current = 0;
+    nextDropIdRef.current = 1;
+    setDrops([]);
+    setDead(false);
+    setGamePaused(false);
+    setOptionsOpen(false);
+    setArchiveMessage('');
+    setUiState({
+      health: game.health,
+      hunger: game.hunger,
+      hotbar: game.hotbar as BlockType[],
+      selectedSlot: game.selectedSlot,
+      pos: { ...game.position },
+      mode: game.mode,
+      counts: { ...game.counts },
+    });
+    setWorldLoadProgress(1);
+    setStarted(false);
+    setWorldLoading(true);
+    setWorldRevision(revision => revision + 1);
+  }, []);
+
+  const startNewWorld = useCallback(async (options: CreateWorldOptions): Promise<void> => {
+    await saveChainRef.current;
+    const modeLocked = options.mode === 'SURVIVAL';
+    const seed = parseSeedInput(options.seedText) ?? ((Math.random() * 0x100000000) >>> 0);
+    let meta: SavedWorldMeta | null = null;
+    try {
+      meta = await createWorld({ name: options.name, worldType: options.worldType, seed, mode: options.mode, modeLocked });
+    } catch (error) {
+      setWorldMessage(`${error instanceof Error ? error.message : 'Speichern nicht möglich.'} Die Welt wird nur für diese Sitzung erstellt.`);
+    }
+    currentWorldIdRef.current = meta?.id ?? null;
+    setCurrentWorldName(meta?.name ?? null);
+    setSaveState(meta ? 'idle' : 'unavailable');
+    applyFreshWorld(options.worldType, seed, options.mode);
+    void refreshWorlds();
+  }, [applyFreshWorld, refreshWorlds]);
+
+  const playSavedWorld = useCallback(async (id: string): Promise<void> => {
+    await saveChainRef.current;
+    setWorldMessage('');
+    setWorldLoadProgress(1);
+    setWorldLoading(true);
+    setStarted(false);
+    const meta = await getWorld(id);
+    if (!meta) throw new Error('Diese Welt wurde nicht gefunden. Sie wurde vielleicht in einem anderen Tab gelöscht.');
+    const chunks = await loadWorldChunks(id, (done, total) => {
+      setWorldLoadProgress(previous => Math.max(previous, Math.min(30, Math.floor((done / Math.max(1, total)) * 30))));
+    });
+    void updateWorldMeta(id, { lastPlayedAt: Date.now() }).catch(() => undefined);
+    if (!meta.game) {
+      // Welt wurde angelegt, aber noch nie gespeichert: wie eine neue Welt starten
+      currentWorldIdRef.current = meta.id;
+      setCurrentWorldName(meta.name);
+      setSaveState('idle');
+      applyFreshWorld(meta.worldType, meta.seed, meta.mode);
+      return;
+    }
+    enterLoadedWorld(meta.worldType, meta.seed, chunks, meta.game, { id: meta.id, name: meta.name });
+  }, [applyFreshWorld, enterLoadedWorld]);
+
+  const handlePlayWorld = useCallback(async (id: string) => {
+    try {
+      await playSavedWorld(id);
+    } catch (error) {
+      setWorldLoading(false);
+      setStarted(false);
+      setWorldMessage(error instanceof Error ? error.message : 'Die Welt konnte nicht geladen werden.');
+      setMenuScreen('worlds');
+      void refreshWorlds();
+    }
+  }, [playSavedWorld, refreshWorlds]);
+
+  const handleRenameWorld = useCallback(async (id: string, name: string) => {
+    try {
+      await renameWorld(id, name);
+      setWorldMessage('');
+    } catch (error) {
+      setWorldMessage(error instanceof Error ? error.message : 'Umbenennen fehlgeschlagen.');
+    }
+    void refreshWorlds();
+  }, [refreshWorlds]);
+
+  const handleDeleteWorld = useCallback(async (id: string) => {
+    try {
+      await deleteWorld(id);
+      setWorldMessage('Welt gelöscht.');
+    } catch (error) {
+      setWorldMessage(error instanceof Error ? error.message : 'Löschen fehlgeschlagen.');
+    }
+    void refreshWorlds();
+  }, [refreshWorlds]);
+
+  const handleExportCurrentWorld = useCallback(async () => {
+    setExporting(true);
+    setArchiveMessage('');
+    try {
+      const bytes = await createWorldArchiveAsync(worldManager.snapshot(), buildGameState());
+      downloadWorldFile(bytes, currentWorldName ?? 'welt');
+      setArchiveMessage('Weltdatei wurde heruntergeladen.');
+    } catch (error) {
+      setArchiveMessage(error instanceof Error ? error.message : 'Welt konnte nicht exportiert werden.');
+    } finally {
+      setExporting(false);
+    }
+  }, [buildGameState, currentWorldName]);
+
+  const handleExportSavedWorld = useCallback(async (id: string) => {
+    setWorldMessage('Weltdatei wird erstellt …');
+    try {
+      const meta = await getWorld(id);
+      if (!meta) throw new Error('Diese Welt wurde nicht gefunden.');
+      const chunks = await loadWorldChunks(id);
+      const game = meta.game ?? defaultGameState(meta.mode, meta.modeLocked);
+      const bytes = await createWorldArchiveAsync({ worldType: meta.worldType, seed: meta.seed, chunks }, game);
+      downloadWorldFile(bytes, meta.name);
+      setWorldMessage(`„${meta.name}“ wurde als Datei heruntergeladen.`);
+    } catch (error) {
+      setWorldMessage(error instanceof Error ? error.message : 'Welt konnte nicht exportiert werden.');
+    }
+  }, []);
+
+  const handleImportFile = useCallback(async (file: File) => {
+    const lowerName = file.name.toLowerCase();
+    if (!lowerName.endsWith('.tipeworld') && !lowerName.endsWith('.tipworld')) {
+      setWorldMessage('Bitte eine .tipeworld-Weltdatei auswählen.');
+      return;
+    }
+    setWorldMessage('Weltdatei wird gelesen …');
+    try {
+      const archive: WorldArchive = readWorldArchive(new Uint8Array(await file.arrayBuffer()));
+      const name = file.name.replace(/\.(tipeworld|tipworld)$/i, '');
+      if (worldListState === 'unavailable') {
+        // Ohne Browser-Speicher: Welt direkt spielen (wird nicht gespeichert)
+        enterLoadedWorld(archive.snapshot.worldType, archive.snapshot.seed, archive.snapshot.chunks, archive.game, null);
+        setWorldMessage('');
+        return;
+      }
+      const meta = await storeWorldFromArchive(archive, name);
+      await refreshWorlds();
+      setSelectedWorldId(meta.id);
+      setWorldMessage(`„${meta.name}“ wurde importiert.`);
+    } catch (error) {
+      setWorldMessage(error instanceof Error ? error.message : 'Diese Weltdatei kann nicht importiert werden.');
+    }
+  }, [enterLoadedWorld, refreshWorlds, worldListState]);
+
+  const hostWorldWith = useCallback(async (start: () => Promise<void>) => {
     setMultiplayerStatus('Erstelle Web-Welt …');
     setMultiplayerCode('');
     setConnectedPlayerCount(1);
@@ -622,16 +838,39 @@ export default function Game() {
     multiplayerSessionRef.current = session;
     try {
       await session.createRoom();
-      handleCreateWorld();
+      await start();
     } catch (error) {
       session.close();
       multiplayerSessionRef.current = null;
       multiplayerRoleRef.current = null;
       setMultiplayerRole(null);
       setConnectedPlayerCount(0);
+      setWorldLoading(false);
       setMultiplayerStatus(error instanceof Error ? error.message : 'Web-Welt konnte nicht gestartet werden.');
     }
-  }, [createMultiplayerSession, handleCreateWorld]);
+  }, [createMultiplayerSession]);
+
+  const handleHostSavedWorld = useCallback((id: string) => {
+    void hostWorldWith(() => playSavedWorld(id));
+  }, [hostWorldWith, playSavedWorld]);
+
+  const handleCreateWorldFromMenu = useCallback((options: CreateWorldOptions, host: boolean) => {
+    if (host) void hostWorldWith(() => startNewWorld(options));
+    else void startNewWorld(options);
+  }, [hostWorldWith, startNewWorld]);
+
+  const handleViewDistanceChange = useCallback((value: number) => {
+    setViewDistance(value);
+    updateSettings({ viewDistance: value });
+  }, []);
+  const handleFogEnabledChange = useCallback((enabled: boolean) => {
+    setFogEnabled(enabled);
+    updateSettings({ fogEnabled: enabled });
+  }, []);
+  const handleWorldBorderEnabledChange = useCallback((enabled: boolean) => {
+    setWorldBorderEnabled(enabled);
+    updateSettings({ worldBorderEnabled: enabled });
+  }, []);
 
   const handleJoinWebWorld = useCallback(async () => {
     const code = joiningCode.trim();
@@ -649,7 +888,6 @@ export default function Game() {
     setStarted(false);
     setConnectedPlayerCount(1);
     setRemotePlayers([]);
-    setMultiplayerMenuOpen(false);
 
     const session = createMultiplayerSession();
     multiplayerSessionRef.current?.close();
@@ -665,7 +903,7 @@ export default function Game() {
       setWorldLoading(false);
       setConnectedPlayerCount(0);
       setMultiplayerStatus(error instanceof Error ? error.message : 'Beitritt zur Web-Welt fehlgeschlagen.');
-      setMultiplayerMenuOpen(true);
+      setMenuScreen('multiplayer');
     }
   }, [createMultiplayerSession, joiningCode]);
 
@@ -799,6 +1037,15 @@ export default function Game() {
 
   const { mode, hotbar, selectedSlot, health, hunger, pos, counts } = uiState;
 
+  const optionsProps = {
+    viewDistance,
+    onViewDistanceChange: handleViewDistanceChange,
+    fogEnabled,
+    onFogEnabledChange: handleFogEnabledChange,
+    worldBorderEnabled,
+    onWorldBorderEnabledChange: handleWorldBorderEnabledChange,
+  };
+
   const chestContents = openChest
     ? (chestsRef.current.get(`${openChest.x},${openChest.y},${openChest.z}`) ?? Array(CHEST_SLOTS).fill(BlockType.AIR))
     : null;
@@ -815,457 +1062,56 @@ export default function Game() {
     >
       <StartupSplash />
 
-      {/* ── Start screen ─────────────────────────────────────── */}
+      {/* ── Startmenü (Titel, Weltliste, Optionen …) ─────────── */}
       {(!started || worldLoading) && (
-        <div data-no-look="1" style={{
-          position:'absolute', inset:0, zIndex:100,
-          backgroundImage:`linear-gradient(180deg, rgba(8,16,28,0.1) 0%, rgba(8,12,20,0.58) 100%), url(${startBackgroundUrl})`,
-          backgroundSize:'cover', backgroundPosition:'center',
-          display:'flex', alignItems:'center', justifyContent:'center',
-          flexDirection:'column', color:'#fff', cursor:'pointer',
-          fontFamily:'"Courier New", monospace',
-          padding:'24px', boxSizing:'border-box',
-        }}>
-          <div style={{ fontSize:'clamp(36px, 7vw, 60px)', fontWeight:'bold', color:'#fff', textShadow:'3px 4px 0 rgba(0,0,0,0.55), 0 0 22px rgba(0,0,0,0.7)', letterSpacing:4, marginBottom:8 }}>
-             TipeCraft
-          </div>
-          <div style={{ fontSize:13, color:'#f0f0f0', textShadow:'1px 2px 0 #000', marginBottom:28, letterSpacing:1, textAlign:'center' }}>
-                {worldLoading
-                  ? multiplayerRole === 'guest' ? multiplayerStatus || 'Verbinde mit dem Host …' : 'Deine Welt wird vorbereitet …'
-                  : '226 Blöcke · 10 Biome · Crafting · Mobs · Tag/Nacht · Chat'}
-          </div>
-          {worldLoading ? (
-            <div
-              role="status"
-              aria-live="polite"
-              style={{ width:'min(360px, 84vw)', textAlign:'center' }}
-            >
-                <div style={{ fontSize:16, letterSpacing:2, marginBottom:12 }}>
-                  {multiplayerRole === 'guest' ? 'WEB-WELT WIRD GELADEN' : 'WELT WIRD GELADEN'}
-                </div>
-              <div
-                role="progressbar"
-                aria-label="Welt wird geladen"
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={worldLoadProgress}
-                style={{
-                  width:'100%', height:22, padding:3, boxSizing:'border-box',
-                  background:'rgba(0,0,0,0.72)', border:'2px solid #f1f1f1',
-                  boxShadow:'0 3px 0 rgba(0,0,0,0.65)',
-                }}
-              >
-                <div style={{
-                  width:`${worldLoadProgress}%`, height:'100%',
-                  minWidth:worldLoadProgress > 0 ? 3 : 0,
-                  background:'linear-gradient(90deg, #72bb45, #c2ef67)',
-                  transition:'width 120ms linear',
-                }} />
-              </div>
-              <div style={{ marginTop:9, fontSize:12, textShadow:'1px 2px 0 #000' }}>
-                {worldLoadProgress}%
-              </div>
-            </div>
-          ) : !optionsOpen && !singlePlayerMenuOpen && !multiplayerMenuOpen && !linksOpen ? (
-            <>
-              <div style={{ display:'flex', flexDirection:'column', gap:10, width:'min(270px, 84vw)' }}>
-                <button
-                  type="button"
-                  data-touch-btn="1"
-                  onClick={() => runStartMenuAction(() => setSinglePlayerMenuOpen(true))}
-                  onTouchStart={e => { e.stopPropagation(); e.preventDefault(); runStartMenuAction(() => setSinglePlayerMenuOpen(true)); }}
-                  style={{
-                    background:'rgba(35,35,35,0.88)', border:'2px solid #f1f1f1',
-                    color:'#fff', padding:'12px 20px', fontSize:17, letterSpacing:2,
-                    fontFamily:'"Courier New", monospace', cursor:'pointer',
-                    boxShadow:'0 3px 0 rgba(0,0,0,0.65)',
-                  }}
-                >SINGLEPLAYER</button>
-                <button
-                  type="button"
-                  data-touch-btn="1"
-                  onClick={() => runStartMenuAction(() => setMultiplayerMenuOpen(true))}
-                  onTouchStart={e => { e.stopPropagation(); e.preventDefault(); runStartMenuAction(() => setMultiplayerMenuOpen(true)); }}
-                  style={{
-                    background:'rgba(35,35,35,0.88)', border:'2px solid #f1f1f1',
-                    color:'#fff', padding:'12px 20px', fontSize:17, letterSpacing:2,
-                    fontFamily:'"Courier New", monospace', cursor:'pointer',
-                    boxShadow:'0 3px 0 rgba(0,0,0,0.65)',
-                  }}
-                >MULTIPLAYER</button>
-                <button
-                  type="button"
-                  data-touch-btn="1"
-                  onClick={() => runStartMenuAction(() => setOptionsOpen(true))}
-                  onTouchStart={e => { e.stopPropagation(); e.preventDefault(); runStartMenuAction(() => setOptionsOpen(true)); }}
-                  style={{
-                    background:'rgba(35,35,35,0.88)', border:'2px solid #d7d7d7',
-                    color:'#fff', padding:'12px 20px', fontSize:17, letterSpacing:2,
-                    fontFamily:'"Courier New", monospace', cursor:'pointer',
-                    boxShadow:'0 3px 0 rgba(0,0,0,0.65)',
-                  }}
-                >OPTIONS</button>
-                <button
-                  type="button"
-                  data-touch-btn="1"
-                  onClick={() => runStartMenuAction(() => setLinksOpen(true))}
-                  onTouchStart={e => { e.stopPropagation(); e.preventDefault(); runStartMenuAction(() => setLinksOpen(true)); }}
-                  style={{
-                    background:'rgba(35,35,35,0.88)', border:'2px solid #d7d7d7',
-                    color:'#fff', padding:'12px 20px', fontSize:17, letterSpacing:2,
-                    fontFamily:'"Courier New", monospace', cursor:'pointer',
-                    boxShadow:'0 3px 0 rgba(0,0,0,0.65)',
-                  }}
-                >VERLINKUNGEN</button>
-              </div>
-              <div style={{ marginTop:30, fontSize:11, color:'rgba(255,255,255,0.84)', textShadow:'1px 1px 0 #000', lineHeight:2, textAlign:'center' }}>
-                WASD — Bewegen &nbsp;|&nbsp; SPACE — Springen &nbsp;|&nbsp; SHIFT — Runter fliegen<br/>
-                LMB — Abbauen &nbsp;|&nbsp; RMB — Platzieren / Truhe öffnen &nbsp;|&nbsp; 1–9 — Hotbar
-              </div>
-            </>
-          ) : optionsOpen ? (
-            <GameOptionsPanel
-              viewDistance={viewDistance}
-              onViewDistanceChange={setViewDistance}
-              fogEnabled={fogEnabled}
-              onFogEnabledChange={setFogEnabled}
-              worldBorderEnabled={worldBorderEnabled}
-              onWorldBorderEnabledChange={setWorldBorderEnabled}
-              onBack={() => runStartMenuAction(() => setOptionsOpen(false))}
-            />
-          ) : multiplayerMenuOpen ? (
-            <div
-              data-no-look="1"
-              onClick={event => event.stopPropagation()}
-              onTouchStart={event => event.stopPropagation()}
-              style={{
-                width:'min(390px, 92vw)', padding:22, boxSizing:'border-box',
-                background:'rgba(30,30,30,0.94)', border:'2px solid #eee',
-                boxShadow:'0 4px 0 rgba(0,0,0,0.7)', color:'#fff',
-              }}
-            >
-              <div style={{ fontSize:21, letterSpacing:2, textAlign:'center', marginBottom:10 }}>
-                MULTIPLAYER
-              </div>
-              <div style={{ fontSize:12, lineHeight:1.5, color:'#ddd', textAlign:'center', marginBottom:18 }}>
-                Gib den sechsstelligen Code der Web-Welt ein. Die Welt läuft auf dem Host-PC.
-              </div>
-              <input
-                aria-label="Sechsstelliger Web-Welt-Code"
-                autoComplete="one-time-code"
-                inputMode="numeric"
-                maxLength={6}
-                value={joiningCode}
-                onChange={event => setJoiningCode(event.target.value.replace(/\D/g, '').slice(0, 6))}
-                onKeyDown={event => { if (event.key === 'Enter' && joiningCode.length === 6) void handleJoinWebWorld(); }}
-                style={{
-                  width:'100%', boxSizing:'border-box', padding:'12px 10px',
-                  background:'#151515', border:'2px solid #aaa', color:'#fff',
-                  fontFamily:'"Courier New", monospace', fontSize:24, letterSpacing:8,
-                  textAlign:'center', outlineColor:'#84c86c',
-                }}
-              />
-              <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:9, marginTop:14 }}>
-                <button
-                  type="button"
-                  data-touch-btn="1"
-                  onClick={() => runStartMenuAction(() => { setMultiplayerMenuOpen(false); setMultiplayerStatus(''); })}
-                  onTouchStart={event => { event.stopPropagation(); event.preventDefault(); runStartMenuAction(() => { setMultiplayerMenuOpen(false); setMultiplayerStatus(''); }); }}
-                  style={{
-                    background:'rgba(55,55,55,0.95)', border:'2px solid #ddd',
-                    color:'#fff', padding:'11px 8px', fontSize:13, letterSpacing:1,
-                    fontFamily:'"Courier New", monospace', cursor:'pointer',
-                  }}
-                >ZURÜCK</button>
-                <button
-                  type="button"
-                  data-touch-btn="1"
-                  disabled={joiningCode.length !== 6}
-                  onClick={() => runStartMenuAction(() => { void handleJoinWebWorld(); })}
-                  onTouchStart={event => { event.stopPropagation(); event.preventDefault(); if (joiningCode.length === 6) runStartMenuAction(() => { void handleJoinWebWorld(); }); }}
-                  style={{
-                    background:joiningCode.length === 6 ? 'rgba(75,130,60,0.96)' : '#454545',
-                    border:'2px solid #efffdc', color:'#fff', padding:'11px 8px',
-                    fontSize:13, letterSpacing:1, fontFamily:'"Courier New", monospace',
-                    cursor:joiningCode.length === 6 ? 'pointer' : 'not-allowed',
-                  }}
-                >BEITRETEN</button>
-              </div>
-              {multiplayerStatus && (
-                <div role="status" style={{ marginTop:12, color:'#d8f0c4', fontSize:12, textAlign:'center', lineHeight:1.4 }}>
-                  {multiplayerStatus}
-                </div>
-              )}
-            </div>
-          ) : linksOpen ? (
-            <div
-              data-no-look="1"
-              onClick={event => event.stopPropagation()}
-              onTouchStart={event => event.stopPropagation()}
-              style={{
-                width:'min(430px, 92vw)', padding:22, boxSizing:'border-box',
-                background:'rgba(30,30,30,0.95)', border:'2px solid #eee',
-                boxShadow:'0 4px 0 rgba(0,0,0,0.7)', color:'#fff', textAlign:'center',
-              }}
-            >
-              <div style={{ fontSize:22, letterSpacing:2, marginBottom:14 }}>VERLINKUNGEN</div>
-              <p style={{ margin:'0 0 16px', fontSize:13, lineHeight:1.6, color:'#e5e5e5' }}>
-                Möchtest du einen Fehler melden, mehr über TipeCraft erfahren oder den Quellcode ansehen?
-                Im GitHub-Projekt findest du Informationen zum Spiel und kannst Fehler melden.
-              </p>
-              <a
-                href="https://github.com/TipeCraft-web/TipeCraft"
-                target="_blank"
-                rel="noopener noreferrer"
-                style={{
-                  display:'inline-block', marginBottom:18, color:'#c8f3b8',
-                  fontSize:14, lineHeight:1.5, overflowWrap:'anywhere',
-                  textDecoration:'underline', textUnderlineOffset:3,
-                }}
-              >https://github.com/TipeCraft-web/TipeCraft</a>
-              <button
-                type="button"
-                data-touch-btn="1"
-                onClick={() => runStartMenuAction(() => setLinksOpen(false))}
-                onTouchStart={event => { event.stopPropagation(); event.preventDefault(); runStartMenuAction(() => setLinksOpen(false)); }}
-                style={{
-                  display:'block', width:'100%', background:'rgba(55,55,55,0.95)',
-                  border:'2px solid #ddd', color:'#fff', padding:'11px 8px',
-                  fontSize:13, letterSpacing:1, fontFamily:'"Courier New", monospace', cursor:'pointer',
-                }}
-              >ZURÜCK</button>
-            </div>
-          ) : (
-            <div
-              data-no-look="1"
-              onClick={e => e.stopPropagation()}
-              onTouchStart={e => e.stopPropagation()}
-              style={{
-                width:'min(430px, 92vw)', padding:22, boxSizing:'border-box',
-                background:'rgba(30,30,30,0.94)', border:'2px solid #eee',
-                boxShadow:'0 4px 0 rgba(0,0,0,0.7)', color:'#fff',
-                maxHeight:'calc(100dvh - 36px)', overflowY:'auto',
-              }}
-            >
-              <div style={{ fontSize:22, letterSpacing:2, textAlign:'center', marginBottom:22 }}>
-                NEUE WELT
-              </div>
-
-              <div style={{ fontSize:13, letterSpacing:1, marginBottom:9 }}>SPIELMODUS</div>
-              <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:9, marginBottom:20 }}>
-                {(['CREATIVE', 'SURVIVAL'] as const).map(gameMode => {
-                  const active = selectedGameMode === gameMode;
-                  return (
-                    <button
-                      key={gameMode}
-                      type="button"
-                      data-touch-btn="1"
-                      aria-pressed={active}
-                      onClick={() => runStartMenuAction(() => setSelectedGameMode(gameMode))}
-                      onTouchStart={e => { e.stopPropagation(); e.preventDefault(); runStartMenuAction(() => setSelectedGameMode(gameMode)); }}
-                      style={{
-                        background:active ? 'rgba(91,142,75,0.95)' : 'rgba(45,45,45,0.92)',
-                        border:`2px solid ${active ? '#d8ffb0' : '#aaa'}`,
-                        color:'#fff', padding:'11px 8px', fontSize:13, letterSpacing:1,
-                        fontFamily:'"Courier New", monospace', cursor:'pointer',
-                      }}
-                    >{gameMode === 'CREATIVE' ? 'KREATIV' : 'SURVIVAL'}</button>
-                  );
-                })}
-              </div>
-
-              <div style={{ fontSize:13, letterSpacing:1, marginBottom:9 }}>WELTTYP</div>
-              <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:9, marginBottom:22 }}>
-                {([
-                  { type:'normal' as const, label:'NORMAL', description:'Biom, Berge und Landschaften' },
-                  { type:'superflat' as const, label:'SUPERFLACH', description:'Komplett flache Graswelt' },
-                ]).map(world => {
-                  const active = selectedWorldType === world.type;
-                  return (
-                    <button
-                      key={world.type}
-                      type="button"
-                      data-touch-btn="1"
-                      aria-pressed={active}
-                      onClick={() => runStartMenuAction(() => setSelectedWorldType(world.type))}
-                      onTouchStart={e => { e.stopPropagation(); e.preventDefault(); runStartMenuAction(() => setSelectedWorldType(world.type)); }}
-                      style={{
-                        minHeight:76, background:active ? 'rgba(91,142,75,0.95)' : 'rgba(45,45,45,0.92)',
-                        border:`2px solid ${active ? '#d8ffb0' : '#aaa'}`,
-                        color:'#fff', padding:'9px 7px', fontFamily:'"Courier New", monospace', cursor:'pointer',
-                      }}
-                    >
-                      <span style={{ display:'block', fontSize:13, letterSpacing:1, marginBottom:5 }}>{world.label}</span>
-                      <span style={{ display:'block', fontSize:10, lineHeight:1.35, color:'#ddd' }}>{world.description}</span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:9 }}>
-                <button
-                  type="button"
-                  data-touch-btn="1"
-                  onClick={() => runStartMenuAction(() => setSinglePlayerMenuOpen(false))}
-                  onTouchStart={e => { e.stopPropagation(); e.preventDefault(); runStartMenuAction(() => setSinglePlayerMenuOpen(false)); }}
-                  style={{
-                    background:'rgba(55,55,55,0.95)', border:'2px solid #ddd',
-                    color:'#fff', padding:'11px 8px', fontSize:13, letterSpacing:1,
-                    fontFamily:'"Courier New", monospace', cursor:'pointer',
-                  }}
-                >ZURÜCK</button>
-                <button
-                  type="button"
-                  data-touch-btn="1"
-                  onClick={() => runStartMenuAction(handleCreateWorld)}
-                  onTouchStart={e => { e.stopPropagation(); e.preventDefault(); runStartMenuAction(handleCreateWorld); }}
-                  style={{
-                    background:'rgba(75,130,60,0.96)', border:'2px solid #efffdc',
-                    color:'#fff', padding:'11px 8px', fontSize:13, letterSpacing:1,
-                    fontFamily:'"Courier New", monospace', cursor:'pointer',
-                  }}
-                >WELT ERSTELLEN</button>
-              </div>
-              <button
-                type="button"
-                data-touch-btn="1"
-                onClick={() => runStartMenuAction(() => { void handleStartWebWorld(); })}
-                onTouchStart={event => { event.stopPropagation(); event.preventDefault(); runStartMenuAction(() => { void handleStartWebWorld(); }); }}
-                style={{
-                  width:'100%', marginTop:10, background:'rgba(40,115,55,0.96)',
-                  border:'2px solid #cbf0b8', color:'#fff', padding:'11px 8px',
-                  fontSize:13, letterSpacing:1, fontFamily:'"Courier New", monospace', cursor:'pointer',
-                }}
-              >WEB-WELT STARTEN</button>
-              <div style={{ marginTop:5, color:'#d5e8cd', fontSize:10, lineHeight:1.4, textAlign:'center' }}>
-                Weltberechnung auf deinem PC · 6-stelliger Beitrittscode
-              </div>
-              {multiplayerStatus && (!multiplayerRole || (multiplayerRole === 'host' && !multiplayerCode)) && (
-                <div role="status" style={{ marginTop:8, color:'#ffe0a0', fontSize:11, lineHeight:1.4, textAlign:'center' }}>
-                  {multiplayerStatus}
-                </div>
-              )}
-              <button
-                type="button"
-                data-touch-btn="1"
-                onClick={() => runStartMenuAction(() => worldFileInputRef.current?.click())}
-                onTouchStart={event => { event.stopPropagation(); event.preventDefault(); runStartMenuAction(() => worldFileInputRef.current?.click()); }}
-                style={{
-                  width:'100%', marginTop:10, background:'rgba(55,55,55,0.95)',
-                  border:'2px solid #ddd', color:'#fff', padding:'10px 8px',
-                  fontSize:12, letterSpacing:1, fontFamily:'"Courier New", monospace', cursor:'pointer',
-                }}
-              >WELTDATEI IMPORTIEREN</button>
-              <input
-                ref={worldFileInputRef}
-                type="file"
-                accept=".tipeworld,.tipworld"
-                onChange={handleImportWorld}
-                style={{ display:'none' }}
-              />
-              {archiveMessage && (
-                <div role="status" style={{ marginTop:8, color:'#ffe0a0', fontSize:11, lineHeight:1.4 }}>
-                  {archiveMessage}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
+        <StartMenu
+          screen={menuScreen}
+          onScreenChange={setMenuScreen}
+          loading={worldLoading}
+          loadingTitle={multiplayerRole === 'guest' ? 'WEB-WELT WIRD GELADEN' : 'WELT WIRD GELADEN'}
+          loadingText={multiplayerRole === 'guest' ? multiplayerStatus || 'Verbinde mit dem Host …' : 'Deine Welt wird vorbereitet …'}
+          loadProgress={worldLoadProgress}
+          worlds={worlds}
+          worldListState={worldListState}
+          selectedWorldId={selectedWorldId}
+          onSelectWorld={setSelectedWorldId}
+          onPlayWorld={id => { void handlePlayWorld(id); }}
+          onHostWorld={handleHostSavedWorld}
+          onCreateWorld={handleCreateWorldFromMenu}
+          onRenameWorld={(id, name) => { void handleRenameWorld(id, name); }}
+          onDeleteWorld={id => { void handleDeleteWorld(id); }}
+          onExportWorld={id => { void handleExportSavedWorld(id); }}
+          onImportFile={file => { void handleImportFile(file); }}
+          worldMessage={worldMessage}
+          joiningCode={joiningCode}
+          onJoiningCodeChange={setJoiningCode}
+          onJoin={() => { void handleJoinWebWorld(); }}
+          multiplayerStatus={multiplayerStatus}
+          multiplayerRole={multiplayerRole}
+          multiplayerCode={multiplayerCode}
+          options={optionsProps}
+        />
       )}
 
+      {/* ── Pausenmenü ───────────────────────────────────────── */}
       {started && !dead && gamePaused && (
-        <div
-          data-no-look="1"
-          onClick={event => event.stopPropagation()}
-          onTouchStart={event => event.stopPropagation()}
-          style={{
-            position:'absolute', inset:0, zIndex:120, padding:20, boxSizing:'border-box',
-            display:'flex', alignItems:'center', justifyContent:'center',
-            background:'rgba(0,0,0,0.72)', color:'#fff',
-            fontFamily:'"Courier New", monospace', touchAction:'manipulation',
-          }}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="pause-menu-title"
-            style={{
-              width:'min(380px, 92vw)', padding:22, boxSizing:'border-box',
-              display:'flex', flexDirection:'column', alignItems:'stretch', gap:11,
-              background:'rgba(30,30,30,0.96)', border:'2px solid #eee',
-              boxShadow:'0 4px 0 rgba(0,0,0,0.7)',
-            }}
-          >
-            {optionsOpen ? (
-              <GameOptionsPanel
-                viewDistance={viewDistance}
-                onViewDistanceChange={setViewDistance}
-                fogEnabled={fogEnabled}
-                onFogEnabledChange={setFogEnabled}
-                worldBorderEnabled={worldBorderEnabled}
-                onWorldBorderEnabledChange={setWorldBorderEnabled}
-                onBack={() => setOptionsOpen(false)}
-              />
-            ) : (
-              <>
-                <div id="pause-menu-title" style={{ fontSize:22, letterSpacing:2, textAlign:'center', marginBottom:10 }}>
-                  PAUSED
-                </div>
-                <button
-                  type="button"
-                  data-touch-btn="1"
-                  onClick={handleResumeGame}
-                  onTouchStart={event => { event.stopPropagation(); event.preventDefault(); handleResumeGame(); }}
-                  style={{
-                    background:'rgba(75,130,60,0.96)', border:'2px solid #efffdc',
-                    color:'#fff', padding:'12px 10px', fontSize:15, letterSpacing:1,
-                    fontFamily:'"Courier New", monospace', cursor:'pointer',
-                  }}
-                >FORTSETZEN</button>
-                <button
-                  type="button"
-                  data-touch-btn="1"
-                  onClick={handleExportWorld}
-                  onTouchStart={event => { event.stopPropagation(); event.preventDefault(); handleExportWorld(); }}
-                  style={{
-                    background:'rgba(55,95,125,0.95)', border:'2px solid #d5ecff',
-                    color:'#fff', padding:'12px 10px', fontSize:14, letterSpacing:1,
-                    fontFamily:'"Courier New", monospace', cursor:'pointer',
-                  }}
-                >WELT EXPORTIEREN (.tipeworld)</button>
-                {archiveMessage && (
-                  <div role="status" style={{ color:'#ffe0a0', fontSize:11, lineHeight:1.4, textAlign:'center' }}>
-                    {archiveMessage}
-                  </div>
-                )}
-                <button
-                  type="button"
-                  data-touch-btn="1"
-                  onClick={() => setOptionsOpen(true)}
-                  onTouchStart={event => { event.stopPropagation(); event.preventDefault(); setOptionsOpen(true); }}
-                  style={{
-                    background:'rgba(55,55,55,0.95)', border:'2px solid #ddd',
-                    color:'#fff', padding:'12px 10px', fontSize:15, letterSpacing:1,
-                    fontFamily:'"Courier New", monospace', cursor:'pointer',
-                  }}
-                >OPTIONS</button>
-                <button
-                  type="button"
-                  data-touch-btn="1"
-                  onClick={handleReturnToTitle}
-                  onTouchStart={event => { event.stopPropagation(); event.preventDefault(); handleReturnToTitle(); }}
-                  style={{
-                    background:'rgba(55,55,55,0.95)', border:'2px solid #aaa',
-                    color:'#fff', padding:'12px 10px', fontSize:13, letterSpacing:1,
-                    fontFamily:'"Courier New", monospace', cursor:'pointer',
-                  }}
-                >TO TITLE-SCREEN</button>
-                <div style={{ marginTop:2, fontSize:11, color:'#ddd', textAlign:'center' }}>TAB — FORTSETZEN</div>
-              </>
-            )}
-          </div>
-        </div>
+        <PauseMenu
+          worldName={currentWorldName}
+          multiplayerRole={multiplayerRole}
+          saveState={saveState}
+          saveMessage={saveMessage}
+          exporting={exporting}
+          archiveMessage={archiveMessage}
+          optionsOpen={optionsOpen}
+          onOptionsOpenChange={setOptionsOpen}
+          options={optionsProps}
+          onResume={handleResumeGame}
+          onSave={() => { void saveCurrentWorld(true); }}
+          onExport={() => { void handleExportCurrentWorld(); }}
+          onQuit={handleReturnToTitle}
+        />
       )}
+      {started && !dead && !gamePaused && <SaveIndicator state={saveState} message={saveMessage} />}
 
       {/* ── Death screen ─────────────────────────────────────── */}
       {dead && (
@@ -1479,7 +1325,7 @@ export default function Game() {
         <Canvas
           frameloop={gamePaused || (!started && !worldLoading) ? 'never' : 'always'}
           shadows
-          camera={{ fov: 75, near: 0.05, far: Math.max(220, viewDistance * 16 + 64) }}
+          camera={{ fov: settings.fov, near: 0.05, far: Math.max(220, viewDistance * 16 + 64) }}
           gl={{ antialias: false }}
           style={{
             width:'100%', height:'100%',
@@ -1487,7 +1333,7 @@ export default function Game() {
             WebkitTouchCallout:'none', touchAction:'none',
           }}
         >
-          <SceneSettings viewDistance={viewDistance} />
+          <SceneSettings viewDistance={viewDistance} fov={settings.fov} />
           {fogEnabled && <fog attach="fog" args={['#9dcde8', Math.max(16, viewDistance * 16 - 64), viewDistance * 16 + 16]} />}
 
           <DayNight playerPosRef={playerPosRef} dayTimeRef={dayTimeRef} />
