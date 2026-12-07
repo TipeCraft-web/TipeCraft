@@ -95,15 +95,14 @@ export default function Inventory({
   const [heldItem, setHeldItem] = useState<BlockType | null>(null);
   const [craftGrid, setCraftGrid] = useState<BlockType[]>(Array(4).fill(BlockType.AIR));
 
-  // Modus per State umschaltbar gemacht (startet automatisch, lässt sich aber anklicken)
   const [isTouch, setIsTouch] = useState(() => detectTouchDevice());
-
   const touchStartPos = useRef<{ x: number; y: number } | null>(null);
 
   const blocks = useMemo(() => {
     const q = search.toLowerCase();
 
     return ALL_BLOCKS.filter(t => {
+      // Im Creative-Modus werden alle Items angezeigt, im Survival nur die mit Bestand > 0
       if (mode === 'SURVIVAL' && (counts[t] || 0) === 0) return false;
       if (cat !== 'all' && getBlockCat(t) !== cat) return false;
       if (q && !(BLOCK_NAMES[t] ?? '').toLowerCase().includes(q)) return false;
@@ -119,6 +118,7 @@ export default function Inventory({
         (item, idx) => item === type && idx !== slotIndex
       ).length;
 
+      // Im Survival-Modus wird der Vorrat geprüft, im Creative nicht
       if (mode === 'SURVIVAL' && alreadyUsed + 1 > (counts[type] || 0)) {
         return prev;
       }
@@ -159,12 +159,18 @@ export default function Inventory({
   };
 
   const handleInventoryBlockInteract = (type: BlockType) => {
-    if (heldItem === type) {
-      onAssign(pickedSlot, type);
-      setHeldItem(null);
-    } else {
+    if (mode === 'CREATIVE') {
+      // Im Creative-Modus: Item direkt auf die aktive Hotbar legen oder in die Hand nehmen
       setHeldItem(type);
       onAssign(pickedSlot, type);
+    } else {
+      if (heldItem === type) {
+        onAssign(pickedSlot, type);
+        setHeldItem(null);
+      } else {
+        setHeldItem(type);
+        onAssign(pickedSlot, type);
+      }
     }
   };
 
@@ -311,10 +317,9 @@ export default function Inventory({
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <div style={{ fontSize: 18, fontWeight: 700, color: '#111', letterSpacing: 1 }}>
-              INVENTAR
+              {mode === 'CREATIVE' ? 'KREATIV-INVENTAR' : 'INVENTAR'}
             </div>
 
-            {/* Klickbarer Umschalt-Button für den Modus */}
             <div
               onClick={() => setIsTouch(prev => !prev)}
               onTouchEnd={e => {
@@ -333,9 +338,8 @@ export default function Inventory({
                 cursor: 'pointer',
                 userSelect: 'none',
               }}
-              title="Klicken zum Umschalten zwischen PC- und Touch-Modus"
             >
-              {isTouch ? 'Touch-Modus: Tippen (Klicken zum Wechseln)' : 'PC-Modus: Ziehen & Klicken (Tippen zum Wechseln)'}
+              {isTouch ? 'Touch-Modus' : 'PC-Modus'}
             </div>
 
             {heldItem !== null && (
@@ -378,7 +382,7 @@ export default function Inventory({
           </div>
         </div>
 
-        {/* Crafting Grid */}
+        {/* Crafting Grid & Armor / Offhand Area */}
         <div style={{
           background: '#a4a4a4',
           border: '2px solid #555',
@@ -388,8 +392,12 @@ export default function Inventory({
           gap: 14,
           flexWrap: 'wrap',
         }}>
-          <div style={{ fontWeight: 700, fontSize: 15, minWidth: 68 }}>
-            Handwerk
+          {/* Rüstungs- und Offhand-Slots (ohne Funktion, optisch wie Minecraft) */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+            <div title="Rüstung & Offhand (Ohne Funktion)" style={{ width: 28, height: 28, background: '#8e8e8e', border: '2px solid #e2e2e2', boxShadow: 'inset 2px 2px 0 #5b5b5b', borderRadius: 2 }} />
+            <div title="Rüstung & Offhand (Ohne Funktion)" style={{ width: 28, height: 28, background: '#8e8e8e', border: '2px solid #e2e2e2', boxShadow: 'inset 2px 2px 0 #5b5b5b', borderRadius: 2 }} />
+            <div title="Rüstung & Offhand (Ohne Funktion)" style={{ width: 28, height: 28, background: '#8e8e8e', border: '2px solid #e2e2e2', boxShadow: 'inset 2px 2px 0 #5b5b5b', borderRadius: 2 }} />
+            <div title="Rüstung & Offhand (Ohne Funktion)" style={{ width: 28, height: 28, background: '#8e8e8e', border: '2px solid #e2e2e2', boxShadow: 'inset 2px 2px 0 #5b5b5b', borderRadius: 2 }} />
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 44px)', gap: 4 }}>
@@ -422,7 +430,6 @@ export default function Inventory({
                   e.preventDefault();
                   handleCraftSlotInteract(index);
                 } : undefined}
-                title={heldItem !== null ? 'Item hier ablegen' : type !== BlockType.AIR ? 'Entfernen' : 'Leeres Feld'}
                 style={{
                   width: 44,
                   height: 44,
@@ -450,7 +457,6 @@ export default function Inventory({
               e.preventDefault();
               takeCraftOutput(false);
             } : undefined}
-            title={craftOutput ? `${BLOCK_NAMES[craftOutput.type]} nehmen` : 'Kein gültiges Rezept'}
             style={{
               width: 56,
               height: 56,
@@ -532,12 +538,6 @@ export default function Inventory({
             >
               Leeren
             </button>
-          </div>
-
-          <div style={{ fontSize: 10, color: '#333', lineHeight: 1.35, flex: 1, minWidth: 150 }}>
-            {isTouch
-              ? '1. Item unten antippen → 2. Auf Crafting- oder Hotbar-Slot tippen.'
-              : 'Item anklicken & auf Slot klicken oder per Maus direkt ins Feld ziehen.'}
           </div>
         </div>
 
@@ -709,7 +709,7 @@ export default function Inventory({
                   ...blockSwatch(t, 36),
                   position: 'relative',
                 }}>
-                  {cnt !== undefined && cnt > 0 && (
+                  {mode === 'SURVIVAL' && cnt !== undefined && cnt > 0 && (
                     <div style={{
                       position: 'absolute',
                       bottom: -2,
