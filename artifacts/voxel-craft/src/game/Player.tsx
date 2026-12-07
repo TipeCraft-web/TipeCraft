@@ -13,7 +13,8 @@ import { raycastMobs, damageMob } from './mobSystem';
 import { damageAnimal, raycastAnimals } from './Animals';
 import type { TouchState } from './TouchControls';
 import type { BreakingState } from './World';
-import { playBlockBreakSound, primeBlockAudio } from './blockSounds';
+import { getMasterGain, playBlockBreakSound, primeBlockAudio } from './blockSounds';
+import { getSettings } from './settings';
 import { getAtlas } from './textures';
 import PlayerAvatar from './PlayerAvatar';
 
@@ -147,7 +148,7 @@ function playBubblePopSound(): void {
     gain.gain.setValueAtTime(0.08, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(getMasterGain(ctx));
     osc.start(now);
     osc.stop(now + 0.065);
     osc.onended = () => { void ctx.close(); };
@@ -338,8 +339,8 @@ export default function Player({
     const el = gl.domElement;
     const onMove = (e: MouseEvent) => {
       if (document.pointerLockElement !== el || isDeadRef.current) return;
-      yaw.current   -= e.movementX * 0.002;
-      pitch.current -= e.movementY * 0.002;
+      yaw.current   -= e.movementX * 0.002 * (getSettings().lookSensitivity / 100);
+      pitch.current -= e.movementY * 0.002 * (getSettings().lookSensitivity / 100);
       pitch.current  = Math.max(-1.5, Math.min(1.5, pitch.current));
     };
     document.addEventListener('mousemove', onMove);
@@ -422,8 +423,8 @@ export default function Player({
     }
 
     if (t.lookDx !== 0 || t.lookDy !== 0) {
-      yaw.current   -= t.lookDx * 0.004;
-      pitch.current -= t.lookDy * 0.004;
+      yaw.current   -= t.lookDx * 0.004 * (getSettings().lookSensitivity / 100);
+      pitch.current -= t.lookDy * 0.004 * (getSettings().lookSensitivity / 100);
       pitch.current  = Math.max(-1.5, Math.min(1.5, pitch.current));
       t.lookDx = 0; t.lookDy = 0;
     }
