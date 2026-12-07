@@ -1,4 +1,5 @@
-import { BlockType } from './blocks';
+import { BlockType, isItemOnly, isWaterBlock } from './blocks';
+import { getSettings, subscribeSettings } from './settings';
 
 type SoundProfile = {
   filter: BiquadFilterType;
@@ -8,56 +9,42 @@ type SoundProfile = {
   tone?: number;
 };
 
-const WOOD_BLOCKS = new Set<BlockType>([
-  BlockType.WOOD, BlockType.OAK_LOG, BlockType.BIRCH_LOG, BlockType.SPRUCE_LOG,
-  BlockType.DARK_OAK_LOG, BlockType.JUNGLE_LOG, BlockType.ACACIA_LOG,
-  BlockType.STRIPPED_OAK_LOG, BlockType.BAMBOO_BLOCK, BlockType.WARPED_STEM,
-  BlockType.CRIMSON_STEM, BlockType.PLANKS, BlockType.BIRCH_PLANKS,
-  BlockType.SPRUCE_PLANKS, BlockType.DARK_OAK_PLANKS, BlockType.JUNGLE_PLANKS,
-  BlockType.ACACIA_PLANKS, BlockType.BAMBOO_PLANKS, BlockType.WARPED_PLANKS,
-  BlockType.CRIMSON_PLANKS, BlockType.CRAFTING_TABLE, BlockType.CHEST,
-]);
 
-const SOFT_BLOCKS = new Set<BlockType>([
-  BlockType.GRASS, BlockType.DIRT, BlockType.SAND, BlockType.GRAVEL,
-  BlockType.COARSE_DIRT, BlockType.ROOTED_DIRT, BlockType.MUD,
-  BlockType.PODZOL, BlockType.MYCELIUM, BlockType.SOUL_SOIL,
-  BlockType.CLAY, BlockType.SNOW_BLOCK,
-]);
+// ── Gesamtlautstärke (Einstellung "Lautstärke") ───────────────────────────────
+// Alle Effekte laufen über einen gemeinsamen Gain-Knoten pro AudioContext.
+const masterGains = new Map<AudioContext, GainNode>();
 
-const GLASS_BLOCKS = new Set<BlockType>([
-  BlockType.GLASS, BlockType.WHITE_GLASS, BlockType.RED_GLASS,
-  BlockType.ORANGE_GLASS, BlockType.YELLOW_GLASS, BlockType.GREEN_GLASS,
-  BlockType.BLUE_GLASS, BlockType.PURPLE_GLASS, BlockType.BLACK_GLASS,
-  BlockType.ICE, BlockType.PACKED_ICE, BlockType.BLUE_ICE,
-]);
+function masterVolume(): number {
+  return getSettings().masterVolume / 100;
+}
 
-const LEAF_BLOCKS = new Set<BlockType>([
-  BlockType.LEAF, BlockType.BIRCH_LEAF, BlockType.SPRUCE_LEAF,
-  BlockType.DARK_OAK_LEAF, BlockType.JUNGLE_LEAF, BlockType.ACACIA_LEAF,
-  BlockType.AZALEA_LEAF,
-]);
+export function getMasterGain(context: AudioContext): AudioNode {
+  let gain = masterGains.get(context);
+  if (!gain) {
+    gain = context.createGain();
+    gain.gain.value = masterVolume();
+    gain.connect(context.destination);
+    masterGains.set(context, gain);
+  }
+  return gain;
+}
 
-const WOOL_BLOCKS = new Set<BlockType>([
-  BlockType.WHITE_WOOL, BlockType.ORANGE_WOOL, BlockType.YELLOW_WOOL,
-  BlockType.GREEN_WOOL, BlockType.RED_WOOL, BlockType.BLACK_WOOL,
-  BlockType.BLUE_WOOL, BlockType.PURPLE_WOOL, BlockType.CYAN_WOOL,
-  BlockType.PINK_WOOL,
-]);
+function applyMasterVolume(): void {
+  const volume = masterVolume();
+  masterGains.forEach((gain, context) => {
+    if (context.state === 'closed') { masterGains.delete(context); return; }
+    gain.gain.setTargetAtTime(volume, context.currentTime, 0.02);
+  });
+  applyMusicVolume();
+}
 
-const METAL_BLOCKS = new Set<BlockType>([
-  BlockType.IRON_ORE, BlockType.GOLD_ORE, BlockType.COPPER_ORE,
-  BlockType.IRON_BLOCK, BlockType.GOLD_BLOCK, BlockType.COPPER_BLOCK,
-  BlockType.ANVIL, BlockType.IRON_BARS, BlockType.RAW_IRON_BLOCK,
-  BlockType.RAW_GOLD_BLOCK, BlockType.RAW_COPPER_BLOCK, BlockType.NETHERITE_BLOCK,
-]);
+if (typeof window !== 'undefined') subscribeSettings(applyMasterVolume);
 
 let audioContext: AudioContext | null = null;
 let noiseBuffer: AudioBuffer | null = null;
-const SOUND_ASSETS = ['wood', 'soft', 'stone', 'glass', 'metal', 'leaf', 'wool', 'menu-click'] as const;
-type SoundAsset = typeof SOUND_ASSETS[number];
-const decodedSounds = new Map<SoundAsset, AudioBuffer>();
-const soundLoads = new Map<SoundAsset, Promise<AudioBuffer | null>>();
+
+const decodedSounds = new Map<string, AudioBuffer>();
+const soundLoads = new Map<string, Promise<AudioBuffer | null>>();
 
 function getAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
@@ -80,9 +67,16 @@ function getNoiseBuffer(context: AudioContext): AudioBuffer {
   return noiseBuffer;
 }
 
-function loadTextureSound(context: AudioContext, name: SoundAsset): Promise<AudioBuffer | null> {
+function getBlockSoundName(block: BlockType): string {
+  const enumName = BlockType[block];
+  if (!enumName) return 'soft';
+  return enumName.toLowerCase();
+}
+
+function fetchAndDecode(context: AudioContext, name: string): Promise<AudioBuffer | null> {
   const decoded = decodedSounds.get(name);
   if (decoded) return Promise.resolve(decoded);
+
   const existingLoad = soundLoads.get(name);
   if (existingLoad) return existingLoad;
 
@@ -98,29 +92,32 @@ function loadTextureSound(context: AudioContext, name: SoundAsset): Promise<Audi
       return buffer;
     })
     .catch(() => null);
+
   soundLoads.set(name, loading);
   return loading;
 }
 
-function blockSoundAsset(block: BlockType): SoundAsset {
-  if (WOOD_BLOCKS.has(block)) return 'wood';
-  if (SOFT_BLOCKS.has(block)) return 'soft';
-  if (GLASS_BLOCKS.has(block)) return 'glass';
-  if (METAL_BLOCKS.has(block)) return 'metal';
-  if (LEAF_BLOCKS.has(block)) return 'leaf';
-  if (WOOL_BLOCKS.has(block)) return 'wool';
-  return 'stone';
+async function loadBlockSound(context: AudioContext, block: BlockType): Promise<AudioBuffer | null> {
+  const name = getBlockSoundName(block);
+
+  // 1. Versuche spezifische Block-Datei zu laden
+  const blockBuffer = await fetchAndDecode(context, name);
+  if (blockBuffer) return blockBuffer;
+
+  // 2. Fallback auf soft.wav und direkt unter dem Blocknamen im Cache ablegen
+  const softBuffer = await fetchAndDecode(context, 'soft');
+  if (softBuffer) {
+    decodedSounds.set(name, softBuffer);
+  }
+  return softBuffer;
 }
 
-function playTextureSound(
+function playBuffer(
   context: AudioContext,
-  name: SoundAsset,
+  buffer: AudioBuffer,
   playbackRate = 1,
   volume = 0.45,
-): boolean {
-  const buffer = decodedSounds.get(name);
-  if (!buffer) return false;
-
+): void {
   const now = context.currentTime;
   const source = context.createBufferSource();
   const gain = context.createGain();
@@ -128,63 +125,60 @@ function playTextureSound(
   source.playbackRate.setValueAtTime(playbackRate, now);
   gain.gain.setValueAtTime(volume, now);
   source.connect(gain);
-  gain.connect(context.destination);
+  gain.connect(getMasterGain(context));
   source.start(now);
-  return true;
 }
 
-function soundProfile(block: BlockType): SoundProfile {
+function fallbackSynthProfile(block: BlockType): SoundProfile {
   const id = Number(block);
-  const profile: SoundProfile = {
-    filter: 'bandpass',
-    frequency: 430,
-    volume: 0.2,
-    duration: 0.15,
-    tone: 145,
+  return {
+    filter: 'lowpass',
+    frequency: 560 + id * 5.7,
+    volume: 0.18,
+    duration: 0.13 + (id % 11) * 0.004,
   };
-
-  if (WOOD_BLOCKS.has(block)) {
-    Object.assign(profile, { filter: 'lowpass', frequency: 270, volume: 0.24, duration: 0.16, tone: 95 });
-  } else if (SOFT_BLOCKS.has(block)) {
-    Object.assign(profile, { filter: 'lowpass', frequency: 560, volume: 0.16, duration: 0.13, tone: undefined });
-  } else if (GLASS_BLOCKS.has(block)) {
-    Object.assign(profile, { filter: 'highpass', frequency: 1_450, volume: 0.13, duration: 0.1, tone: 560 });
-  } else if (METAL_BLOCKS.has(block)) {
-    Object.assign(profile, { filter: 'bandpass', frequency: 930, volume: 0.2, duration: 0.14, tone: 275 });
-  } else if (LEAF_BLOCKS.has(block)) {
-    Object.assign(profile, { filter: 'highpass', frequency: 1_000, volume: 0.11, duration: 0.12, tone: undefined });
-  } else if (WOOL_BLOCKS.has(block)) {
-    Object.assign(profile, { filter: 'lowpass', frequency: 720, volume: 0.13, duration: 0.12, tone: undefined });
-  }
-
-  // Give every block type a stable, distinct pitch and decay while retaining
-  // the recognizable material character of its sound.
-  profile.frequency += id * 5.7;
-  profile.duration += (id % 11) * 0.004;
-  if (profile.tone !== undefined) profile.tone += id * 3.1;
-  return profile;
 }
 
 export function primeBlockAudio(): void {
   const context = getAudioContext();
   if (context?.state === 'suspended') void context.resume().catch(() => {});
-  if (context) {
-    for (const name of SOUND_ASSETS) void loadTextureSound(context, name);
-  }
+  if (!context) return;
+
+  // Nur noch die Basis-Sounds beim Start vorladen (keine 200+ Requests mehr)
+  void fetchAndDecode(context, 'soft');
+  void fetchAndDecode(context, 'menu-click');
+
   startBackgroundMusic();
 }
 
 export function playBlockBreakSound(block: BlockType): void {
+  if (block === BlockType.AIR) return;
   startBackgroundMusic();
   const context = getAudioContext();
   if (!context) return;
 
-  const play = () => {
-    const profile = soundProfile(block);
-    const asset = blockSoundAsset(block);
+  const play = async () => {
+    const name = getBlockSoundName(block);
     const pitch = 0.9 + (Number(block) % 13) * 0.014;
-    if (playTextureSound(context, asset, pitch, Math.min(0.78, profile.volume * 2.8))) return;
-    void loadTextureSound(context, asset);
+    const cachedBuffer = decodedSounds.get(name);
+
+    // Wenn der Sound bereits im Cache ist, sofort abspielen
+    if (cachedBuffer) {
+      playBuffer(context, cachedBuffer, pitch, 0.5);
+      return;
+    }
+
+    // Sofort-Fallback: Wenn soft.wav schon da ist, direkt abspielen und im Hintergrund den Block-Sound laden
+    const softBuffer = decodedSounds.get('soft');
+    void loadBlockSound(context, block); // Lädt die Datei (oder setzt den Fallback für das nächste Mal)
+
+    if (softBuffer) {
+      playBuffer(context, softBuffer, pitch, 0.5);
+      return;
+    }
+
+    // Absoluter Notfall-Synthesizer, falls soft.wav beim ersten Millisekunden-Klick noch lädt
+    const profile = fallbackSynthProfile(block);
     const now = context.currentTime;
     const source = context.createBufferSource();
     const filter = context.createBiquadFilter();
@@ -193,35 +187,21 @@ export function playBlockBreakSound(block: BlockType): void {
     source.buffer = getNoiseBuffer(context);
     filter.type = profile.filter;
     filter.frequency.setValueAtTime(profile.frequency, now);
-    filter.Q.setValueAtTime(profile.filter === 'bandpass' ? 0.65 : 0.5, now);
+    filter.Q.setValueAtTime(0.5, now);
     gain.gain.setValueAtTime(0.001, now);
     gain.gain.exponentialRampToValueAtTime(profile.volume, now + 0.008);
     gain.gain.exponentialRampToValueAtTime(0.001, now + profile.duration);
     source.connect(filter);
     filter.connect(gain);
-    gain.connect(context.destination);
+    gain.connect(getMasterGain(context));
     source.start(now);
     source.stop(now + profile.duration);
-
-    if (profile.tone) {
-      const oscillator = context.createOscillator();
-      const toneGain = context.createGain();
-      oscillator.type = 'triangle';
-      oscillator.frequency.setValueAtTime(profile.tone, now);
-      oscillator.frequency.exponentialRampToValueAtTime(profile.tone * 0.55, now + profile.duration);
-      toneGain.gain.setValueAtTime(profile.volume * 0.28, now);
-      toneGain.gain.exponentialRampToValueAtTime(0.001, now + profile.duration);
-      oscillator.connect(toneGain);
-      toneGain.connect(context.destination);
-      oscillator.start(now);
-      oscillator.stop(now + profile.duration);
-    }
   };
 
   if (context.state === 'suspended') {
-    void context.resume().then(play).catch(() => {});
+    void context.resume().then(() => void play()).catch(() => {});
   } else {
-    play();
+    void play();
   }
 }
 
@@ -231,8 +211,13 @@ export function playMenuClickSound(): void {
   if (!context) return;
 
   const play = () => {
-    if (playTextureSound(context, 'menu-click', 1, 0.32)) return;
-    void loadTextureSound(context, 'menu-click');
+    const cached = decodedSounds.get('menu-click');
+    if (cached) {
+      playBuffer(context, cached, 1, 0.32);
+      return;
+    }
+    void fetchAndDecode(context, 'menu-click');
+
     const now = context.currentTime;
     const oscillator = context.createOscillator();
     const gain = context.createGain();
@@ -249,7 +234,7 @@ export function playMenuClickSound(): void {
 
     oscillator.connect(filter);
     filter.connect(gain);
-    gain.connect(context.destination);
+    gain.connect(getMasterGain(context));
     oscillator.start(now);
     oscillator.stop(now + 0.06);
   };
@@ -261,9 +246,40 @@ export function playMenuClickSound(): void {
   }
 }
 
-// Hintergrundmusik (MP3-Endlosschleife aus textures/sounds/music.mp3)
+export function playDamageSound(): void {
+  const context = getAudioContext();
+  if (!context) return;
+  const play = () => {
+    const osc = context.createOscillator();
+    const gain = context.createGain();
+    osc.type = 'square';
+    const now = context.currentTime;
+    osc.frequency.setValueAtTime(180, now);
+    osc.frequency.exponentialRampToValueAtTime(60, now + 0.15);
+    gain.gain.setValueAtTime(0.2, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+    osc.connect(gain);
+    gain.connect(getMasterGain(context));
+    osc.start(now);
+    osc.stop(now + 0.16);
+  };
+  if (context.state === 'suspended') {
+    void context.resume().then(play).catch(() => {});
+  } else {
+    play();
+  }
+}
+
 let bgMusicAudio: HTMLAudioElement | null = null;
 let bgMusicVolume = 0.28;
+
+function effectiveMusicVolume(): number {
+  return bgMusicMuted ? 0 : Math.max(0, Math.min(1, bgMusicVolume * masterVolume()));
+}
+
+function applyMusicVolume(): void {
+  if (bgMusicAudio) bgMusicAudio.volume = effectiveMusicVolume();
+}
 let bgMusicMuted = false;
 let bgMusicListenersInstalled = false;
 
@@ -273,7 +289,7 @@ function getBackgroundMusicAudio(): HTMLAudioElement | null {
     const audio = new Audio(`${import.meta.env.BASE_URL}textures/sounds/music.mp3`);
     audio.loop = true;
     audio.preload = 'auto';
-    audio.volume = bgMusicMuted ? 0 : bgMusicVolume;
+    audio.volume = effectiveMusicVolume();
     bgMusicAudio = audio;
   }
   return bgMusicAudio;
@@ -283,9 +299,7 @@ export function startBackgroundMusic(): void {
   const audio = getBackgroundMusicAudio();
   if (!audio || bgMusicMuted) return;
   if (!audio.paused) return;
-  void audio.play().catch(() => {
-    // Browser blockiert Autoplay bis zur ersten Nutzer-Interaktion
-  });
+  void audio.play().catch(() => {});
 }
 
 export function stopBackgroundMusic(): void {
@@ -295,37 +309,21 @@ export function stopBackgroundMusic(): void {
 
 export function setBackgroundMusicVolume(volume: number): void {
   bgMusicVolume = Math.max(0, Math.min(1, volume));
-  if (bgMusicAudio) {
-    bgMusicAudio.volume = bgMusicMuted ? 0 : bgMusicVolume;
-  }
+  if (bgMusicAudio) bgMusicAudio.volume = effectiveMusicVolume();
 }
 
 export function setBackgroundMusicMuted(muted: boolean): void {
   bgMusicMuted = muted;
   if (bgMusicAudio) {
-    bgMusicAudio.volume = bgMusicMuted ? 0 : bgMusicVolume;
-    if (bgMusicMuted) {
-      bgMusicAudio.pause();
-    } else {
-      startBackgroundMusic();
-    }
+    bgMusicAudio.volume = effectiveMusicVolume();
+    if (bgMusicMuted) bgMusicAudio.pause();
+    else startBackgroundMusic();
   }
 }
 
 if (typeof window !== 'undefined' && !bgMusicListenersInstalled) {
   bgMusicListenersInstalled = true;
-  const unlockMusic = () => {
-    startBackgroundMusic();
-  };
+  const unlockMusic = () => { startBackgroundMusic(); };
   window.addEventListener('pointerdown', unlockMusic, { passive: true });
   window.addEventListener('keydown', unlockMusic, { passive: true });
-  document.addEventListener('visibilitychange', () => {
-    if (!bgMusicAudio) return;
-    if (document.hidden) {
-      bgMusicAudio.pause();
-    } else if (!bgMusicMuted) {
-      startBackgroundMusic();
-    }
-  });
 }
-
