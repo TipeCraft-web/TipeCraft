@@ -1,4 +1,4 @@
-import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
+import { strFromU8, strToU8, unzipSync, zip as zipAsync, zipSync } from 'fflate';
 import { BlockType } from './blocks';
 import {
   CHUNK_SIZE,
@@ -188,6 +188,52 @@ export function createWorldArchive(snapshot: WorldSnapshot, game: WorldArchiveGa
   return zipSync(files, { level: 0 });
 }
 
+/**
+ * Wie createWorldArchive, aber komprimiert im Hintergrund (Web Worker), ohne die Seite einzufrieren.
+ * Die Datei bleibt voll kompatibel: readWorldArchive liest beide Varianten.
+ */
+export function createWorldArchiveAsync(snapshot: WorldSnapshot, game: WorldArchiveGameState): Promise<Uint8Array> {
+  const files: Record<string, [Uint8Array, { level: 0 | 1 | 6 }]> = {};
+  const chunkMeta: { key: string; renderMinY: number }[] = [];
+
+  for (const { key, renderMinY, data } of snapshot.chunks) {
+    if (data.byteLength !== CHUNK_BYTES) continue;
+    files[`chunks/${key}.bin`] = [data, { level: 1 }];
+    chunkMeta.push({ key, renderMinY });
+  }
+
+  const manifest: WorldArchiveManifest = {
+    version: 1,
+    worldType: snapshot.worldType,
+    seed: snapshot.seed,
+    chunks: chunkMeta,
+    game,
+  };
+  files['world.json'] = [strToU8(JSON.stringify(manifest)), { level: 6 }];
+
+  return new Promise<Uint8Array>((resolve, reject) => {
+    try {
+      zipAsync(files, (error, out) => {
+        if (error || !out) {
+          try {
+            resolve(createWorldArchive(snapshot, game));
+          } catch (fallbackError) {
+            reject(fallbackError);
+          }
+          return;
+        }
+        resolve(out);
+      });
+    } catch {
+      try {
+        resolve(createWorldArchive(snapshot, game));
+      } catch (fallbackError) {
+        reject(fallbackError);
+      }
+    }
+  });
+}
+
 export function readWorldArchive(bytes: Uint8Array): WorldArchive {
   if (bytes.byteLength === 0 || bytes.byteLength > MAX_ARCHIVE_BYTES) {
     throw new Error('Die Weltdatei ist leer oder zu groß.');
@@ -241,4 +287,3 @@ export function readWorldArchive(bytes: Uint8Array): WorldArchive {
     game,
   };
 }
-
