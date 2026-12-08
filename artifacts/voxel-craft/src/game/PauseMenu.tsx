@@ -66,7 +66,7 @@ export default function PauseMenu({
       >
         {optionsOpen ? (
           <>
-            <div id="pause-menu-title" style={{ fontSize: 22, letterSpacing: 2, textAlign: 'center', marginBottom: 6 }}>OPTIONEN</div>
+            <div id="pause-menu-title" style={{ fontSize: 22, letterSpacing: 2, textAlign: 'center', marginBottom: 6 }}>OPTIONS</div>
             <GameOptionsPanel {...options} embedded onBack={() => onOptionsOpenChange(false)} />
           </>
         ) : (
@@ -82,8 +82,8 @@ export default function PauseMenu({
             <Notice tone={saveState === 'error' ? 'error' : 'info'} style={{ textAlign: 'center' }}>{status}</Notice>
             <Btn label={exporting ? 'EXPORTIERT …' : 'WELT EXPORTIEREN (.tipeworld)'} disabled={exporting} onAction={onExport} />
             {archiveMessage && <Notice tone="warn" style={{ textAlign: 'center' }}>{archiveMessage}</Notice>}
-            <Btn label="OPTIONEN" onAction={() => onOptionsOpenChange(true)} />
-            <Btn label="ZUM TITELBILD" onAction={onQuit} style={{ borderColor: '#aaa' }} />
+            <Btn label="OPTIONS" onAction={() => onOptionsOpenChange(true)} />
+            <Btn label="TO TITLE SCREEN" onAction={onQuit} style={{ borderColor: '#aaa' }} />
             <div style={{ marginTop: 2, fontSize: 11, color: '#ddd', textAlign: 'center' }}>TAB — FORTSETZEN</div>
           </>
         )}

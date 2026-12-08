@@ -1,6 +1,9 @@
 import { useState } from 'react';
-import { BlockType, BLOCK_COLORS, BLOCK_NAMES } from './blocks';
-import { getToolIconStyle } from './itemIcons';
+import { BlockType, BLOCK_NAMES } from './blocks';
+import { blockSwatch } from './Inventory';
+import { tapProps } from './MenuUI';
+
+// Kiste im gleichen Look wie das Inventar: graues Panel, dunkler Rand, gleiche Block-Symbole.
 
 interface Props {
   contents:    BlockType[];
@@ -9,52 +12,43 @@ interface Props {
   onContentsChange: (newContents: BlockType[], newCounts: Record<number, number>) => void;
 }
 
-function colorStr(t: BlockType): string {
-  if (t === BlockType.AIR) return 'rgba(0,0,0,0.35)';
-  const c = BLOCK_COLORS[t];
-  if (!c) return '#555';
-  return `rgb(${Math.round(c[0]*255)},${Math.round(c[1]*255)},${Math.round(c[2]*255)})`;
-}
-
 function SlotCell({
-  block, count, selected, onTouch, onClick,
+  block, count, selected, onAction,
 }: {
   block: BlockType;
   count?: number;
   selected?: boolean;
-  onTouch: () => void;
-  onClick: () => void;
+  onAction: () => void;
 }) {
+  const name = block === BlockType.AIR ? 'Leerer Platz' : BLOCK_NAMES[block] ?? '?';
   return (
     <div
+      role="button"
+      aria-label={name}
+      aria-pressed={selected === true}
+      title={name}
       data-touch-btn="1"
-      onTouchStart={e => { e.stopPropagation(); e.preventDefault(); onTouch(); }}
-      onClick={onClick}
+      {...tapProps(onAction)}
       style={{
-        width: 42, height: 42, borderRadius: 4,
-        border: selected ? '2px solid #ffe030' : '2px solid rgba(255,255,255,0.18)',
-        background: selected ? 'rgba(255,224,48,0.18)' : 'rgba(0,0,0,0.45)',
+        width: 46, height: 46, borderRadius: 5, boxSizing: 'border-box',
+        background: selected ? '#ffe875' : '#8e8e8e',
+        border: selected ? '2px solid #997a00' : '2px solid #5f5f5f',
+        boxShadow: selected ? 'none' : 'inset 2px 2px 0 rgba(0,0,0,0.25), inset -2px -2px 0 rgba(255,255,255,0.25)',
         display: 'flex', alignItems: 'center', justifyContent: 'center',
         position: 'relative', cursor: 'pointer', flexShrink: 0,
+        userSelect: 'none', WebkitUserSelect: 'none',
       }}
     >
       {block !== BlockType.AIR && (
-        <>
-          <div style={{
-            width: 28, height: 28, borderRadius: 3,
-            background: colorStr(block),
-            ...getToolIconStyle(block),
-            border: '1px solid rgba(0,0,0,0.5)',
-            boxShadow: 'inset -2px -2px 4px rgba(0,0,0,0.3)',
-          }} />
+        <div style={{ position: 'relative', ...blockSwatch(block, 32) }}>
           {count !== undefined && count > 0 && (
             <div style={{
-              position: 'absolute', bottom: 2, right: 3,
-              fontSize: 8, fontWeight: 700, color: '#fff',
-              textShadow: '0 0 3px #000', lineHeight: 1,
+              position: 'absolute', bottom: -4, right: -4,
+              background: '#333', color: '#fff', fontSize: 9, fontWeight: 700,
+              padding: '1px 3px', borderRadius: 3, lineHeight: 1.1,
             }}>{count}</div>
           )}
-        </>
+        </div>
       )}
     </div>
   );
@@ -149,47 +143,56 @@ export default function ChestUI({ contents, counts, onClose, onContentsChange }:
   }
 
   const chestRows = [0, 1, 2].map(row => contents.slice(row * 9, row * 9 + 9));
+  const selectedName = selected
+    ? (selected.source === 'chest' ? BLOCK_NAMES[contents[selected.idx]] : BLOCK_NAMES[invBlocks[selected.idx]?.type]) ?? '?'
+    : null;
 
   return (
-    <div data-no-look="1" style={{
-      position: 'fixed', inset: 0, zIndex: 60,
-      background: 'rgba(0,0,0,0.80)',
-      display: 'flex', alignItems: 'center', justifyContent: 'center',
-    }} onClick={onClose}>
+    <div
+      data-no-look="1"
+      style={{
+        position: 'fixed', inset: 0, zIndex: 60,
+        background: 'rgba(0,0,0,0.82)',
+        display: 'flex', alignItems: 'center', justifyContent: 'center',
+      }}
+      onClick={onClose}
+    >
       <div
+        data-no-look="1"
         onClick={e => e.stopPropagation()}
+        onTouchStart={e => e.stopPropagation()}
         style={{
-          background: '#1a1205', border: '2px solid #8b6914',
-          borderRadius: 10, padding: 18, color: '#fff',
-          fontFamily: '"Courier New", monospace',
-          display: 'flex', flexDirection: 'column', gap: 12,
-          maxWidth: '96vw',
+          background: '#bcbcbc', border: '3px solid #333', borderRadius: 2,
+          padding: 12, width: 520, maxWidth: '97vw', maxHeight: '94dvh', boxSizing: 'border-box',
+          color: '#111', fontFamily: 'Arial, sans-serif',
+          display: 'flex', flexDirection: 'column', gap: 9, overflow: 'hidden',
+          touchAction: 'manipulation',
         }}
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <div style={{ fontSize: 17, fontWeight: 700, color: '#e0b840', letterSpacing: 2 }}>📦 CHEST</div>
+          <div style={{ fontSize: 18, fontWeight: 700, letterSpacing: 1 }}>CHEST</div>
           <div
+            role="button"
+            aria-label="Schließen"
             data-touch-btn="1"
-            onTouchStart={e => { e.stopPropagation(); e.preventDefault(); onClose(); }}
-            onClick={onClose}
-            style={{ cursor: 'pointer', fontSize: 18, color: '#aaa', padding: '0 4px' }}
+            {...tapProps(onClose)}
+            style={{
+              cursor: 'pointer', fontSize: 18, fontWeight: 700, color: '#222',
+              padding: '2px 10px', background: '#a4a4a4', border: '2px solid #555', borderRadius: 3,
+            }}
           >✕</div>
         </div>
 
-        <div style={{ fontSize: 10, color: '#888' }}>
-          {selected
-            ? `Selected: ${selected.source === 'chest'
-                ? BLOCK_NAMES[contents[selected.idx]] ?? '?'
-                : BLOCK_NAMES[invBlocks[selected.idx]?.type] ?? '?'
-              } — click a slot to move it`
-            : 'Click a slot to select, click another to move'
-          }
+        <div style={{ fontSize: 11, color: '#333', minHeight: 14 }}>
+          {selectedName
+            ? `Ausgewählt: ${selectedName} — tippe einen Platz, um es dorthin zu legen`
+            : 'Tippe einen Platz zum Auswählen, dann einen anderen zum Verschieben'}
         </div>
 
-        {/* Chest grid: 3 rows × 9 cols */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+        {/* Kisten-Gitter: 3 Reihen × 9 Spalten */}
+        <div style={{ background: '#a4a4a4', border: '2px solid #555', padding: 8, display: 'flex', flexDirection: 'column', gap: 4, alignSelf: 'flex-start', maxWidth: '100%', overflowX: 'auto' }}>
           {chestRows.map((row, ri) => (
-            <div key={ri} style={{ display: 'flex', gap: 3 }}>
+            <div key={ri} style={{ display: 'flex', gap: 4 }}>
               {row.map((block, ci) => {
                 const idx = ri * 9 + ci;
                 return (
@@ -197,8 +200,7 @@ export default function ChestUI({ contents, counts, onClose, onContentsChange }:
                     key={idx}
                     block={block}
                     selected={selected?.source === 'chest' && selected.idx === idx}
-                    onTouch={() => handleChestSlot(idx)}
-                    onClick={() => handleChestSlot(idx)}
+                    onAction={() => handleChestSlot(idx)}
                   />
                 );
               })}
@@ -206,26 +208,25 @@ export default function ChestUI({ contents, counts, onClose, onContentsChange }:
           ))}
         </div>
 
-        <div style={{ height: 1, background: '#8b6914', margin: '4px 0' }} />
-
-        {/* Inventory */}
-        <div style={{ fontSize: 11, color: '#c8a040', marginBottom: 4 }}>YOUR INVENTORY</div>
-        {invBlocks.length === 0 ? (
-          <div style={{ fontSize: 11, color: '#666' }}>Empty</div>
-        ) : (
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 3, maxWidth: 420 }}>
-            {invBlocks.map((item, idx) => (
-              <SlotCell
-                key={idx}
-                block={item.type}
-                count={item.count}
-                selected={selected?.source === 'inv' && selected.idx === idx}
-                onTouch={() => handleInvSlot(idx)}
-                onClick={() => handleInvSlot(idx)}
-              />
-            ))}
-          </div>
-        )}
+        {/* Inventar */}
+        <div style={{ fontWeight: 700, fontSize: 15 }}>Inventar</div>
+        <div style={{ background: '#a4a4a4', border: '2px solid #555', padding: 8, overflowY: 'auto', minHeight: 54 }}>
+          {invBlocks.length === 0 ? (
+            <div style={{ fontSize: 12, color: '#444', padding: '6px 2px' }}>Leer</div>
+          ) : (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+              {invBlocks.map((item, idx) => (
+                <SlotCell
+                  key={idx}
+                  block={item.type}
+                  count={item.count}
+                  selected={selected?.source === 'inv' && selected.idx === idx}
+                  onAction={() => handleInvSlot(idx)}
+                />
+              ))}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

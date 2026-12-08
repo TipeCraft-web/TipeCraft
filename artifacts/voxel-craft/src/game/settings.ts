@@ -2,12 +2,50 @@ import { useSyncExternalStore } from 'react';
 
 // Persönliche Einstellungen, die im Browser gespeichert werden (gelten für alle Welten).
 export interface GameSettings {
-  viewDistance: number;     // Chunks
+  viewDistance: number;        // Chunks
   fogEnabled: boolean;
   worldBorderEnabled: boolean;
-  fov: number;              // Grad
-  masterVolume: number;     // 0..100
-  lookSensitivity: number;  // Prozent (100 = Standard)
+  fov: number;                 // Grad
+  masterVolume: number;        // 0..100
+  lookSensitivity: number;     // Prozent (100 = Standard)
+  renderScale: number;         // Render-Auflösung in Prozent der Bildschirm-Pixeldichte
+  shadows: boolean;            // Schattenwurf (kostet viel Leistung)
+  adaptiveResolution: boolean; // Auflösung automatisch senken, wenn das Spiel ruckelt
+  showStats: boolean;          // FPS- und Leistungsanzeige
+}
+
+function detectTouchDevice(): boolean {
+  try {
+    if (typeof window === 'undefined') return false;
+    return (
+      window.matchMedia?.('(pointer: coarse)').matches === true ||
+      'ontouchstart' in window ||
+      (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0)
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function getDevicePixelRatio(): number {
+  return typeof window === 'undefined' ? 1 : Math.max(1, window.devicePixelRatio || 1);
+}
+
+export const SETTING_LIMITS = {
+  viewDistance: { min: 5, max: 32 },
+  fov: { min: 50, max: 110 },
+  masterVolume: { min: 0, max: 100 },
+  lookSensitivity: { min: 25, max: 200 },
+  renderScale: { min: 40, max: 100 },
+} as const;
+
+// Voreinstellung nach Gerät: Touch-Geräte (iPad, Handy) rendern mit 1 Pixel pro CSS-Pixel,
+// statt mit 2 oder 3. Das spart bis zu 4x bzw. 9x Pixelarbeit für die Grafikkarte.
+function defaultRenderScale(): number {
+  const ratio = getDevicePixelRatio();
+  const target = detectTouchDevice() ? 1 : Math.min(ratio, 1.5);
+  const limits = SETTING_LIMITS.renderScale;
+  return Math.max(limits.min, Math.min(limits.max, Math.round((target / ratio) * 100)));
 }
 
 export const DEFAULT_SETTINGS: GameSettings = {
@@ -17,14 +55,11 @@ export const DEFAULT_SETTINGS: GameSettings = {
   fov: 75,
   masterVolume: 100,
   lookSensitivity: 100,
+  renderScale: defaultRenderScale(),
+  shadows: !detectTouchDevice(),
+  adaptiveResolution: true,
+  showStats: false,
 };
-
-export const SETTING_LIMITS = {
-  viewDistance: { min: 5, max: 32 },
-  fov: { min: 50, max: 110 },
-  masterVolume: { min: 0, max: 100 },
-  lookSensitivity: { min: 25, max: 200 },
-} as const;
 
 const STORAGE_KEY = 'tipecraft.settings.v1';
 
@@ -33,16 +68,24 @@ function clampNumber(value: unknown, min: number, max: number, fallback: number)
   return Math.max(min, Math.min(max, Math.round(value)));
 }
 
+function bool(value: unknown, fallback: boolean): boolean {
+  return typeof value === 'boolean' ? value : fallback;
+}
+
 function sanitize(raw: unknown): GameSettings {
   const src = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>) : {};
   const limits = SETTING_LIMITS;
   return {
     viewDistance: clampNumber(src.viewDistance, limits.viewDistance.min, limits.viewDistance.max, DEFAULT_SETTINGS.viewDistance),
-    fogEnabled: typeof src.fogEnabled === 'boolean' ? src.fogEnabled : DEFAULT_SETTINGS.fogEnabled,
-    worldBorderEnabled: typeof src.worldBorderEnabled === 'boolean' ? src.worldBorderEnabled : DEFAULT_SETTINGS.worldBorderEnabled,
+    fogEnabled: bool(src.fogEnabled, DEFAULT_SETTINGS.fogEnabled),
+    worldBorderEnabled: bool(src.worldBorderEnabled, DEFAULT_SETTINGS.worldBorderEnabled),
     fov: clampNumber(src.fov, limits.fov.min, limits.fov.max, DEFAULT_SETTINGS.fov),
     masterVolume: clampNumber(src.masterVolume, limits.masterVolume.min, limits.masterVolume.max, DEFAULT_SETTINGS.masterVolume),
     lookSensitivity: clampNumber(src.lookSensitivity, limits.lookSensitivity.min, limits.lookSensitivity.max, DEFAULT_SETTINGS.lookSensitivity),
+    renderScale: clampNumber(src.renderScale, limits.renderScale.min, limits.renderScale.max, DEFAULT_SETTINGS.renderScale),
+    shadows: bool(src.shadows, DEFAULT_SETTINGS.shadows),
+    adaptiveResolution: bool(src.adaptiveResolution, DEFAULT_SETTINGS.adaptiveResolution),
+    showStats: bool(src.showStats, DEFAULT_SETTINGS.showStats),
   };
 }
 
@@ -60,6 +103,11 @@ const listeners = new Set<() => void>();
 
 export function getSettings(): GameSettings {
   return current;
+}
+
+/** Tatsächliche Render-Pixeldichte (Bildschirm-Pixeldichte x eingestellte Auflösung). */
+export function getRenderPixelRatio(settings: GameSettings = current): number {
+  return Math.max(0.4, getDevicePixelRatio() * (settings.renderScale / 100));
 }
 
 export function updateSettings(patch: Partial<GameSettings>): void {

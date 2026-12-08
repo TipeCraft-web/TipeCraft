@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { getMasterGain } from './blockSounds';
+import { useSettings } from './settings';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { isWaterBlock } from './blocks';
@@ -143,6 +144,7 @@ export function DayNight({
   viewDistance,
 }: DayNightProps) {
   const { scene, camera } = useThree();
+  const { shadows } = useSettings();
 
   const dirLightRef = useRef<THREE.DirectionalLight>(null);
   const ambientLightRef = useRef<THREE.AmbientLight>(null);
@@ -487,7 +489,7 @@ export function DayNight({
         ref={dirLightRef}
         position={[80, 140, 45]}
         intensity={1.80}
-        castShadow
+        castShadow={shadows}
         shadow-mapSize-width={1024}
         shadow-mapSize-height={1024}
         shadow-camera-near={10}

@@ -1,6 +1,13 @@
 import { BlockType, BLOCK_COLORS, isItemOnly } from './blocks';
 import { blockTextureUrl } from './textures';
 import { getToolIconStyle } from './itemIcons';
+import { usePlayerBlockPos } from './playerPosStore';
+
+// Eigene kleine Komponente: nur sie rendert neu, wenn sich die Blockposition ändert
+function Coordinates() {
+  const pos = usePlayerBlockPos();
+  return <>X:{pos.x} Y:{pos.y} Z:{pos.z}</>;
+}
 
 interface HUDProps {
   mode: 'CREATIVE' | 'SURVIVAL';
@@ -9,7 +16,6 @@ interface HUDProps {
   hotbar: BlockType[];
   counts: Record<number, number>;
   selectedSlot: number;
-  pos: { x: number; y: number; z: number };
   thirdPerson: boolean;
   onSlotSelect: (i: number) => void;
   onToggleThirdPerson: () => void;
@@ -81,7 +87,7 @@ function StatusIcons({ val, max, kind }: { val: number; max: number; kind: 'heal
 }
 
 export default function HUD({
-  mode, health, hunger, hotbar, counts, selectedSlot, pos,
+  mode, health, hunger, hotbar, counts, selectedSlot,
   thirdPerson, onSlotSelect, onToggleThirdPerson,
 }: HUDProps) {
   return (
@@ -109,7 +115,7 @@ export default function HUD({
         <div style={{
           background: 'rgba(0,0,0,0.55)', padding: '3px 6px', borderRadius: 3, fontSize: 11,
         }}>
-          X:{Math.floor(pos.x)} Y:{Math.floor(pos.y)} Z:{Math.floor(pos.z)}
+          <Coordinates />
         </div>
       </div>
 

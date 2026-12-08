@@ -25,6 +25,22 @@ export function getChunkKey(cx: number, cz: number): string {
   return `${cx},${cz}`;
 }
 
+/** Höchste Höhe in einem Chunk, an der irgendein Block (nicht Luft) steht. */
+function findHighestNonAirY(chunk: ChunkData): number {
+  const layerStride = CHUNK_SIZE;
+  const columnStride = CHUNK_SIZE * WORLD_HEIGHT;
+  for (let y = WORLD_MAX_Y; y >= WORLD_MIN_Y; y--) {
+    const layerBase = (y - WORLD_MIN_Y) * layerStride;
+    for (let lz = 0; lz < CHUNK_SIZE; lz++) {
+      const rowBase = layerBase + lz * columnStride;
+      for (let lx = 0; lx < CHUNK_SIZE; lx++) {
+        if (chunk[rowBase + lx] !== BlockType.AIR) return y;
+      }
+    }
+  }
+  return WORLD_MIN_Y;
+}
+
 export function blockIndex(lx: number, y: number, lz: number): number {
   return lx + (y - WORLD_MIN_Y) * CHUNK_SIZE + lz * CHUNK_SIZE * WORLD_HEIGHT;
 }
@@ -719,6 +735,8 @@ class WorldManager {
   dirtyChunks = new Set<string>();
   // Chunks, die seit dem letzten Speichern neu erzeugt oder verändert wurden (für das Autospeichern)
   private unsavedChunks = new Set<string>();
+  // Höchste belegte Höhe pro Chunk (obere Schranke): macht die Höhensuche von ~500 auf wenige Schritte schneller
+  private chunkTopY = new Map<string, number>();
   worldType: WorldType = 'normal';
   private seed = createWorldSeed();
   private chunkRenderMinY = new Map<string, number>();
@@ -739,6 +757,7 @@ class WorldManager {
     this.chunks.clear();
     this.dirtyChunks.clear();
     this.unsavedChunks.clear();
+    this.chunkTopY.clear();
     this.chunkRenderMinY.clear();
     this.fluidQueue.clear();
     this.fluidTickTimer = 0;
@@ -908,6 +927,8 @@ class WorldManager {
     chunk[idx] = type;
     this.dirtyChunks.add(getChunkKey(cx, cz));
     this.unsavedChunks.add(getChunkKey(cx, cz));
+    const knownTop = this.chunkTopY.get(getChunkKey(cx, cz));
+    if (knownTop !== undefined && type !== BlockType.AIR && y > knownTop) this.chunkTopY.set(getChunkKey(cx, cz), y);
     this.markChunkRenderDepth(cx, cz, y);
 
     if (lx === 0) {
@@ -1024,8 +1045,24 @@ class WorldManager {
   }
 
   getTerrainHeight(x: number, z: number): number {
-    for (let y = WORLD_MAX_Y; y >= WORLD_MIN_Y; y--) {
-      if (isSolid(this.getBlock(x, y, z))) return y;
+    const bx = Math.floor(x);
+    const bz = Math.floor(z);
+    const cx = Math.floor(bx / CHUNK_SIZE);
+    const cz = Math.floor(bz / CHUNK_SIZE);
+    const key = getChunkKey(cx, cz);
+    const chunk = this.getOrGenerateChunk(cx, cz);
+
+    let top = this.chunkTopY.get(key);
+    if (top === undefined) {
+      top = findHighestNonAirY(chunk);
+      this.chunkTopY.set(key, top);
+    }
+
+    const lx = ((bx % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+    const lz = ((bz % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+    for (let y = top; y >= WORLD_MIN_Y; y--) {
+      if (y === 24) hydrateDeepUnderground(cx, cz, chunk); // wie getBlock: tiefe Schichten erst bei Bedarf erzeugen
+      if (isSolid(chunk[blockIndex(lx, y, lz)])) return y;
     }
     return SEA_LEVEL;
   }

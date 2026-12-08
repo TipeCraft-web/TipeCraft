@@ -16,6 +16,9 @@ const HELP = [
   '/tp <x> <y> <z>  — Teleport',
   '/time day         — Tag setzen',
   '/time night       — Nacht setzen',
+  '/weather clear    — Sonne',
+  '/weather rain     — Regen',
+  '/weather toggle   — Wetter wechseln',
   '/gamemode c|s     — Modus wechseln',
   '/clear            — Chat leeren',
 ];
@@ -55,6 +58,26 @@ export default function Chat({ tpRef, dayTimeRef, onSetMode, currentMode, comman
       if (t === 'day' || t === 'tag')         { dayTimeRef.current = 0.5; addMsg('☀ Tag!', '#ffe060'); }
       else if (t === 'night' || t === 'nacht') { dayTimeRef.current = 0.0; addMsg('🌙 Nacht!', '#8888ff'); }
       else addMsg('Fehler: /time day|night', '#ff6666');
+    } else if (cmd === '/weather' || cmd === '/wetter') {
+      const weatherApi = window as unknown as {
+        __setWeather?: (mode: 'clear' | 'rain') => void;
+        __toggleWeather?: () => 'clear' | 'rain';
+      };
+      const w = parts[1]?.toLowerCase();
+      if (!weatherApi.__setWeather || !weatherApi.__toggleWeather) {
+        addMsg('Wetter ist gerade nicht verfügbar.', '#ff6666');
+      } else if (w === 'clear' || w === 'sun' || w === 'klar' || w === 'sonne') {
+        weatherApi.__setWeather('clear');
+        addMsg('☀ Wetter: klar', '#ffe060');
+      } else if (w === 'rain' || w === 'regen') {
+        weatherApi.__setWeather('rain');
+        addMsg('🌧 Wetter: Regen', '#88aaff');
+      } else if (w === undefined || w === 'toggle' || w === 'wechseln') {
+        const now = weatherApi.__toggleWeather();
+        addMsg(now === 'rain' ? '🌧 Wetter: Regen' : '☀ Wetter: klar', now === 'rain' ? '#88aaff' : '#ffe060');
+      } else {
+        addMsg('Fehler: /weather clear|rain|toggle', '#ff6666');
+      }
     } else if (cmd === '/gamemode' || cmd === '/gm') {
       const m = parts[1]?.toLowerCase();
       if (m === 'c' || m === 'creative') { onSetMode?.('CREATIVE'); addMsg('✓ Creative Mode', '#5cb85c'); }

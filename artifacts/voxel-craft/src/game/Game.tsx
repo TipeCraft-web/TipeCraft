@@ -21,7 +21,9 @@ import FurnaceUI, { type FurnaceContents } from './FurnaceUI';
 import { createWorldArchiveAsync, readWorldArchive, type WorldArchive, type WorldArchiveGameState } from './worldArchive';
 import StartMenu, { type CreateWorldOptions, type MenuScreen, type WorldListState } from './StartMenu';
 import PauseMenu, { SaveIndicator, type SaveState } from './PauseMenu';
-import { getSettings, updateSettings, useSettings } from './settings';
+import { getRenderPixelRatio, getSettings, updateSettings, useSettings } from './settings';
+import { AdaptiveResolution, PerfStats } from './PerfStats';
+import { setPlayerBlockPos } from './playerPosStore';
 import {
   createWorld, deleteWorld, getWorld, listWorlds, loadWorldChunks, parseSeedInput, renameWorld,
   saveWorldChunks, storeWorldFromArchive, suggestWorldName, updateWorldMeta, type SavedWorldMeta,
@@ -68,6 +70,12 @@ function SceneSettings({ viewDistance, fov }: { viewDistance: number; fov: numbe
   }, [camera, viewDistance, fov]);
 
   return null;
+}
+
+function sameHotbar(a: readonly BlockType[], b: readonly BlockType[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
 }
 
 function downloadWorldFile(bytes: Uint8Array, name: string): void {
@@ -573,12 +581,17 @@ export default function Game() {
       };
       session.sendToAll(message);
     }
-    setUiState(prev => ({
-      ...prev,
-      health: s.health, hunger: s.hunger,
-      hotbar: s.hotbar, selectedSlot: s.selectedSlot,
-      pos: { x: s.pos.x, y: s.pos.y, z: s.pos.z },
-    }));
+    // Koordinaten gehen an die Anzeige-Komponente, nicht an den Game-State (spart Neu-Rendern der ganzen Oberfläche)
+    setPlayerBlockPos(s.pos.x, s.pos.y, s.pos.z);
+    // Game rendert nur neu, wenn sich etwas Sichtbares ändert (statt 10-mal pro Sekunde)
+    const hunger = Math.round(s.hunger * 10) / 10;
+    setUiState(prev => {
+      if (
+        prev.health === s.health && prev.hunger === hunger &&
+        prev.selectedSlot === s.selectedSlot && sameHotbar(prev.hotbar, s.hotbar)
+      ) return prev;
+      return { ...prev, health: s.health, hunger, hotbar: [...s.hotbar], selectedSlot: s.selectedSlot };
+    });
   }, []);
 
   const handleWorldBlockChange = useCallback((x: number, y: number, z: number, blockType: BlockType) => {
@@ -1035,7 +1048,8 @@ export default function Game() {
     setDrops([]);
   }, []);
 
-  const { mode, hotbar, selectedSlot, health, hunger, pos, counts } = uiState;
+  const { mode, hotbar, selectedSlot, health, hunger, counts } = uiState;
+  const renderRatio = getRenderPixelRatio(settings);
 
   const optionsProps = {
     viewDistance,
@@ -1149,7 +1163,7 @@ export default function Game() {
         <HUD
           mode={mode} health={health} hunger={hunger}
           hotbar={hotbar} counts={counts}
-          selectedSlot={selectedSlot} pos={pos}
+          selectedSlot={selectedSlot}
           onSlotSelect={handleSlotSelect}
           thirdPerson={thirdPerson}
           onToggleThirdPerson={() => setThirdPerson(value => !value)}
@@ -1324,9 +1338,10 @@ export default function Game() {
       <KeyboardControls map={KEY_MAP}>
         <Canvas
           frameloop={gamePaused || (!started && !worldLoading) ? 'never' : 'always'}
-          shadows
+          shadows={settings.shadows}
+          dpr={renderRatio}
           camera={{ fov: settings.fov, near: 0.05, far: Math.max(220, viewDistance * 16 + 64) }}
-          gl={{ antialias: false }}
+          gl={{ antialias: false, powerPreference: 'high-performance', stencil: false, alpha: false }}
           style={{
             width:'100%', height:'100%',
             userSelect:'none', WebkitUserSelect:'none',
@@ -1334,6 +1349,8 @@ export default function Game() {
           }}
         >
           <SceneSettings viewDistance={viewDistance} fov={settings.fov} />
+          <AdaptiveResolution enabled={settings.adaptiveResolution} maxRatio={renderRatio} />
+          {settings.showStats && started && <PerfStats />}
           {fogEnabled && <fog attach="fog" args={['#9dcde8', Math.max(16, viewDistance * 16 - 64), viewDistance * 16 + 16]} />}
 
           <DayNight playerPosRef={playerPosRef} dayTimeRef={dayTimeRef} />

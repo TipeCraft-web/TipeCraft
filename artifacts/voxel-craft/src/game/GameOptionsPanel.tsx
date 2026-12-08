@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Btn, Divider, Notice, Panel, SectionLabel, Slider, Switch } from './MenuUI';
-import { SETTING_LIMITS, updateSettings, useSettings } from './settings';
+import { SETTING_LIMITS, getDevicePixelRatio, updateSettings, useSettings } from './settings';
 import { formatBytes, getStorageInfo, requestPersistentStorage, type StorageInfo } from './worldStorage';
 
 interface GameOptionsPanelProps {
@@ -83,6 +83,33 @@ export default function GameOptionsPanel({
         onChange={value => updateSettings({ fov: value })}
       />
       <Switch label="Nebel" checked={fogEnabled} onChange={onFogEnabledChange} />
+      <Slider
+        label="Auflösung"
+        value={settings.renderScale}
+        min={limits.renderScale.min}
+        max={limits.renderScale.max}
+        step={5}
+        format={value => `${value} % (${((getDevicePixelRatio() * value) / 100).toFixed(2)}x)`}
+        onChange={value => updateSettings({ renderScale: value })}
+      />
+      <Switch
+        label="Auto-Auflösung"
+        checked={settings.adaptiveResolution}
+        onChange={checked => updateSettings({ adaptiveResolution: checked })}
+        hint="Senkt die Auflösung automatisch, wenn das Spiel ruckelt, und erhöht sie wieder, wenn es flüssig läuft."
+      />
+      <Switch
+        label="Schatten"
+        checked={settings.shadows}
+        onChange={checked => updateSettings({ shadows: checked })}
+        hint="Sieht schöner aus, kostet aber viel Leistung, vor allem auf Tablets."
+      />
+      <Switch
+        label="FPS-Anzeige"
+        checked={settings.showStats}
+        onChange={checked => updateSettings({ showStats: checked })}
+        hint="Zeigt Bildrate, Draw-Calls und Auflösung oben in der Mitte."
+      />
 
       <Divider />
       <SectionLabel>TON UND STEUERUNG</SectionLabel>
@@ -122,5 +149,5 @@ export default function GameOptionsPanel({
   );
 
   if (embedded) return <div style={{ maxHeight: 'calc(100dvh - 120px)', overflowY: 'auto', paddingRight: 2 }}>{content}</div>;
-  return <Panel title="OPTIONEN" onClose={onBack}>{content}</Panel>;
+  return <Panel title="OPTIONS" onClose={onBack}>{content}</Panel>;
 }

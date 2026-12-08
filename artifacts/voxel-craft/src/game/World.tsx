@@ -7,6 +7,7 @@ import {
   getChunkKey,
 } from './worldGen';
 import { getAtlas } from './textures';
+import { useSettings } from './settings';
 import { buildChunkGeometryData, type ChunkGeometryData } from './chunkMeshing';
 import type { ChunkBuildResponse, ChunkBuildTask } from './chunkWorkerProtocol';
 
@@ -127,6 +128,7 @@ function addChunkMeshes(
   data: ChunkGeometryData,
   opaqueMaterial: THREE.MeshLambertMaterial,
   transparentMaterial: THREE.MeshLambertMaterial,
+  shadowsEnabled: boolean,
 ): boolean {
   if (!group) return false;
   const entry: ChunkEntry = { opaque: null, transparent: null };
@@ -136,7 +138,7 @@ function addChunkMeshes(
   const opaque = createGeometry(data.opaque);
   if (opaque) {
     const mesh = new THREE.Mesh(opaque, opaqueMaterial);
-    mesh.receiveShadow = nearPlayer;
+    mesh.receiveShadow = shadowsEnabled && nearPlayer;
     mesh.frustumCulled = true;
     group.add(mesh);
     entry.opaque = mesh;
@@ -177,6 +179,12 @@ export default function World({
   const lastLoadProgressRef = useRef(-1);
   const readyWorldRevisionRef = useRef(-1);
   const camDirRef = useRef(new THREE.Vector3(0, 0, -1));
+  // Leerlauf-Schutz: Chunk-Suche nur, wenn sich etwas geändert hat (Spieler-Chunk, Sichtweite, Welt, fertige/offene Jobs)
+  const needsScanRef = useRef(true);
+  const lastAreaRef = useRef({ pcx: Number.NaN, pcz: Number.NaN, viewDistance: -1, revision: -1 });
+  const { shadows } = useSettings();
+  const shadowsRef = useRef(shadows);
+  shadowsRef.current = shadows;
 
   // Kreisförmige Sichtweite spart ca. 21% Chunks an den unsichtbaren Ecken
   const chunkOffsets = useMemo(() => {
@@ -262,8 +270,22 @@ export default function World({
       geometry,
       opaqueMat.current,
       transparentMat.current,
+      shadowsRef.current,
     );
   };
+
+  useEffect(() => {
+    // Schatten-Einstellung geändert: vorhandene Chunks anpassen
+    const { x: pcx, z: pcz } = playerChunkRef.current;
+    chunkMap.current.forEach((entry, key) => {
+      if (!entry.opaque) return;
+      const [cxStr, czStr] = key.split(',');
+      const dx = Number(cxStr) - pcx;
+      const dz = Number(czStr) - pcz;
+      entry.opaque.receiveShadow = shadows && dx * dx + dz * dz <= 16;
+    });
+    opaqueMat.current.needsUpdate = true;
+  }, [shadows, playerChunkRef]);
 
   useLayoutEffect(() => {
     for (const key of Array.from(chunkMap.current.keys())) {
@@ -369,12 +391,14 @@ export default function World({
       }
     }
 
+    if (worldManager.dirtyChunks.size > 0) needsScanRef.current = true;
     for (const key of worldManager.dirtyChunks) dirtyQueueRef.current.add(key);
     worldManager.dirtyChunks.clear();
 
     const uploadStart = performance.now();
     while (completedJobsRef.current.length > 0) {
       const completed = completedJobsRef.current.shift()!;
+      needsScanRef.current = true;
       const { job, response } = completed;
       if (pendingJobsRef.current.get(job.key) === job.jobId) {
         pendingJobsRef.current.delete(job.key);
@@ -396,6 +420,7 @@ export default function World({
               response.geometry,
               opaqueMat.current,
               transparentMat.current,
+              shadowsRef.current,
             );
           }
         }
@@ -405,11 +430,19 @@ export default function World({
       }
     }
 
-    for (const key of Array.from(chunkMap.current.keys())) {
-      const [cxStr, czStr] = key.split(',');
-      const cx = Number(cxStr), cz = Number(czStr);
-      if (Math.abs(cx - pcx) > viewDistance + 1 || Math.abs(cz - pcz) > viewDistance + 1) {
-        removeChunkMeshes(groupRef.current, chunkMap.current, key);
+    const area = lastAreaRef.current;
+    if (area.pcx !== pcx || area.pcz !== pcz || area.viewDistance !== viewDistance || area.revision !== worldRevision) {
+      area.pcx = pcx;
+      area.pcz = pcz;
+      area.viewDistance = viewDistance;
+      area.revision = worldRevision;
+      needsScanRef.current = true;
+      for (const key of Array.from(chunkMap.current.keys())) {
+        const [cxStr, czStr] = key.split(',');
+        const cx = Number(cxStr), cz = Number(czStr);
+        if (Math.abs(cx - pcx) > viewDistance + 1 || Math.abs(cz - pcz) > viewDistance + 1) {
+          removeChunkMeshes(groupRef.current, chunkMap.current, key);
+        }
       }
     }
 
@@ -508,7 +541,7 @@ export default function World({
       }
     };
 
-    if (workerSetupCompleteRef.current) {
+    if (workerSetupCompleteRef.current && needsScanRef.current) {
       if (availableWorkers.length > 0) {
         const maxOutstandingJobs = availableWorkers.length * 2;
         const capacity = maxOutstandingJobs - pendingJobsRef.current.size;
@@ -516,6 +549,10 @@ export default function World({
           const keysToLoad = getOrderedKeysToLoad(capacity);
           for (let i = 0; i < keysToLoad.length; i++) {
             if (!dispatchJob(keysToLoad[i])) break;
+          }
+          // Nichts mehr zu laden, nichts unterwegs, nichts veraltet: bis zur nächsten Änderung nicht mehr suchen
+          if (keysToLoad.length === 0 && pendingJobsRef.current.size === 0 && dirtyQueueRef.current.size === 0) {
+            needsScanRef.current = false;
           }
         }
       } else {

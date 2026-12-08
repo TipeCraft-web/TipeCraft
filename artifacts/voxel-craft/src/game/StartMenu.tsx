@@ -146,7 +146,7 @@ export default function StartMenu(props: StartMenuProps) {
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10, width: 'min(270px, 84vw)' }}>
         <Btn size="lg" variant="plain" label="SINGLEPLAYER" onAction={go('worlds')} />
         <Btn size="lg" variant="plain" label="MULTIPLAYER" onAction={go('multiplayer')} />
-        <Btn size="lg" variant="plain" label="OPTIONEN" onAction={go('options')} style={{ borderColor: '#d7d7d7' }} />
+        <Btn size="lg" variant="plain" label="OPTIONS" onAction={go('options')} style={{ borderColor: '#d7d7d7' }} />
         <Btn size="lg" variant="plain" label="VERLINKUNGEN" onAction={go('links')} style={{ borderColor: '#d7d7d7' }} />
       </div>
       <div style={{ marginTop: 30, fontSize: 11, color: 'rgba(255,255,255,0.84)', textShadow: '1px 1px 0 #000', lineHeight: 2, textAlign: 'center' }}>

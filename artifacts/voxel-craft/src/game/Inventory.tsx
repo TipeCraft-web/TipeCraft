@@ -51,7 +51,7 @@ const CATS: { key: Cat; label: string }[] = [
   { key: 'tools', label: 'Tools & items' },
 ];
 
-function blockSwatch(type: BlockType, size: number): React.CSSProperties {
+export function blockSwatch(type: BlockType, size: number): React.CSSProperties {
   const itemOnly = isItemOnly(type);
 
   return {
