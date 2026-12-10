@@ -41,6 +41,16 @@
   </head>
   <body>
     <script>
+  document.addEventListener('click', () => {
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen().catch((err) => {
+        console.log('Vollbild konnte nicht gestartet werden:', err);
+      });
+    }
+  }, { once: true });
+</script>
+
+    <script>
       (function () {
         // Prüft, ob gerade ein Menü offen ist (Hauptmenü, Welterstellung, Optionen, Multiplayer)
         function isMenuOpen() {
