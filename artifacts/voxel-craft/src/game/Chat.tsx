@@ -112,9 +112,8 @@ export default function Chat({
   }
   if (!found) {
     addMsg('Kein sicherer Landeplatz gefunden – bitte nochmal /rtp versuchen.', '#ff8888');
-  }
- 
-    else if (cmd === '/time') {
+  }  
+    } else if (cmd === '/time') {
       const t = parts[1]?.toLowerCase();
       if (t === 'day' || t === 'tag') {
         dayTimeRef.current = 0.5;
