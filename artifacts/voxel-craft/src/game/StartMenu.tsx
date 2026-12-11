@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ComponentProps } from 'react';
-import startBackgroundUrl from '@assets/IMG_1402_1791524151994.jpeg';
+import startBackgroundUrl from '@attached_assets/IMG_1402_1791524151994.jpeg';
 import GameOptionsPanel from './GameOptionsPanel';
 import { Btn, BtnRow, MENU_FONT, MenuStyles, Notice, Panel, SectionLabel, TextInput, tapProps } from './MenuUI';
 import { formatLastPlayed, suggestWorldName, type SavedWorldMeta } from './worldStorage';
