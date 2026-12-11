@@ -916,8 +916,8 @@ export default function Game() {
     updateSettings({ worldBorderEnabled: enabled });
   }, []);
 
-  const handleJoinWebWorld = useCallback(async () => {
-    const code = joiningCode.trim();
+   const handleJoinWebWorld = useCallback(async (directCode?: string) => {
+    const code = (directCode ?? joiningCode).trim();
     if (!/^\d{6}$/.test(code)) {
       setMultiplayerStatus('Bitte gib einen sechsstelligen Code ein.');
       return;
@@ -1132,7 +1132,7 @@ export default function Game() {
           worldMessage={worldMessage}
           joiningCode={joiningCode}
           onJoiningCodeChange={setJoiningCode}
-          onJoin={() => { void handleJoinWebWorld(); }}
+          onJoin={code => { void handleJoinWebWorld(code); }}
           multiplayerStatus={multiplayerStatus}
           multiplayerRole={multiplayerRole}
           multiplayerCode={multiplayerCode}
