@@ -53,10 +53,10 @@ const MAX_CHAT_HISTORY = 100;
 const BLOCK_BATCH_SIZE = 250;
 
 // Spawn-Schutz: 16x16 Spawn-Chunk (x: 0..15, z: 0..15)
-const SPAWN_PROTECT_MIN_X = 0;
-const SPAWN_PROTECT_MAX_X = 40;
-const SPAWN_PROTECT_MIN_Z = 0;
-const SPAWN_PROTECT_MAX_Z = 40;
+const SPAWN_PROTECT_MIN_X = -16;
+const SPAWN_PROTECT_MAX_X = 31;
+const SPAWN_PROTECT_MIN_Z = -16;
+const SPAWN_PROTECT_MAX_Z = 31;
 
 function isSpawnProtectedCoord(x: number, z: number): boolean {
   return (
