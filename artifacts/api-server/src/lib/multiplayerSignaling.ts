@@ -48,10 +48,10 @@ const MAX_BLOCK_HISTORY = 25_000;
 const BLOCK_BATCH_SIZE = 250;
 const MAX_CHAT_HISTORY = 100;
 
-const SPAWN_PROTECT_MIN_X = 0;
-const SPAWN_PROTECT_MAX_X = 15;
-const SPAWN_PROTECT_MIN_Z = 0;
-const SPAWN_PROTECT_MAX_Z = 15;
+const SPAWN_PROTECT_MIN_X = -16;
+const SPAWN_PROTECT_MAX_X = 31;
+const SPAWN_PROTECT_MIN_Z = -16;
+const SPAWN_PROTECT_MAX_Z = 31;
 
 const BLOCKED_WORDS = ["hurensohn", "arschloch", "wichser", "fotze", "nigger", "hitler"];
 
@@ -254,11 +254,11 @@ function ensureDedicatedRoom(): Room {
     spawnProtectedMap: new Map(),
     worldInit: {
       type: "world-init",
-      seed: 123456,
+      seed: 37632756,
       worldType: "normal",
       mode: "CREATIVE",
       modeLocked: false,
-      worldBorderEnabled: false,
+      worldBorderEnabled: true,
       viewDistance: 8,
       fogEnabled: true,
       spawn: { x: 0, y: 80, z: 0 },
