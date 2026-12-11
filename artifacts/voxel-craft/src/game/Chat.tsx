@@ -92,7 +92,7 @@ export default function Chat({
       if (isNaN(x) || isNaN(y) || isNaN(z)) { addMsg('Fehler: /tp <x> <y> <z>', '#ff6666'); return; }
       tpRef.current = { x, y, z };
       addMsg(`✓ Teleportiert zu ${x} ${y} ${z}`, '#5cb85c');
-    }} else if (cmd === '/rtp') {
+    } else if (cmd === '/rtp') {
   let found = false;
   for (let attempt = 0; attempt < 25; attempt++) {
     const rx = Math.floor((Math.random() - 0.5) * 4000); // Bereich -2000 bis +2000
