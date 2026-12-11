@@ -13,6 +13,22 @@ interface RoomPeer {
   socket: WebSocket | null;
 }
 
+interface BlockChange {
+  type: "block-change";
+  x: number;
+  y: number;
+  z: number;
+  blockType: number;
+}
+
+interface ChatItem {
+  type: "chat";
+  text: string;
+  sender?: string;
+  playerId?: string;
+  timestamp: number;
+}
+
 interface Room {
   code: string;
   host: RoomPeer;
@@ -20,31 +36,170 @@ interface Room {
   expiresAt: number;
   isDedicated?: boolean;
   worldInit?: unknown;
-  blockHistory?: unknown[];
-  chatHistory?: unknown[];
-  timeEpochMs?: number;
-  timeOffset?: number;
+  blockMap?: Map<string, BlockChange>;
+  chatHistory?: ChatItem[];
+  dayTime?: number;
+  lastTimeUpdate?: number;
   weather?: "clear" | "rain";
+  weatherTimer?: number;
 }
 
 const DEDICATED_CODE = "999999";
-const MAX_BLOCK_HISTORY = 10_000;
+const MAX_BLOCK_HISTORY = 25_000;
 const MAX_CHAT_HISTORY = 100;
-const DAY_CYCLE_SECONDS = 1200;
+const BLOCK_BATCH_SIZE = 250;
 
 const rooms = new Map<string, Room>();
 const ROOM_TTL_MS = 60 * 60 * 1000;
 const MAX_GUESTS = 8;
 const MAX_ACTIVE_ROOMS = 256;
-const MAX_SIGNAL_BYTES = 256 * 1024;
+const MAX_SIGNAL_BYTES = 1_048_576; // 1 MB Limit
 
-function getDedicatedDayTime(room: Room): number {
-  const epoch = room.timeEpochMs ?? Date.now();
-  const offset = room.timeOffset ?? 0.28;
-  const elapsedSec = (Date.now() - epoch) / 1000;
-  return (((offset + elapsedSec / DAY_CYCLE_SECONDS) % 1) + 1) % 1;
+// ── Turso Datenbank-Anbindung (HTTP REST API) ────────────────────────────
+let saveTimer: NodeJS.Timeout | null = null;
+let isSavingToDb = false;
+
+function getTursoConfig(): { url: string; token: string } | null {
+  const rawUrl = process.env.TURSO_DATABASE_URL?.trim();
+  const token = process.env.TURSO_AUTH_TOKEN?.trim();
+  if (!rawUrl || !token) return null;
+  const httpUrl = rawUrl.replace(/^libsql:\/\//i, "https://").replace(/\/+$/, "");
+  return { url: `${httpUrl}/v2/pipeline`, token };
 }
 
+async function executeTurso(
+  sql: string,
+  args: Array<{ type: "text"; value: string } | { type: "integer"; value: string }> = [],
+): Promise<unknown[][] | null> {
+  const cfg = getTursoConfig();
+  if (!cfg) return null;
+
+  const response = await fetch(cfg.url, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${cfg.token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      requests: [
+        { type: "execute", stmt: { sql, args } },
+        { type: "close" },
+      ],
+    }),
+  });
+
+  if (!response.ok) {
+    throw new Error(`Turso HTTP ${response.status}`);
+  }
+  const data = (await response.json()) as {
+    results?: Array<{
+      type?: string;
+      response?: { result?: { rows?: Array<Array<{ value?: string }>> } };
+      error?: { message?: string };
+    }>;
+  };
+  const first = data.results?.[0];
+  if (first?.type === "error") {
+    throw new Error(first.error?.message || "Turso SQL error");
+  }
+  const rows = first?.response?.result?.rows ?? [];
+  return rows.map((row) => row.map((cell) => cell.value ?? null));
+}
+
+async function initAndLoadDedicatedWorld(room: Room): Promise<void> {
+  if (!getTursoConfig()) {
+    logger.warn("TURSO_DATABASE_URL oder TURSO_AUTH_TOKEN fehlt - Welt läuft nur im RAM.");
+    return;
+  }
+  try {
+    await executeTurso(
+      "CREATE TABLE IF NOT EXISTS dedicated_worlds (code TEXT PRIMARY KEY, state_json TEXT NOT NULL, updated_at INTEGER NOT NULL)",
+    );
+    const rows = await executeTurso(
+      "SELECT state_json FROM dedicated_worlds WHERE code = ?",
+      [{ type: "text", value: room.code }],
+    );
+    const rawJson = rows?.[0]?.[0];
+    if (typeof rawJson === "string" && rawJson.length > 0) {
+      const parsed = JSON.parse(rawJson) as {
+        blocks?: BlockChange[];
+        dayTime?: number;
+        weather?: "clear" | "rain";
+      };
+      if (Array.isArray(parsed.blocks) && room.blockMap) {
+        room.blockMap.clear();
+        for (const b of parsed.blocks) {
+          if (
+            b &&
+            Number.isInteger(b.x) &&
+            Number.isInteger(b.y) &&
+            Number.isInteger(b.z) &&
+            Number.isInteger(b.blockType)
+          ) {
+            room.blockMap.set(`${b.x},${b.y},${b.z}`, {
+              type: "block-change",
+              x: b.x,
+              y: b.y,
+              z: b.z,
+              blockType: b.blockType,
+            });
+          }
+        }
+      }
+      if (typeof parsed.dayTime === "number" && Number.isFinite(parsed.dayTime)) {
+        room.dayTime = parsed.dayTime % 1;
+        room.lastTimeUpdate = Date.now();
+      }
+      if (parsed.weather === "clear" || parsed.weather === "rain") {
+        room.weather = parsed.weather;
+      }
+      logger.info(
+        { code: room.code, loadedBlocks: room.blockMap?.size ?? 0 },
+        "24/7 Welt aus Turso-Datenbank geladen",
+      );
+    } else {
+      logger.info({ code: room.code }, "Keine gespeicherte Welt in Turso gefunden - starte frisch");
+    }
+  } catch (err) {
+    logger.error({ err }, "Fehler beim Laden der Welt aus Turso");
+  }
+}
+
+async function saveDedicatedWorldNow(room: Room): Promise<void> {
+  if (!getTursoConfig() || isSavingToDb) return;
+  isSavingToDb = true;
+  try {
+    const payload = JSON.stringify({
+      blocks: room.blockMap ? [...room.blockMap.values()] : [],
+      dayTime: getCurrentDedicatedDayTime(room),
+      weather: room.weather ?? "clear",
+    });
+    await executeTurso(
+      "INSERT INTO dedicated_worlds (code, state_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(code) DO UPDATE SET state_json = excluded.state_json, updated_at = excluded.updated_at",
+      [
+        { type: "text", value: room.code },
+        { type: "text", value: payload },
+        { type: "integer", value: String(Date.now()) },
+      ],
+    );
+    logger.debug({ savedBlocks: room.blockMap?.size ?? 0 }, "24/7 Welt in Turso gespeichert");
+  } catch (err) {
+    logger.error({ err }, "Fehler beim Speichern der Welt in Turso");
+  } finally {
+    isSavingToDb = false;
+  }
+}
+
+function scheduleSaveDedicatedWorld(room: Room): void {
+  if (!getTursoConfig()) return;
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    saveTimer = null;
+    void saveDedicatedWorldNow(room);
+  }, 5000);
+}
+
+// ── Hilfsfunktionen ──────────────────────────────────────────────────────
 function sendJson(socket: WebSocket | null, value: unknown): void {
   if (socket && socket.readyState === WebSocket.OPEN) {
     socket.send(JSON.stringify(value));
@@ -52,8 +207,21 @@ function sendJson(socket: WebSocket | null, value: unknown): void {
 }
 
 function rejectUpgrade(socket: Duplex, status: number, text: string): void {
-  socket.write(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\n\r\n`);
+  socket.write(`HTTP/1.1 ${status} ${text}
+
+Connection: close
+
+
+
+`);
   socket.destroy();
+}
+
+function getCurrentDedicatedDayTime(room: Room): number {
+  const base = room.dayTime ?? 0.28;
+  const last = room.lastTimeUpdate ?? Date.now();
+  const elapsedSec = Math.max(0, (Date.now() - last) / 1000);
+  return (base + elapsedSec / 1200) % 1;
 }
 
 function ensureDedicatedRoom(): Room {
@@ -78,15 +246,17 @@ function ensureDedicatedRoom(): Room {
       fogEnabled: true,
       spawn: { x: 0, y: 80, z: 0 },
     },
-    blockHistory: [],
+    blockMap: new Map(),
     chatHistory: [],
-    timeEpochMs: Date.now(),
-    timeOffset: 0.28,
+    dayTime: 0.28,
+    lastTimeUpdate: Date.now(),
     weather: "clear",
+    weatherTimer: 300,
   };
 
   rooms.set(DEDICATED_CODE, dedicatedRoom);
   logger.info({ code: DEDICATED_CODE }, "24/7 Dedicated Multiplayer Room ready");
+  void initAndLoadDedicatedWorld(dedicatedRoom);
   return dedicatedRoom;
 }
 
@@ -177,41 +347,55 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
         const normalized = { ...gameMsg, playerId: peer.id };
         broadcastDedicated(room, peer.id, normalized);
       } else if (gameMsg.type === "block-change") {
-        if (room.blockHistory) {
-          room.blockHistory.push(gameMsg);
-          if (room.blockHistory.length > MAX_BLOCK_HISTORY) {
-            room.blockHistory.shift();
+        if (
+          room.blockMap &&
+          Number.isInteger(gameMsg.x) &&
+          Number.isInteger(gameMsg.y) &&
+          Number.isInteger(gameMsg.z) &&
+          Number.isInteger(gameMsg.blockType)
+        ) {
+          const x = gameMsg.x as number;
+          const y = gameMsg.y as number;
+          const z = gameMsg.z as number;
+          const blockType = gameMsg.blockType as number;
+          const key = `${x},${y},${z}`;
+          room.blockMap.set(key, { type: "block-change", x, y, z, blockType });
+          if (room.blockMap.size > MAX_BLOCK_HISTORY) {
+            const oldestKey = room.blockMap.keys().next().value;
+            if (oldestKey) room.blockMap.delete(oldestKey);
           }
+          scheduleSaveDedicatedWorld(room);
         }
         broadcastDedicated(room, peer.id, gameMsg);
       } else if (gameMsg.type === "chat" && typeof gameMsg.text === "string") {
-        const text = gameMsg.text.trim().slice(0, 500);
-        if (!text) return;
-        const normalizedChat = {
-          type: "chat",
-          playerId: peer.id,
-          sender: typeof gameMsg.sender === "string" ? gameMsg.sender.slice(0, 32) : undefined,
-          text,
-          timestamp: Date.now(),
-        };
-        if (room.chatHistory) {
-          room.chatHistory.push(normalizedChat);
-          if (room.chatHistory.length > MAX_CHAT_HISTORY) {
-            room.chatHistory.shift();
+        const cleanText = gameMsg.text.trim().slice(0, 300);
+        if (cleanText.length > 0) {
+          const chatItem: ChatItem = {
+            type: "chat",
+            text: cleanText,
+            sender: typeof gameMsg.sender === "string" ? gameMsg.sender.trim().slice(0, 32) : undefined,
+            playerId: peer.id,
+            timestamp: Date.now(),
+          };
+          if (room.chatHistory) {
+            room.chatHistory.push(chatItem);
+            if (room.chatHistory.length > MAX_CHAT_HISTORY) {
+              room.chatHistory.shift();
+            }
           }
+          broadcastDedicated(room, peer.id, chatItem as unknown as Record<string, unknown>);
         }
-        broadcastDedicated(room, peer.id, normalizedChat);
-      } else if (gameMsg.type === "time-sync") {
-        const dayTime = typeof gameMsg.dayTime === "number" && Number.isFinite(gameMsg.dayTime)
-          ? (((gameMsg.dayTime % 1) + 1) % 1)
-          : getDedicatedDayTime(room);
-        const weather = gameMsg.weather === "rain" || gameMsg.weather === "clear"
-          ? gameMsg.weather
-          : (room.weather ?? "clear");
-        room.timeEpochMs = Date.now();
-        room.timeOffset = dayTime;
-        room.weather = weather;
-        broadcastDedicated(room, peer.id, { type: "time-sync", dayTime, weather });
+      } else if (gameMsg.type === "time-sync" && typeof gameMsg.dayTime === "number") {
+        room.dayTime = gameMsg.dayTime % 1;
+        room.lastTimeUpdate = Date.now();
+        if (gameMsg.weather === "clear" || gameMsg.weather === "rain") {
+          room.weather = gameMsg.weather;
+        }
+        if (typeof gameMsg.weatherTimer === "number") {
+          room.weatherTimer = gameMsg.weatherTimer;
+        }
+        scheduleSaveDedicatedWorld(room);
+        broadcastDedicated(room, peer.id, gameMsg);
       }
       return;
     }
@@ -264,7 +448,7 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
 }
 
 export function attachMultiplayerSignaling(server: Server): WebSocketServer {
-  ensureDedicatedRoom();
+  const dedicatedRoom = ensureDedicatedRoom();
 
   const webSocketServer = new WebSocketServer({
     noServer: true,
@@ -337,32 +521,44 @@ export function attachMultiplayerSignaling(server: Server): WebSocketServer {
       });
 
       if (room.isDedicated) {
+        // 1. Welt-Startdaten senden
         sendJson(webSocket, {
           type: "game-data",
           fromId: room.host.id,
           data: room.worldInit,
         });
-        sendJson(webSocket, {
-          type: "game-data",
-          fromId: room.host.id,
-          data: { type: "block-history", changes: room.blockHistory ?? [] },
-        });
+
+        // 2. Alle bisherigen Blöcke in 250er-Häppchen aufteilen und senden
+        const allBlocks = room.blockMap ? [...room.blockMap.values()] : [];
+        for (let i = 0; i < allBlocks.length; i += BLOCK_BATCH_SIZE) {
+          sendJson(webSocket, {
+            type: "game-data",
+            fromId: room.host.id,
+            data: { type: "block-history", changes: allBlocks.slice(i, i + BLOCK_BATCH_SIZE) },
+          });
+        }
+
+        // 3. Aktuelle Tageszeit & Wetter senden
         sendJson(webSocket, {
           type: "game-data",
           fromId: room.host.id,
           data: {
             type: "time-sync",
-            dayTime: getDedicatedDayTime(room),
+            dayTime: getCurrentDedicatedDayTime(room),
             weather: room.weather ?? "clear",
+            weatherTimer: room.weatherTimer ?? 300,
           },
         });
-        for (const chatMsg of room.chatHistory ?? []) {
+
+        // 4. Bisherigen Chat-Verlauf senden
+        for (const msg of room.chatHistory ?? []) {
           sendJson(webSocket, {
             type: "game-data",
             fromId: room.host.id,
-            data: chatMsg,
+            data: msg,
           });
         }
+
         for (const other of room.peers.values()) {
           if (other.id !== guest.id && other.socket) {
             sendJson(other.socket, { type: "peer-joined", peerId: guest.id });
@@ -382,6 +578,15 @@ export function attachMultiplayerSignaling(server: Server): WebSocketServer {
   }, 60_000);
   cleanupTimer.unref();
 
-  webSocketServer.on("close", () => clearInterval(cleanupTimer));
+  // Zusätzlicher Sicherheits-Save alle 5 Minuten, falls Zeit/Wetter geändert wurde
+  const periodicDbSave = setInterval(() => {
+    void saveDedicatedWorldNow(dedicatedRoom);
+  }, 5 * 60_000);
+  periodicDbSave.unref();
+
+  webSocketServer.on("close", () => {
+    clearInterval(cleanupTimer);
+    clearInterval(periodicDbSave);
+  });
   return webSocketServer;
 }
