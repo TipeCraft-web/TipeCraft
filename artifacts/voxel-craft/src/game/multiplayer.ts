@@ -43,12 +43,19 @@ export interface ChatMessage {
   timestamp?: number;
 }
 
+export interface TimeSyncMessage {
+  type: 'time-sync';
+  dayTime: number;
+  weather?: 'clear' | 'rain';
+}
+
 export type MultiplayerGameMessage =
   | BlockChangeMessage
   | PlayerStateMessage
   | WorldInitMessage
   | BlockHistoryMessage
-  | ChatMessage;
+  | ChatMessage
+  | TimeSyncMessage;
 
 type SignalMessage =
   | { kind: 'offer' | 'answer'; description: RTCSessionDescriptionInit }
@@ -108,6 +115,10 @@ function isGameMessage(value: unknown): value is MultiplayerGameMessage {
   if (value.type === 'chat') {
     return typeof value.text === 'string' && value.text.length <= 500;
   }
+  if (value.type === 'time-sync') {
+    return Number.isFinite(value.dayTime) &&
+      (value.weather === undefined || value.weather === 'clear' || value.weather === 'rain');
+  }
   if (value.type === 'world-init') {
     return Number.isInteger(value.seed) &&
       (value.worldType === 'normal' || value.worldType === 'superflat') &&
@@ -137,6 +148,14 @@ export class MultiplayerSession {
 
   constructor(private readonly callbacks: MultiplayerCallbacks) {
     activeMultiplayerSession = this;
+  }
+
+  getRole(): MultiplayerRole | null {
+    return this.role;
+  }
+
+  isDedicatedRoom(): boolean {
+    return this.isDedicated;
   }
 
   createRoom(): Promise<string> {
@@ -211,11 +230,14 @@ export class MultiplayerSession {
         if (message.type === 'game-data' && isGameMessage(message.data)) {
           if (message.data.type === 'chat') {
             window.dispatchEvent(new CustomEvent('tipecraft-chat', { detail: message.data }));
+          } else if (message.data.type === 'time-sync') {
+            window.dispatchEvent(new CustomEvent('tipecraft-time-sync', { detail: message.data }));
           }
           this.callbacks.onData(message.fromId, message.data);
           return;
         }
         if (message.type === 'peer-joined' && this.role === 'host') {
+          window.dispatchEvent(new CustomEvent('tipecraft-peer-joined', { detail: message.peerId }));
           void this.ensurePeer(message.peerId, true);
           return;
         }
@@ -331,7 +353,10 @@ export class MultiplayerSession {
 
   private attachDataChannel(peerId: string, entry: PeerConnectionEntry, channel: RTCDataChannel): void {
     entry.channel = channel;
-    channel.onopen = () => this.callbacks.onPeerConnected(peerId);
+    channel.onopen = () => {
+      window.dispatchEvent(new CustomEvent('tipecraft-peer-connected', { detail: peerId }));
+      this.callbacks.onPeerConnected(peerId);
+    };
     channel.onclose = () => {
       if (entry.channel === channel) {
         entry.channel = null;
@@ -355,12 +380,17 @@ export class MultiplayerSession {
       }
       if (
         this.role === 'host' &&
-        (normalized.type === 'player-state' || normalized.type === 'block-change' || normalized.type === 'chat')
+        (normalized.type === 'player-state' ||
+          normalized.type === 'block-change' ||
+          normalized.type === 'chat' ||
+          normalized.type === 'time-sync')
       ) {
         this.sendToAll(normalized);
       }
       if (normalized.type === 'chat') {
         window.dispatchEvent(new CustomEvent('tipecraft-chat', { detail: normalized }));
+      } else if (normalized.type === 'time-sync') {
+        window.dispatchEvent(new CustomEvent('tipecraft-time-sync', { detail: normalized }));
       }
       this.callbacks.onData(peerId, normalized);
     };
@@ -381,6 +411,16 @@ export class MultiplayerSession {
       sender,
       text: trimmed,
       timestamp: Date.now(),
+    });
+  }
+
+  sendTimeSync(dayTime: number, weather?: 'clear' | 'rain'): void {
+    if (!Number.isFinite(dayTime)) return;
+    const normalizedTime = (((dayTime % 1) + 1) % 1);
+    this.sendToAll({
+      type: 'time-sync',
+      dayTime: normalizedTime,
+      weather,
     });
   }
 
