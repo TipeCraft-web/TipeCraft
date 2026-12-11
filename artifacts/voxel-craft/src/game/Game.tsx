@@ -38,6 +38,7 @@ import {
   type WorldInitMessage,
 } from './multiplayer';
 import RemotePlayerAvatar, { type RemotePlayerSnapshot } from './RemotePlayerAvatar';
+import { fetchCurrentUser, getCachedUser, type AuthUser } from './auth';
 import StartupSplash from './StartupSplash';
 
 export enum Controls {
@@ -126,6 +127,10 @@ export default function Game() {
   const [saveMessage, setSaveMessage] = useState('');
   const [exporting, setExporting] = useState(false);
   const [joiningCode, setJoiningCode] = useState('');
+    const [currentUser, setCurrentUser] = useState<AuthUser | null>(() => getCachedUser());
+  useEffect(() => {
+    void fetchCurrentUser().then(user => setCurrentUser(user));
+  }, []);
   const [multiplayerStatus, setMultiplayerStatus] = useState('');
   const [multiplayerRole, setMultiplayerRole] = useState<MultiplayerRole | null>(null);
   const [multiplayerCode, setMultiplayerCode] = useState('');
@@ -319,13 +324,23 @@ export default function Game() {
         z: message.z,
         yaw: message.yaw,
       };
+           const id = message.playerId ?? peerId;
       setRemotePlayers(previous => {
-        const next = previous.filter(entry => entry.playerId !== player.playerId);
-        next.push(player);
-        return next;
+        const existing = previous.find(p => p.playerId === id);
+        const updated: RemotePlayerSnapshot = {
+          playerId: id,
+          x: message.x,
+          y: message.y,
+          z: message.z,
+          yaw: message.yaw,
+          username: message.username ?? existing?.username,
+          isAdmin: message.isAdmin ?? existing?.isAdmin,
+        };
+        return existing
+          ? previous.map(p => (p.playerId === id ? updated : p))
+          : [...previous, updated];
       });
-    }
-  }, [handleWorldInit]);
+ [handleWorldInit]);
 
   const createMultiplayerSession = useCallback(() => new MultiplayerSession({
     onRoomCreated: code => {
@@ -1136,6 +1151,9 @@ export default function Game() {
           multiplayerStatus={multiplayerStatus}
           multiplayerRole={multiplayerRole}
           multiplayerCode={multiplayerCode}
+          currentUser={currentUser}
+onAuthChange={setCurrentUser}
+
           options={optionsProps}
         />
       )}
@@ -1213,6 +1231,8 @@ export default function Game() {
           commandsEnabled={!survivalRulesLocked}
           open={chatOpen}
           onOpenChange={setChatOpen}
+          playerName={currentUser?.username}
+
         />
       )}
       {started && !gamePaused && !worldBorderEnabled && (
