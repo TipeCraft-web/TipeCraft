@@ -1,5 +1,6 @@
 
 import { useState, useRef, useEffect, useCallback } from 'react';
+import { worldManager, SEA_LEVEL, WORLD_MAX_Y } from './worldGen';
 import { activeMultiplayerSession, type MultiplayerGameMessage } from './multiplayer';
 
 interface Message { text: string; color: string; ts: number; }
@@ -24,6 +25,8 @@ const HELP = [
   '/weather toggle   — Wetter wechseln',
   '/gamemode c|s     — Modus wechseln',
   '/clear            — Chat leeren',
+  '/rtp              — Zufälliger Teleport',
+
 ];
 
 export default function Chat({
@@ -89,7 +92,29 @@ export default function Chat({
       if (isNaN(x) || isNaN(y) || isNaN(z)) { addMsg('Fehler: /tp <x> <y> <z>', '#ff6666'); return; }
       tpRef.current = { x, y, z };
       addMsg(`✓ Teleportiert zu ${x} ${y} ${z}`, '#5cb85c');
-    } else if (cmd === '/time') {
+    }} else if (cmd === '/rtp') {
+  let found = false;
+  for (let attempt = 0; attempt < 25; attempt++) {
+    const rx = Math.floor((Math.random() - 0.5) * 4000); // Bereich -2000 bis +2000
+    const rz = Math.floor((Math.random() - 0.5) * 4000);
+    worldManager.getOrGenerateChunk(Math.floor(rx / 16), Math.floor(rz / 16));
+    for (let y = WORLD_MAX_Y - 2; y >= SEA_LEVEL; y--) {
+      const block = worldManager.getBlock(rx, y, rz);
+      // 0 = AIR, 8/9 = WATER (je nach blocks.ts; sicherheitshalber nur über SEA_LEVEL landen)
+      if (block !== 0 && block !== 8 && block !== 9) {
+        tpRef.current = { x: rx + 0.5, y: y + 2, z: rz + 0.5 };
+        addMsg(`🎲 Zufällig teleportiert zu ${rx} ${y + 2} ${rz}`, '#5cb85c');
+        found = true;
+        break;
+      }
+    }
+    if (found) break;
+  }
+  if (!found) {
+    addMsg('Kein sicherer Landeplatz gefunden – bitte nochmal /rtp versuchen.', '#ff8888');
+  }
+ 
+    else if (cmd === '/time') {
       const t = parts[1]?.toLowerCase();
       if (t === 'day' || t === 'tag') {
         dayTimeRef.current = 0.5;
