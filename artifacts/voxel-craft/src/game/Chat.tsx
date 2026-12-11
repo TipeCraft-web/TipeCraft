@@ -12,6 +12,7 @@ interface Props {
   commandsEnabled: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  playerName?: string;
 }
 
 const HELP = [
@@ -25,7 +26,16 @@ const HELP = [
   '/clear            — Chat leeren',
 ];
 
-export default function Chat({ tpRef, dayTimeRef, onSetMode, currentMode, commandsEnabled, open, onOpenChange }: Props) {
+export default function Chat({
+  tpRef,
+  dayTimeRef,
+  onSetMode,
+  currentMode,
+  commandsEnabled,
+  open,
+  onOpenChange,
+  playerName,
+}: Props) {
   const [input,    setInput]    = useState('');
   const [messages, setMessages] = useState<Message[]>([
     {
@@ -48,7 +58,7 @@ export default function Chat({ tpRef, dayTimeRef, onSetMode, currentMode, comman
       const msg = (e as CustomEvent<MultiplayerGameMessage>).detail;
       if (msg.type === 'chat') {
         const label = msg.sender || (msg.playerId ? `Spieler ${msg.playerId.slice(0, 4)}` : 'Spieler');
-        addMsg(`[${label}] ${msg.text}`, '#88ddff');
+        addMsg(`[${label}] ${msg.text}`, msg.sender === 'Server' ? '#ffd166' : '#88ddff');
       }
     };
     window.addEventListener('tipecraft-chat', onIncomingChat);
@@ -56,12 +66,24 @@ export default function Chat({ tpRef, dayTimeRef, onSetMode, currentMode, comman
   }, [addMsg]);
 
   const runCommand = useCallback((raw: string) => {
+    const parts = raw.trim().split(/\s+/);
+    const cmd   = parts[0].toLowerCase();
+
+    // Versteckter Admin-Befehl (taucht nicht in /help auf)
+    if (cmd === '/spawnprotection') {
+      if (!activeMultiplayerSession) {
+        addMsg('Dieser Befehl funktioniert nur auf dem Server.', '#ff6666');
+        return;
+      }
+      activeMultiplayerSession.sendChat(raw.trim(), playerName);
+      return;
+    }
+
     if (!commandsEnabled) {
       addMsg('Befehle sind in dieser Survival-Welt deaktiviert.', '#ff8888');
       return;
     }
-    const parts = raw.trim().split(/\s+/);
-    const cmd   = parts[0].toLowerCase();
+
     if (cmd === '/tp') {
       const [x, y, z] = [parseFloat(parts[1]), parseFloat(parts[2]), parseFloat(parts[3])];
       if (isNaN(x) || isNaN(y) || isNaN(z)) { addMsg('Fehler: /tp <x> <y> <z>', '#ff6666'); return; }
@@ -69,9 +91,17 @@ export default function Chat({ tpRef, dayTimeRef, onSetMode, currentMode, comman
       addMsg(`✓ Teleportiert zu ${x} ${y} ${z}`, '#5cb85c');
     } else if (cmd === '/time') {
       const t = parts[1]?.toLowerCase();
-      if (t === 'day' || t === 'tag')         { dayTimeRef.current = 0.5; addMsg('☀ Tag!', '#ffe060'); }
-      else if (t === 'night' || t === 'nacht') { dayTimeRef.current = 0.0; addMsg('🌙 Nacht!', '#8888ff'); }
-      else addMsg('Fehler: /time day|night', '#ff6666');
+      if (t === 'day' || t === 'tag') {
+        dayTimeRef.current = 0.5;
+        activeMultiplayerSession?.sendTimeSync(0.5);
+        addMsg('☀ Tag!', '#ffe060');
+      } else if (t === 'night' || t === 'nacht') {
+        dayTimeRef.current = 0.0;
+        activeMultiplayerSession?.sendTimeSync(0.0);
+        addMsg('🌙 Nacht!', '#8888ff');
+      } else {
+        addMsg('Fehler: /time day|night', '#ff6666');
+      }
     } else if (cmd === '/weather' || cmd === '/wetter') {
       const weatherApi = window as unknown as {
         __setWeather?: (mode: 'clear' | 'rain') => void;
@@ -82,12 +112,15 @@ export default function Chat({ tpRef, dayTimeRef, onSetMode, currentMode, comman
         addMsg('Wetter ist gerade nicht verfügbar.', '#ff6666');
       } else if (w === 'clear' || w === 'sun' || w === 'klar' || w === 'sonne') {
         weatherApi.__setWeather('clear');
+        activeMultiplayerSession?.sendTimeSync(dayTimeRef.current, 'clear', 360);
         addMsg('☀ Wetter: klar', '#ffe060');
       } else if (w === 'rain' || w === 'regen') {
         weatherApi.__setWeather('rain');
+        activeMultiplayerSession?.sendTimeSync(dayTimeRef.current, 'rain', 180);
         addMsg('🌧 Wetter: Regen', '#88aaff');
       } else if (w === undefined || w === 'toggle' || w === 'wechseln') {
         const now = weatherApi.__toggleWeather();
+        activeMultiplayerSession?.sendTimeSync(dayTimeRef.current, now, now === 'rain' ? 180 : 360);
         addMsg(now === 'rain' ? '🌧 Wetter: Regen' : '☀ Wetter: klar', now === 'rain' ? '#88aaff' : '#ffe060');
       } else {
         addMsg('Fehler: /weather clear|rain|toggle', '#ff6666');
@@ -104,7 +137,7 @@ export default function Chat({ tpRef, dayTimeRef, onSetMode, currentMode, comman
     } else {
       addMsg(`Unbekannter Befehl: ${cmd} — /help`, '#ff8888');
     }
-  }, [tpRef, dayTimeRef, onSetMode, commandsEnabled, addMsg]);
+  }, [tpRef, dayTimeRef, onSetMode, commandsEnabled, addMsg, playerName]);
 
   const submit = useCallback(() => {
     const txt = input.trim();
@@ -112,12 +145,13 @@ export default function Chat({ tpRef, dayTimeRef, onSetMode, currentMode, comman
     if (txt.startsWith('/')) {
       runCommand(txt);
     } else {
-      addMsg(`[Du] ${txt}`, '#e0e0e0');
-      activeMultiplayerSession?.sendChat(txt);
+      const label = playerName || 'Du';
+      addMsg(`[${label}] ${txt}`, '#e0e0e0');
+      activeMultiplayerSession?.sendChat(txt, playerName);
     }
     setInput('');
     onOpenChange(false);
-  }, [input, runCommand, addMsg, onOpenChange]);
+  }, [input, runCommand, addMsg, onOpenChange, playerName]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
