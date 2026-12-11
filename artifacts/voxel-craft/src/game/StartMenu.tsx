@@ -1,3 +1,4 @@
+
 import { useEffect, useRef, useState, type ComponentProps } from 'react';
 import startBackgroundUrl from '@assets/IMG_1402_1791524151994.jpeg';
 import GameOptionsPanel from './GameOptionsPanel';
@@ -45,7 +46,7 @@ interface StartMenuProps {
   // Multiplayer
   joiningCode: string;
   onJoiningCodeChange: (code: string) => void;
-  onJoin: () => void;
+  onJoin: (directCode?: string) => void;
   multiplayerStatus: string;
   multiplayerRole: MultiplayerRole | null;
   multiplayerCode: string;
@@ -113,6 +114,11 @@ export default function StartMenu(props: StartMenuProps) {
 
   const go = (next: MenuScreen) => () => onScreenChange(next);
 
+  const joinOfficialServer = () => {
+    onJoiningCodeChange('999999');
+    onJoin('999999');
+  };
+
   // ── Ladebildschirm ─────────────────────────────────────────────────────────
   const loadingView = (
     <div role="status" aria-live="polite" style={{ width: 'min(360px, 84vw)', textAlign: 'center' }}>
@@ -145,6 +151,7 @@ export default function StartMenu(props: StartMenuProps) {
     <>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10, width: 'min(270px, 84vw)' }}>
         <Btn size="lg" variant="plain" label="SINGLEPLAYER" onAction={go('worlds')} />
+        <Btn size="lg" variant="primary" label="24/7 SERVER" onAction={joinOfficialServer} />
         <Btn size="lg" variant="plain" label="MULTIPLAYER" onAction={go('multiplayer')} />
         <Btn size="lg" variant="plain" label="OPTIONS" onAction={go('options')} style={{ borderColor: '#d7d7d7' }} />
         <Btn size="lg" variant="plain" label="VERLINKUNGEN" onAction={go('links')} style={{ borderColor: '#d7d7d7' }} />
@@ -304,15 +311,21 @@ export default function StartMenu(props: StartMenuProps) {
   // ── Multiplayer ────────────────────────────────────────────────────────────
   const multiplayerView = (
     <Panel title="MULTIPLAYER" width={390}>
-      <div style={{ fontSize: 12, lineHeight: 1.5, color: '#ddd', textAlign: 'center', marginBottom: 16 }}>
-        Gib den sechsstelligen Code der Web-Welt ein. Die Welt läuft auf dem Host-PC.
+      <Btn
+        label="24/7 SERVER BEITRETEN"
+        variant="primary"
+        onAction={joinOfficialServer}
+        style={{ width: '100%', marginBottom: 14 }}
+      />
+      <div style={{ fontSize: 12, lineHeight: 1.5, color: '#ddd', textAlign: 'center', marginBottom: 12 }}>
+        Oder gib den sechsstelligen Code einer privaten Web-Welt ein:
       </div>
       <TextInput label="Sechsstelliger Web-Welt-Code" value={joiningCode} inputMode="numeric" centered big
         onChange={value => onJoiningCodeChange(value.replace(/\D/g, '').slice(0, 6))}
         onEnter={() => { if (joiningCode.length === 6) onJoin(); }} />
       <BtnRow style={{ marginTop: 14 }}>
         <Btn label="ZURÜCK" onAction={go('title')} />
-        <Btn label="BEITRETEN" variant="primary" disabled={joiningCode.length !== 6} onAction={onJoin} />
+        <Btn label="BEITRETEN" variant="primary" disabled={joiningCode.length !== 6} onAction={() => onJoin()} />
       </BtnRow>
       <div style={{ marginTop: 14, fontSize: 11, lineHeight: 1.5, color: '#bbb', textAlign: 'center' }}>
         Eigene Welt hosten: Singleplayer → Welt wählen → „Als Web-Welt hosten“.
