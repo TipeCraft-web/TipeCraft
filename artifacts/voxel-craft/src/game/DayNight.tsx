@@ -1,3 +1,4 @@
+
 import { useEffect, useMemo, useRef } from 'react';
 import { getMasterGain } from './blockSounds';
 import { useSettings } from './settings';
@@ -6,6 +7,7 @@ import * as THREE from 'three';
 import { isWaterBlock } from './blocks';
 import { Biome } from './biomes';
 import { getBiomeAt, SEA_LEVEL, worldManager } from './worldGen';
+import { activeMultiplayerSession, type TimeSyncMessage } from './multiplayer';
 
 export interface DayNightProps {
   playerPosRef: React.MutableRefObject<{ x: number; y: number; z: number }>;
@@ -156,6 +158,8 @@ export function DayNight({
 
   const lastSeedRef = useRef<number | null>(null);
   const hasSpawnedRef = useRef(false);
+  const lastObservedTimeRef = useRef<number>(0.28);
+  const syncTimerRef = useRef<number>(0);
 
   const weatherRef = useRef<WeatherType>('clear');
   const weatherTimerRef = useRef<number>(260 + Math.random() * 240);
@@ -213,6 +217,41 @@ export function DayNight({
     return geo;
   }, []);
 
+  // Zeit- und Wetter-Synchronisation empfangen & bei Beitritt senden
+  useEffect(() => {
+    const onTimeSync = (e: Event) => {
+      const msg = (e as CustomEvent<TimeSyncMessage>).detail;
+      if (typeof msg.dayTime === 'number' && Number.isFinite(msg.dayTime)) {
+        const normalized = (((msg.dayTime % 1) + 1) % 1);
+        dayTimeRef.current = normalized;
+        lastObservedTimeRef.current = normalized;
+        hasSpawnedRef.current = true;
+      }
+      if (msg.weather === 'clear' || msg.weather === 'rain') {
+        weatherRef.current = msg.weather;
+        weatherTimerRef.current = msg.weather === 'rain' ? 180 : 360;
+      }
+    };
+
+    const onPeerConnected = (e: Event) => {
+      const peerId = (e as CustomEvent<string>).detail;
+      if (activeMultiplayerSession?.getRole() === 'host' && peerId) {
+        activeMultiplayerSession.sendToPlayer(peerId, {
+          type: 'time-sync',
+          dayTime: dayTimeRef.current,
+          weather: weatherRef.current,
+        });
+      }
+    };
+
+    window.addEventListener('tipecraft-time-sync', onTimeSync);
+    window.addEventListener('tipecraft-peer-connected', onPeerConnected);
+    return () => {
+      window.removeEventListener('tipecraft-time-sync', onTimeSync);
+      window.removeEventListener('tipecraft-peer-connected', onPeerConnected);
+    };
+  }, [dayTimeRef]);
+
   useEffect(() => {
     const w = window as unknown as {
       __setWeather?: (mode: WeatherType) => void;
@@ -221,11 +260,13 @@ export function DayNight({
     w.__setWeather = (mode: WeatherType) => {
       weatherRef.current = mode;
       weatherTimerRef.current = mode === 'rain' ? 180 : 360;
+      activeMultiplayerSession?.sendTimeSync(dayTimeRef.current, mode);
     };
     w.__toggleWeather = () => {
       const next: WeatherType = weatherRef.current === 'clear' ? 'rain' : 'clear';
       weatherRef.current = next;
       weatherTimerRef.current = next === 'rain' ? 180 : 360;
+      activeMultiplayerSession?.sendTimeSync(dayTimeRef.current, next);
       return next;
     };
     return () => {
@@ -233,7 +274,7 @@ export function DayNight({
       delete w.__setWeather;
       delete w.__toggleWeather;
     };
-  }, []);
+  }, [dayTimeRef]);
 
   useEffect(() => {
     if (!scene.background) {
@@ -251,6 +292,7 @@ export function DayNight({
     if (lastSeedRef.current !== currentSeed) {
       lastSeedRef.current = currentSeed;
       dayTimeRef.current = 0.28;
+      lastObservedTimeRef.current = 0.28;
       hasSpawnedRef.current = false;
       weatherRef.current = 'clear';
       weatherTimerRef.current = 260 + Math.random() * 240;
@@ -265,9 +307,16 @@ export function DayNight({
       worldManager.chunks.size > 0 &&
       (Math.abs(px) > 0.001 || Math.abs(pz) > 0.001 || py !== 80);
 
+    const session = activeMultiplayerSession;
+    const isGuest = session?.getRole() === 'guest';
+    const isHost = session?.getRole() === 'host';
+
     if (!isWorldActive) {
-      dayTimeRef.current = 0.28;
-      hasSpawnedRef.current = false;
+      if (!isGuest) {
+        dayTimeRef.current = 0.28;
+        lastObservedTimeRef.current = 0.28;
+        hasSpawnedRef.current = false;
+      }
       updateRainAudio(0, false);
       if (rainMeshRef.current) rainMeshRef.current.visible = false;
       if (snowMeshRef.current) snowMeshRef.current.visible = false;
@@ -275,18 +324,44 @@ export function DayNight({
     } else {
       if (!hasSpawnedRef.current) {
         hasSpawnedRef.current = true;
-        dayTimeRef.current = 0.28;
+        if (!isGuest) {
+          dayTimeRef.current = 0.28;
+          lastObservedTimeRef.current = 0.28;
+        }
       }
-      dayTimeRef.current = (dayTimeRef.current + dt / 1200) % 1;
 
-      weatherTimerRef.current -= dt;
-      if (weatherTimerRef.current <= 0) {
-        if (weatherRef.current === 'clear') {
-          weatherRef.current = 'rain';
-          weatherTimerRef.current = 110 + Math.random() * 110;
-        } else {
-          weatherRef.current = 'clear';
-          weatherTimerRef.current = 300 + Math.random() * 300;
+      // Prüfen, ob /time day oder /time night ausgeführt wurde
+      const timeJump = Math.abs(dayTimeRef.current - lastObservedTimeRef.current);
+      if (session && timeJump > 0.02 && timeJump < 0.98) {
+        session.sendTimeSync(dayTimeRef.current, weatherRef.current);
+      }
+
+      dayTimeRef.current = (dayTimeRef.current + dt / 1200) % 1;
+      lastObservedTimeRef.current = dayTimeRef.current;
+
+      // Nur Host oder Einzelspieler steuert automatische Wetterwechsel
+      if (!isGuest) {
+        weatherTimerRef.current -= dt;
+        if (weatherTimerRef.current <= 0) {
+          if (weatherRef.current === 'clear') {
+            weatherRef.current = 'rain';
+            weatherTimerRef.current = 110 + Math.random() * 110;
+          } else {
+            weatherRef.current = 'clear';
+            weatherTimerRef.current = 300 + Math.random() * 300;
+          }
+          if (isHost) {
+            session.sendTimeSync(dayTimeRef.current, weatherRef.current);
+          }
+        }
+      }
+
+      // Host gleicht alle 10 Sekunden die exakte Tageszeit mit allen Spielern ab
+      if (isHost) {
+        syncTimerRef.current += dt;
+        if (syncTimerRef.current >= 10) {
+          syncTimerRef.current = 0;
+          session.sendTimeSync(dayTimeRef.current, weatherRef.current);
         }
       }
     }
@@ -559,4 +634,3 @@ export function DayNight({
 }
 
 export default DayNight;
-
