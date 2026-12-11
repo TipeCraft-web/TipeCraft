@@ -1,435 +1,353 @@
 
-export type MultiplayerRole = 'host' | 'guest';
+import { randomInt, randomUUID } from "node:crypto";
+import type { IncomingMessage, Server } from "node:http";
+import type { Duplex } from "node:stream";
+import { WebSocket, WebSocketServer } from "ws";
+import { logger } from "./logger";
 
-export interface BlockChangeMessage {
-  type: 'block-change';
-  x: number;
-  y: number;
-  z: number;
-  blockType: number;
+type PeerRole = "host" | "guest";
+
+interface RoomPeer {
+  id: string;
+  role: PeerRole;
+  socket: WebSocket | null;
 }
 
-export interface PlayerStateMessage {
-  type: 'player-state';
-  playerId?: string;
-  x: number;
-  y: number;
-  z: number;
-  yaw: number;
+interface Room {
+  code: string;
+  host: RoomPeer;
+  peers: Map<string, RoomPeer>;
+  expiresAt: number;
+  isDedicated?: boolean;
+  worldInit?: unknown;
+  blockHistory?: unknown[];
+  chatHistory?: unknown[];
 }
 
-export interface WorldInitMessage {
-  type: 'world-init';
-  seed: number;
-  worldType: 'normal' | 'superflat';
-  mode: 'CREATIVE' | 'SURVIVAL';
-  modeLocked: boolean;
-  worldBorderEnabled: boolean;
-  viewDistance: number;
-  fogEnabled: boolean;
-  spawn: { x: number; y: number; z: number };
-}
+const DEDICATED_CODE = "999999";
+const MAX_BLOCK_HISTORY = 10_000;
+const MAX_CHAT_HISTORY = 100;
 
-export interface BlockHistoryMessage {
-  type: 'block-history';
-  changes: BlockChangeMessage[];
-}
+const rooms = new Map<string, Room>();
+const ROOM_TTL_MS = 60 * 60 * 1000;
+const MAX_GUESTS = 8;
+const MAX_ACTIVE_ROOMS = 256;
+const MAX_SIGNAL_BYTES = 256 * 1024;
 
-export interface ChatMessage {
-  type: 'chat';
-  playerId?: string;
-  sender?: string;
-  text: string;
-  timestamp?: number;
-}
-
-export type MultiplayerGameMessage =
-  | BlockChangeMessage
-  | PlayerStateMessage
-  | WorldInitMessage
-  | BlockHistoryMessage
-  | ChatMessage;
-
-type SignalMessage =
-  | { kind: 'offer' | 'answer'; description: RTCSessionDescriptionInit }
-  | { kind: 'candidate'; candidate: RTCIceCandidateInit };
-
-type ServerMessage =
-  | { type: 'room-created'; code: string; peerId: string }
-  | { type: 'joined'; peerId: string; hostId: string; dedicated?: boolean }
-  | { type: 'peer-joined'; peerId: string }
-  | { type: 'peer-left'; peerId: string }
-  | { type: 'signal'; fromId: string; signal: SignalMessage }
-  | { type: 'game-data'; fromId: string; data: unknown }
-  | { type: 'room-closed'; reason: string }
-  | { type: 'error'; message: string };
-
-export interface MultiplayerCallbacks {
-  onRoomCreated: (code: string) => void;
-  onJoined: () => void;
-  onPeerConnected: (peerId: string) => void;
-  onPeerDisconnected: (peerId: string) => void;
-  onData: (peerId: string, message: MultiplayerGameMessage) => void;
-  onError: (message: string) => void;
-  onRoomClosed: (reason: string) => void;
-}
-
-interface PeerConnectionEntry {
-  connection: RTCPeerConnection;
-  channel: RTCDataChannel | null;
-  pendingCandidates: RTCIceCandidateInit[];
-}
-
-const STUN_SERVERS: RTCIceServer[] = [
-  { urls: 'stun:stun.l.google.com:19302' },
-];
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function isBlockChange(value: unknown): value is BlockChangeMessage {
-  return isRecord(value) && value.type === 'block-change' &&
-    Number.isInteger(value.x) && Number.isInteger(value.y) &&
-    Number.isInteger(value.z) && Number.isInteger(value.blockType);
-}
-
-function isGameMessage(value: unknown): value is MultiplayerGameMessage {
-  if (!isRecord(value) || typeof value.type !== 'string') return false;
-  if (value.type === 'block-change') return isBlockChange(value);
-  if (value.type === 'block-history') {
-    return Array.isArray(value.changes) && value.changes.length <= 10_000 &&
-      value.changes.every(isBlockChange);
+function sendJson(socket: WebSocket | null, value: unknown): void {
+  if (socket && socket.readyState === WebSocket.OPEN) {
+    socket.send(JSON.stringify(value));
   }
-  if (value.type === 'player-state') {
-    return Number.isFinite(value.x) && Number.isFinite(value.y) &&
-      Number.isFinite(value.z) && Number.isFinite(value.yaw);
-  }
-  if (value.type === 'chat') {
-    return typeof value.text === 'string' && value.text.length <= 500;
-  }
-  if (value.type === 'world-init') {
-    return Number.isInteger(value.seed) &&
-      (value.worldType === 'normal' || value.worldType === 'superflat') &&
-      (value.mode === 'CREATIVE' || value.mode === 'SURVIVAL') &&
-      typeof value.modeLocked === 'boolean' &&
-      typeof value.worldBorderEnabled === 'boolean' &&
-      Number.isInteger(value.viewDistance) &&
-      typeof value.fogEnabled === 'boolean' &&
-      isRecord(value.spawn) &&
-      Number.isFinite(value.spawn.x) && Number.isFinite(value.spawn.y) &&
-      Number.isFinite(value.spawn.z);
-  }
-  return false;
 }
 
-export let activeMultiplayerSession: MultiplayerSession | null = null;
+function rejectUpgrade(socket: Duplex, status: number, text: string): void {
+  socket.write(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\n\r\n`);
+  socket.destroy();
+}
 
-export class MultiplayerSession {
-  private socket: WebSocket | null = null;
-  private readonly peers = new Map<string, PeerConnectionEntry>();
-  private heartbeatTimer: number | null = null;
-  private closedByUser = false;
-  private hostId: string | null = null;
-  private role: MultiplayerRole | null = null;
-  private isDedicated = false;
-  localPlayerId = '';
+function ensureDedicatedRoom(): Room {
+  const existing = rooms.get(DEDICATED_CODE);
+  if (existing) return existing;
 
-  constructor(private readonly callbacks: MultiplayerCallbacks) {
-    activeMultiplayerSession = this;
-  }
+  const serverHost: RoomPeer = { id: "server-host", role: "host", socket: null };
+  const dedicatedRoom: Room = {
+    code: DEDICATED_CODE,
+    host: serverHost,
+    peers: new Map([[serverHost.id, serverHost]]),
+    expiresAt: Number.MAX_SAFE_INTEGER,
+    isDedicated: true,
+    worldInit: {
+      type: "world-init",
+      seed: 123456,
+      worldType: "normal",
+      mode: "CREATIVE",
+      modeLocked: false,
+      worldBorderEnabled: false,
+      viewDistance: 8,
+      fogEnabled: true,
+      spawn: { x: 0, y: 80, z: 0 },
+    },
+    blockHistory: [],
+    chatHistory: [],
+  };
 
-  createRoom(): Promise<string> {
-    this.role = 'host';
-    return this.openSignalingSocket('host').then(result => result.code ?? '');
-  }
+  rooms.set(DEDICATED_CODE, dedicatedRoom);
+  logger.info({ code: DEDICATED_CODE }, "24/7 Dedicated Multiplayer Room ready");
+  return dedicatedRoom;
+}
 
-  joinRoom(code: string): Promise<void> {
-    this.role = 'guest';
-    return this.openSignalingSocket('guest', code).then(() => undefined);
-  }
+function createRoom(hostSocket: WebSocket): Room {
+  let code = "";
+  do {
+    code = String(randomInt(100_000, 1_000_000));
+  } while (rooms.has(code) || code === DEDICATED_CODE);
 
-  private openSignalingSocket(
-    role: MultiplayerRole,
-    code?: string,
-  ): Promise<{ code?: string; peerId: string }> {
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const query = new URLSearchParams({ role });
-    if (code) query.set('code', code);
+  const host: RoomPeer = { id: randomUUID(), role: "host", socket: hostSocket };
+  const room: Room = {
+    code,
+    host,
+    peers: new Map([[host.id, host]]),
+    expiresAt: Date.now() + ROOM_TTL_MS,
+  };
+  rooms.set(code, room);
+  sendJson(hostSocket, { type: "room-created", code, peerId: host.id });
+  logger.info({ activeRooms: rooms.size }, "Multiplayer room created");
+  return room;
+}
 
-    return new Promise((resolve, reject) => {
-      const socket = new WebSocket(`${protocol}//${window.location.host}/api/multiplayer?${query}`);
-      this.socket = socket;
-      let settled = false;
-
-      socket.onopen = () => {
-        this.heartbeatTimer = window.setInterval(() => {
-          if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'heartbeat' }));
-        }, 25_000);
-      };
-
-      socket.onmessage = event => {
-        let message: ServerMessage;
-        try {
-          message = JSON.parse(String(event.data)) as ServerMessage;
-        } catch {
-          this.callbacks.onError('Die Antwort des Verbindungsdienstes war ungültig.');
-          return;
-        }
-
-        if (message.type === 'error') {
-          this.callbacks.onError(message.message);
-          if (!settled) {
-            settled = true;
-            reject(new Error(message.message));
-          }
-          return;
-        }
-        if (message.type === 'room-created') {
-          this.localPlayerId = message.peerId;
-          this.callbacks.onRoomCreated(message.code);
-          if (!settled) {
-            settled = true;
-            resolve({ code: message.code, peerId: message.peerId });
-          }
-          return;
-        }
-        if (message.type === 'joined') {
-          this.localPlayerId = message.peerId;
-          this.hostId = message.hostId;
-          this.isDedicated = Boolean(message.dedicated);
-          this.callbacks.onJoined();
-          if (this.isDedicated) {
-            this.callbacks.onPeerConnected(message.hostId);
-          }
-          if (!settled) {
-            settled = true;
-            resolve({ peerId: message.peerId });
-          }
-          return;
-        }
-        if (message.type === 'game-data' && isGameMessage(message.data)) {
-          if (message.data.type === 'chat') {
-            window.dispatchEvent(new CustomEvent('tipecraft-chat', { detail: message.data }));
-          }
-          this.callbacks.onData(message.fromId, message.data);
-          return;
-        }
-        if (message.type === 'peer-joined' && this.role === 'host') {
-          void this.ensurePeer(message.peerId, true);
-          return;
-        }
-        if (message.type === 'peer-left') {
-          if (this.isDedicated) {
-            this.callbacks.onPeerDisconnected(message.peerId);
-          } else {
-            this.removePeer(message.peerId);
-          }
-          return;
-        }
-        if (message.type === 'room-closed') {
-          this.callbacks.onRoomClosed(message.reason);
-          return;
-        }
-        if (message.type === 'signal') {
-          const peerId = this.role === 'guest' ? this.hostId ?? message.fromId : message.fromId;
-          void this.handleSignal(peerId, message.signal);
-        }
-      };
-
-      socket.onerror = () => {
-        const error = new Error('Der Verbindungsdienst ist gerade nicht erreichbar.');
-        this.callbacks.onError(error.message);
-        if (!settled) {
-          settled = true;
-          reject(error);
-        }
-      };
-
-      socket.onclose = event => {
-        this.clearHeartbeat();
-        if (!this.closedByUser && event.code !== 1000) {
-          this.callbacks.onRoomClosed('Die Verbindung zum Verbindungsdienst wurde getrennt.');
-        }
-        if (!settled) {
-          settled = true;
-          reject(new Error('Die Verbindung wurde vorzeitig geschlossen.'));
-        }
-      };
-    });
-  }
-
-  private async ensurePeer(peerId: string, initiator: boolean): Promise<PeerConnectionEntry> {
-    const existing = this.peers.get(peerId);
-    if (existing) return existing;
-
-    const connection = new RTCPeerConnection({ iceServers: STUN_SERVERS });
-    const entry: PeerConnectionEntry = {
-      connection,
-      channel: null,
-      pendingCandidates: [],
-    };
-    this.peers.set(peerId, entry);
-
-    connection.onicecandidate = event => {
-      if (event.candidate) {
-        this.sendSignal(peerId, { kind: 'candidate', candidate: event.candidate.toJSON() });
-      }
-    };
-    connection.ondatachannel = event => this.attachDataChannel(peerId, entry, event.channel);
-    connection.onconnectionstatechange = () => {
-      if (connection.connectionState === 'failed') {
-        this.callbacks.onError('Direkte Verbindung fehlgeschlagen. Dieses Netzwerk benötigt möglicherweise eine Relay-Verbindung.');
-        this.removePeer(peerId);
-      }
-    };
-    connection.oniceconnectionstatechange = () => {
-      if (connection.iceConnectionState === 'failed') {
-        this.callbacks.onError('WebRTC konnte keine direkte Verbindung herstellen.');
-      }
-    };
-
-    if (initiator) {
-      this.attachDataChannel(peerId, entry, connection.createDataChannel('tipecraft-game'));
-      const offer = await connection.createOffer();
-      await connection.setLocalDescription(offer);
-      if (connection.localDescription) {
-        this.sendSignal(peerId, { kind: 'offer', description: connection.localDescription.toJSON() });
-      }
+function closeRoom(room: Room, reason: string): void {
+  if (room.isDedicated) return;
+  if (rooms.get(room.code) !== room) return;
+  rooms.delete(room.code);
+  for (const peer of room.peers.values()) {
+    if (peer.role !== "host") sendJson(peer.socket, { type: "room-closed", reason });
+    if (peer.socket && peer.socket.readyState === WebSocket.OPEN) {
+      peer.socket.close(1000, reason);
     }
-    return entry;
   }
+  logger.info({ activeRooms: rooms.size }, "Multiplayer room closed");
+}
 
-  private async handleSignal(peerId: string, signal: SignalMessage): Promise<void> {
+function broadcastDedicated(
+  room: Room,
+  senderId: string,
+  gameMessage: Record<string, unknown>,
+): void {
+  for (const peer of room.peers.values()) {
+    if (peer.id === senderId || !peer.socket) continue;
+    sendJson(peer.socket, { type: "game-data", fromId: senderId, data: gameMessage });
+  }
+}
+
+function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
+  room.peers.set(peer.id, peer);
+
+  socket.on("message", (data, isBinary) => {
+    const payload = Array.isArray(data)
+      ? Buffer.concat(data)
+      : Buffer.isBuffer(data)
+        ? data
+        : Buffer.from(data);
+    if (isBinary || payload.byteLength > MAX_SIGNAL_BYTES) {
+      socket.close(1009, "Signaling message too large");
+      return;
+    }
+
+    let message: unknown;
     try {
-      const entry = await this.ensurePeer(peerId, false);
-      if (signal.kind === 'candidate') {
-        if (entry.connection.remoteDescription) {
-          await entry.connection.addIceCandidate(signal.candidate);
-        } else {
-          entry.pendingCandidates.push(signal.candidate);
-        }
-        return;
-      }
-
-      await entry.connection.setRemoteDescription(signal.description);
-      for (const candidate of entry.pendingCandidates.splice(0)) {
-        await entry.connection.addIceCandidate(candidate);
-      }
-
-      if (signal.kind === 'offer') {
-        const answer = await entry.connection.createAnswer();
-        await entry.connection.setLocalDescription(answer);
-        if (entry.connection.localDescription) {
-          this.sendSignal(peerId, { kind: 'answer', description: entry.connection.localDescription.toJSON() });
-        }
-      }
+      message = JSON.parse(payload.toString());
     } catch {
-      this.callbacks.onError('Beim Aushandeln der direkten Spielverbindung ist ein Fehler aufgetreten.');
+      socket.close(1003, "Invalid signaling message");
+      return;
     }
-  }
+    if (!message || typeof message !== "object") return;
 
-  private attachDataChannel(peerId: string, entry: PeerConnectionEntry, channel: RTCDataChannel): void {
-    entry.channel = channel;
-    channel.onopen = () => this.callbacks.onPeerConnected(peerId);
-    channel.onclose = () => {
-      if (entry.channel === channel) {
-        entry.channel = null;
-        this.callbacks.onPeerDisconnected(peerId);
+    const packet = message as Record<string, unknown>;
+    if (!room.isDedicated) {
+      room.expiresAt = Date.now() + ROOM_TTL_MS;
+    }
+
+    if (packet.type === "heartbeat") {
+      sendJson(socket, { type: "heartbeat" });
+      return;
+    }
+
+    if (
+      room.isDedicated &&
+      packet.type === "game-data" &&
+      packet.data &&
+      typeof packet.data === "object"
+    ) {
+      const gameMsg = packet.data as Record<string, unknown>;
+      if (gameMsg.type === "player-state") {
+        const normalized = { ...gameMsg, playerId: peer.id };
+        broadcastDedicated(room, peer.id, normalized);
+      } else if (gameMsg.type === "block-change") {
+        if (room.blockHistory) {
+          room.blockHistory.push(gameMsg);
+          if (room.blockHistory.length > MAX_BLOCK_HISTORY) {
+            room.blockHistory.shift();
+          }
+        }
+        broadcastDedicated(room, peer.id, gameMsg);
+      } else if (gameMsg.type === "chat" && typeof gameMsg.text === "string") {
+        const text = gameMsg.text.trim().slice(0, 500);
+        if (!text) return;
+        const normalizedChat = {
+          type: "chat",
+          playerId: peer.id,
+          sender: typeof gameMsg.sender === "string" ? gameMsg.sender.slice(0, 32) : undefined,
+          text,
+          timestamp: Date.now(),
+        };
+        if (room.chatHistory) {
+          room.chatHistory.push(normalizedChat);
+          if (room.chatHistory.length > MAX_CHAT_HISTORY) {
+            room.chatHistory.shift();
+          }
+        }
+        broadcastDedicated(room, peer.id, normalizedChat);
       }
-    };
-    channel.onerror = () => this.callbacks.onError('Die Datenverbindung zu einem Mitspieler wurde unterbrochen.');
-    channel.onmessage = event => {
-      if (typeof event.data !== 'string' || event.data.length > 256_000) return;
-      let message: unknown;
-      try {
-        message = JSON.parse(event.data);
-      } catch {
+      return;
+    }
+
+    if (
+      packet.type !== "signal" ||
+      typeof packet.targetId !== "string" ||
+      !packet.signal ||
+      typeof packet.signal !== "object"
+    ) {
+      return;
+    }
+
+    const target = room.peers.get(packet.targetId);
+    if (
+      !target ||
+      target.role === peer.role ||
+      !target.socket ||
+      target.socket.readyState !== WebSocket.OPEN
+    ) {
+      return;
+    }
+    sendJson(target.socket, {
+      type: "signal",
+      fromId: peer.id,
+      signal: packet.signal,
+    });
+  });
+
+  socket.on("close", () => {
+    if (peer.role === "host") {
+      closeRoom(room, "Host left");
+      return;
+    }
+
+    room.peers.delete(peer.id);
+    if (room.isDedicated) {
+      for (const other of room.peers.values()) {
+        if (other.socket) sendJson(other.socket, { type: "peer-left", peerId: peer.id });
+      }
+    } else {
+      room.expiresAt = Date.now() + ROOM_TTL_MS;
+      sendJson(room.host.socket, { type: "peer-left", peerId: peer.id });
+    }
+  });
+
+  socket.on("error", (error) => {
+    logger.debug({ err: error, role: peer.role }, "Multiplayer signaling socket error");
+  });
+}
+
+export function attachMultiplayerSignaling(server: Server): WebSocketServer {
+  ensureDedicatedRoom();
+
+  const webSocketServer = new WebSocketServer({
+    noServer: true,
+    maxPayload: MAX_SIGNAL_BYTES,
+    perMessageDeflate: false,
+  });
+
+  server.on("upgrade", (request: IncomingMessage, socket, head) => {
+    const url = new URL(request.url ?? "/", "http://localhost");
+    if (url.pathname !== "/api/multiplayer") {
+      rejectUpgrade(socket, 404, "Not Found");
+      return;
+    }
+
+    const role = url.searchParams.get("role");
+    const code = url.searchParams.get("code") ?? "";
+    if (role !== "host" && role !== "guest") {
+      rejectUpgrade(socket, 400, "Bad Request");
+      return;
+    }
+    if (role === "guest" && !/^\d{6}$/.test(code)) {
+      rejectUpgrade(socket, 400, "Invalid Room Code");
+      return;
+    }
+
+    webSocketServer.handleUpgrade(request, socket, head, (webSocket) => {
+      if (role === "host") {
+        if (rooms.size >= MAX_ACTIVE_ROOMS) {
+          sendJson(webSocket, {
+            type: "error",
+            message: "Derzeit sind zu viele Web-Welten aktiv. Bitte später erneut versuchen.",
+          });
+          webSocket.close(1013, "Too many rooms");
+          return;
+        }
+        const room = createRoom(webSocket);
+        attachPeer(webSocket, room, room.host);
         return;
       }
-      if (!isGameMessage(message)) return;
 
-      let normalized: MultiplayerGameMessage = message;
-      if (this.role === 'host' && (normalized.type === 'player-state' || normalized.type === 'chat')) {
-        normalized = { ...normalized, playerId: peerId };
+      const room = rooms.get(code);
+      const isHostAlive =
+        room?.isDedicated || room?.host.socket?.readyState === WebSocket.OPEN;
+      if (!room || room.expiresAt <= Date.now() || !isHostAlive) {
+        sendJson(webSocket, {
+          type: "error",
+          message: "Diese Web-Welt wurde nicht gefunden oder ist nicht mehr verfügbar.",
+        });
+        webSocket.close(1008, "Room not found");
+        return;
       }
-      if (
-        this.role === 'host' &&
-        (normalized.type === 'player-state' || normalized.type === 'block-change' || normalized.type === 'chat')
-      ) {
-        this.sendToAll(normalized);
+      if (room.peers.size - 1 >= MAX_GUESTS) {
+        sendJson(webSocket, {
+          type: "error",
+          message: "Diese Web-Welt ist bereits voll.",
+        });
+        webSocket.close(1008, "Room full");
+        return;
       }
-      if (normalized.type === 'chat') {
-        window.dispatchEvent(new CustomEvent('tipecraft-chat', { detail: normalized }));
-      }
-      this.callbacks.onData(peerId, normalized);
-    };
-  }
 
-  private sendSignal(targetId: string, signal: SignalMessage): void {
-    if (this.socket?.readyState === WebSocket.OPEN) {
-      this.socket.send(JSON.stringify({ type: 'signal', targetId, signal }));
-    }
-  }
+      const guest: RoomPeer = { id: randomUUID(), role: "guest", socket: webSocket };
+      if (!room.isDedicated) room.expiresAt = Date.now() + ROOM_TTL_MS;
+      attachPeer(webSocket, room, guest);
 
-  sendChat(text: string, sender?: string): void {
-    const trimmed = text.trim().slice(0, 500);
-    if (!trimmed) return;
-    this.sendToAll({
-      type: 'chat',
-      playerId: this.localPlayerId,
-      sender,
-      text: trimmed,
-      timestamp: Date.now(),
+      sendJson(webSocket, {
+        type: "joined",
+        peerId: guest.id,
+        hostId: room.host.id,
+        dedicated: Boolean(room.isDedicated),
+      });
+
+      if (room.isDedicated) {
+        sendJson(webSocket, {
+          type: "game-data",
+          fromId: room.host.id,
+          data: room.worldInit,
+        });
+        sendJson(webSocket, {
+          type: "game-data",
+          fromId: room.host.id,
+          data: { type: "block-history", changes: room.blockHistory ?? [] },
+        });
+        for (const chatMsg of room.chatHistory ?? []) {
+          sendJson(webSocket, {
+            type: "game-data",
+            fromId: room.host.id,
+            data: chatMsg,
+          });
+        }
+        for (const other of room.peers.values()) {
+          if (other.id !== guest.id && other.socket) {
+            sendJson(other.socket, { type: "peer-joined", peerId: guest.id });
+          }
+        }
+      } else {
+        sendJson(room.host.socket, { type: "peer-joined", peerId: guest.id });
+      }
     });
-  }
+  });
 
-  sendToPlayer(peerId: string, message: MultiplayerGameMessage): void {
-    if (this.isDedicated && this.socket?.readyState === WebSocket.OPEN) {
-      this.socket.send(JSON.stringify({ type: 'game-data', data: message }));
-      return;
+  const cleanupTimer = setInterval(() => {
+    const now = Date.now();
+    for (const room of rooms.values()) {
+      if (!room.isDedicated && room.expiresAt <= now) closeRoom(room, "Room expired");
     }
-    const channel = this.peers.get(peerId)?.channel;
-    if (channel?.readyState === 'open') channel.send(JSON.stringify(message));
-  }
+  }, 60_000);
+  cleanupTimer.unref();
 
-  sendToAll(message: MultiplayerGameMessage): void {
-    if (this.isDedicated && this.socket?.readyState === WebSocket.OPEN) {
-      this.socket.send(JSON.stringify({ type: 'game-data', data: message }));
-      return;
-    }
-    if (this.role === 'guest' && this.hostId) {
-      this.sendToPlayer(this.hostId, message);
-      return;
-    }
-    for (const entry of this.peers.values()) {
-      if (entry.channel?.readyState === 'open') entry.channel.send(JSON.stringify(message));
-    }
-  }
-
-  private removePeer(peerId: string): void {
-    const entry = this.peers.get(peerId);
-    if (!entry) return;
-    entry.channel?.close();
-    entry.connection.close();
-    this.peers.delete(peerId);
-  }
-
-  private clearHeartbeat(): void {
-    if (this.heartbeatTimer !== null) {
-      window.clearInterval(this.heartbeatTimer);
-      this.heartbeatTimer = null;
-    }
-  }
-
-  close(): void {
-    this.closedByUser = true;
-    this.clearHeartbeat();
-    for (const peerId of this.peers.keys()) this.removePeer(peerId);
-    this.socket?.close(1000, 'Session ended');
-    this.socket = null;
-    if (activeMultiplayerSession === this) {
-      activeMultiplayerSession = null;
-    }
-  }
+  webSocketServer.on("close", () => clearInterval(cleanupTimer));
+  return webSocketServer;
 }
