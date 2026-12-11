@@ -37,6 +37,7 @@ interface Room {
   isDedicated?: boolean;
   worldInit?: unknown;
   blockMap?: Map<string, BlockChange>;
+  spawnProtectedMap?: Map<string, number>;
   chatHistory?: ChatItem[];
   dayTime?: number;
   lastTimeUpdate?: number;
@@ -49,9 +50,24 @@ const MAX_BLOCK_HISTORY = 25_000;
 const MAX_CHAT_HISTORY = 100;
 const BLOCK_BATCH_SIZE = 250;
 
+// Spawn-Schutz: 16x16 Spawn-Chunk (x: 0..15, z: 0..15)
+const SPAWN_PROTECT_MIN_X = 0;
+const SPAWN_PROTECT_MAX_X = 15;
+const SPAWN_PROTECT_MIN_Z = 0;
+const SPAWN_PROTECT_MAX_Z = 15;
+
+function isSpawnProtectedCoord(x: number, z: number): boolean {
+  return (
+    x >= SPAWN_PROTECT_MIN_X &&
+    x <= SPAWN_PROTECT_MAX_X &&
+    z >= SPAWN_PROTECT_MIN_Z &&
+    z <= SPAWN_PROTECT_MAX_Z
+  );
+}
+
 const rooms = new Map<string, Room>();
 const ROOM_TTL_MS = 60 * 60 * 1000;
-const MAX_GUESTS = 8;
+const MAX_GUESTS = 500;
 const MAX_ACTIVE_ROOMS = 256;
 const MAX_SIGNAL_BYTES = 1_048_576; // 1 MB Limit
 
@@ -128,6 +144,7 @@ async function initAndLoadDedicatedWorld(room: Room): Promise<void> {
       };
       if (Array.isArray(parsed.blocks) && room.blockMap) {
         room.blockMap.clear();
+        room.spawnProtectedMap?.clear();
         for (const b of parsed.blocks) {
           if (
             b &&
@@ -136,13 +153,17 @@ async function initAndLoadDedicatedWorld(room: Room): Promise<void> {
             Number.isInteger(b.z) &&
             Number.isInteger(b.blockType)
           ) {
-            room.blockMap.set(`${b.x},${b.y},${b.z}`, {
+            const key = `${b.x},${b.y},${b.z}`;
+            room.blockMap.set(key, {
               type: "block-change",
               x: b.x,
               y: b.y,
               z: b.z,
               blockType: b.blockType,
             });
+            if (isSpawnProtectedCoord(b.x, b.z)) {
+              room.spawnProtectedMap?.set(key, b.blockType);
+            }
           }
         }
       }
@@ -154,8 +175,12 @@ async function initAndLoadDedicatedWorld(room: Room): Promise<void> {
         room.weather = parsed.weather;
       }
       logger.info(
-        { code: room.code, loadedBlocks: room.blockMap?.size ?? 0 },
-        "24/7 Welt aus Turso-Datenbank geladen",
+        {
+          code: room.code,
+          loadedBlocks: room.blockMap?.size ?? 0,
+          protectedSpawnBlocks: room.spawnProtectedMap?.size ?? 0,
+        },
+        "24/7 Welt aus Turso-Datenbank geladen (Spawn-Chunk geschützt)",
       );
     } else {
       logger.info({ code: room.code }, "Keine gespeicherte Welt in Turso gefunden - starte frisch");
@@ -207,13 +232,7 @@ function sendJson(socket: WebSocket | null, value: unknown): void {
 }
 
 function rejectUpgrade(socket: Duplex, status: number, text: string): void {
-  socket.write(`HTTP/1.1 ${status} ${text}
-
-Connection: close
-
-
-
-`);
+  socket.write(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\n\r\n`);
   socket.destroy();
 }
 
@@ -247,6 +266,7 @@ function ensureDedicatedRoom(): Room {
       spawn: { x: 0, y: 120, z: 0 },
     },
     blockMap: new Map(),
+    spawnProtectedMap: new Map(),
     chatHistory: [],
     dayTime: 0.28,
     lastTimeUpdate: Date.now(),
@@ -359,6 +379,36 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
           const z = gameMsg.z as number;
           const blockType = gameMsg.blockType as number;
           const key = `${x},${y},${z}`;
+
+          // ── Spawn-Chunk-Schutz (0..15, 0..15) im 24/7-Raum ──────────────
+          if (isSpawnProtectedCoord(x, z)) {
+            // Der gespeicherte Zustand im Spawn-Chunk darf nicht überschrieben werden:
+            // Entweder der gespeicherte Block aus der Datenbank oder (für unbebaute Natur-Blöcke)
+            // die Rückmeldung an den Spieler, den Block wiederherzustellen.
+            const protectedBlockType = room.spawnProtectedMap?.get(key);
+            if (protectedBlockType !== undefined) {
+              // Gespeicherten Bauwerk-Block sofort beim Spieler wiederherstellen
+              sendJson(socket, {
+                type: "game-data",
+                fromId: room.host.id,
+                data: { type: "block-change", x, y, z, blockType: protectedBlockType },
+              });
+            }
+            // Warnhinweis im Chat nur für diesen Spieler
+            sendJson(socket, {
+              type: "game-data",
+              fromId: room.host.id,
+              data: {
+                type: "chat",
+                text: "Der Spawn-Chunk ist geschützt!",
+                sender: "Server",
+                timestamp: Date.now(),
+              },
+            });
+            // Änderung wird weder gespeichert noch an andere Spieler verteilt
+            return;
+          }
+
           room.blockMap.set(key, { type: "block-change", x, y, z, blockType });
           if (room.blockMap.size > MAX_BLOCK_HISTORY) {
             const oldestKey = room.blockMap.keys().next().value;
@@ -521,14 +571,12 @@ export function attachMultiplayerSignaling(server: Server): WebSocketServer {
       });
 
       if (room.isDedicated) {
-        // 1. Welt-Startdaten senden
         sendJson(webSocket, {
           type: "game-data",
           fromId: room.host.id,
           data: room.worldInit,
         });
 
-        // 2. Alle bisherigen Blöcke in 250er-Häppchen aufteilen und senden
         const allBlocks = room.blockMap ? [...room.blockMap.values()] : [];
         for (let i = 0; i < allBlocks.length; i += BLOCK_BATCH_SIZE) {
           sendJson(webSocket, {
@@ -538,7 +586,6 @@ export function attachMultiplayerSignaling(server: Server): WebSocketServer {
           });
         }
 
-        // 3. Aktuelle Tageszeit & Wetter senden
         sendJson(webSocket, {
           type: "game-data",
           fromId: room.host.id,
@@ -550,7 +597,6 @@ export function attachMultiplayerSignaling(server: Server): WebSocketServer {
           },
         });
 
-        // 4. Bisherigen Chat-Verlauf senden
         for (const msg of room.chatHistory ?? []) {
           sendJson(webSocket, {
             type: "game-data",
@@ -578,7 +624,6 @@ export function attachMultiplayerSignaling(server: Server): WebSocketServer {
   }, 60_000);
   cleanupTimer.unref();
 
-  // Zusätzlicher Sicherheits-Save alle 5 Minuten, falls Zeit/Wetter geändert wurde
   const periodicDbSave = setInterval(() => {
     void saveDedicatedWorldNow(dedicatedRoom);
   }, 5 * 60_000);
