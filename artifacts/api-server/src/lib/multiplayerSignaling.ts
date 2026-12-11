@@ -48,7 +48,7 @@ interface Room {
 
 const DEDICATED_CODE = "999999";
 const ADMIN_PASSWORD = process.env.SPAWN_ADMIN_PASSWORD || "ollebafar";
-const MAX_BLOCK_HISTORY = 25_000;
+const MAX_BLOCK_HISTORY = 100_000;
 const MAX_CHAT_HISTORY = 100;
 const BLOCK_BATCH_SIZE = 250;
 
@@ -69,7 +69,7 @@ function isSpawnProtectedCoord(x: number, z: number): boolean {
 
 const rooms = new Map<string, Room>();
 const ROOM_TTL_MS = 60 * 60 * 1000;
-const MAX_GUESTS = 8;
+const MAX_GUESTS = 500;
 const MAX_ACTIVE_ROOMS = 256;
 const MAX_SIGNAL_BYTES = 1_048_576;
 
