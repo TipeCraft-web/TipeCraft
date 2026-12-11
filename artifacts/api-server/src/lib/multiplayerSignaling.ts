@@ -1,194 +1,203 @@
-import { randomInt, randomUUID } from "node:crypto";
-import type { IncomingMessage, Server } from "node:http";
-import type { Duplex } from "node:stream";
-import { WebSocket, WebSocketServer } from "ws";
-import { logger } from "./logger";
+import { useState, useRef, useEffect, useCallback } from 'react';
 
-type PeerRole = "host" | "guest";
+interface Message { text: string; color: string; ts: number; }
 
-interface RoomPeer {
-  id: string;
-  role: PeerRole;
-  socket: WebSocket;
+interface Props {
+  tpRef:       React.MutableRefObject<{ x: number; y: number; z: number } | null>;
+  dayTimeRef:  React.MutableRefObject<number>;
+  onSetMode?:  (m: 'CREATIVE' | 'SURVIVAL') => void;
+  currentMode: 'CREATIVE' | 'SURVIVAL';
+  commandsEnabled: boolean;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
 }
 
-interface Room {
-  code: string;
-  host: RoomPeer;
-  peers: Map<string, RoomPeer>;
-  expiresAt: number;
-}
+const HELP = [
+  '/tp <x> <y> <z>  — Teleport',
+  '/time day         — Tag setzen',
+  '/time night       — Nacht setzen',
+  '/weather clear    — Sonne',
+  '/weather rain     — Regen',
+  '/weather toggle   — Wetter wechseln',
+  '/gamemode c|s     — Modus wechseln',
+  '/clear            — Chat leeren',
+];
 
-const rooms = new Map<string, Room>();
-const ROOM_TTL_MS = 60 * 60 * 1000;
-const MAX_GUESTS = 8;
-const MAX_ACTIVE_ROOMS = 256;
-const MAX_SIGNAL_BYTES = 32 * 1024;
+export default function Chat({ tpRef, dayTimeRef, onSetMode, currentMode, commandsEnabled, open, onOpenChange }: Props) {
+  const [input,    setInput]    = useState('');
+  const [messages, setMessages] = useState<Message[]>([
+    {
+      text: commandsEnabled
+        ? 'Drücke T um den Chat zu öffnen. /help für Befehle.'
+        : 'Drücke T um den Chat zu öffnen. Befehle sind in dieser Survival-Welt deaktiviert.',
+      color: '#aaa',
+      ts: Date.now(),
+    },
+  ]);
+  const inputRef  = useRef<HTMLInputElement>(null);
+  const listRef   = useRef<HTMLDivElement>(null);
 
-function sendJson(socket: WebSocket, value: unknown): void {
-  if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(value));
-}
+  const addMsg = useCallback((text: string, color = '#fff') => {
+    setMessages(prev => [...prev.slice(-19), { text, color, ts: Date.now() }]);
+  }, []);
 
-function rejectUpgrade(socket: Duplex, status: number, text: string): void {
-  socket.write(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\n\r\n`);
-  socket.destroy();
-}
-
-function createRoom(hostSocket: WebSocket): Room {
-  let code = "";
-  do {
-    code = String(randomInt(100_000, 1_000_000));
-  } while (rooms.has(code));
-
-  const host: RoomPeer = { id: randomUUID(), role: "host", socket: hostSocket };
-  const room: Room = {
-    code,
-    host,
-    peers: new Map([[host.id, host]]),
-    expiresAt: Date.now() + ROOM_TTL_MS,
-  };
-  rooms.set(code, room);
-  sendJson(hostSocket, { type: "room-created", code, peerId: host.id });
-  logger.info({ activeRooms: rooms.size }, "Multiplayer room created");
-  return room;
-}
-
-function closeRoom(room: Room, reason: string): void {
-  if (rooms.get(room.code) !== room) return;
-  rooms.delete(room.code);
-  for (const peer of room.peers.values()) {
-    if (peer.role !== "host") sendJson(peer.socket, { type: "room-closed", reason });
-    if (peer.socket.readyState === WebSocket.OPEN) peer.socket.close(1000, reason);
-  }
-  logger.info({ activeRooms: rooms.size }, "Multiplayer room closed");
-}
-
-function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
-  room.peers.set(peer.id, peer);
-
-  socket.on("message", (data, isBinary) => {
-    const payload = Array.isArray(data)
-      ? Buffer.concat(data)
-      : Buffer.isBuffer(data)
-        ? data
-        : Buffer.from(data);
-    if (isBinary || payload.byteLength > MAX_SIGNAL_BYTES) {
-      socket.close(1009, "Signaling message too large");
+  const runCommand = useCallback((raw: string) => {
+    if (!commandsEnabled) {
+      addMsg('Befehle sind in dieser Survival-Welt deaktiviert.', '#ff8888');
       return;
     }
-
-    let message: unknown;
-    try {
-      message = JSON.parse(payload.toString());
-    } catch {
-      socket.close(1003, "Invalid signaling message");
-      return;
-    }
-    if (!message || typeof message !== "object") return;
-
-    const packet = message as Record<string, unknown>;
-    room.expiresAt = Date.now() + ROOM_TTL_MS;
-
-    if (packet.type === "heartbeat") {
-      sendJson(socket, { type: "heartbeat" });
-      return;
-    }
-
-    if (packet.type !== "signal" || typeof packet.targetId !== "string" ||
-        !packet.signal || typeof packet.signal !== "object") {
-      return;
-    }
-
-    const target = room.peers.get(packet.targetId);
-    if (!target || target.role === peer.role || target.socket.readyState !== WebSocket.OPEN) return;
-    sendJson(target.socket, {
-      type: "signal",
-      fromId: peer.id,
-      signal: packet.signal,
-    });
-  });
-
-  socket.on("close", () => {
-    if (peer.role === "host") {
-      closeRoom(room, "Host left");
-      return;
-    }
-
-    room.peers.delete(peer.id);
-    room.expiresAt = Date.now() + ROOM_TTL_MS;
-    sendJson(room.host.socket, { type: "peer-left", peerId: peer.id });
-  });
-
-  socket.on("error", (error) => {
-    logger.debug({ err: error, role: peer.role }, "Multiplayer signaling socket error");
-  });
-}
-
-export function attachMultiplayerSignaling(server: Server): WebSocketServer {
-  const webSocketServer = new WebSocketServer({
-    noServer: true,
-    maxPayload: MAX_SIGNAL_BYTES,
-    perMessageDeflate: false,
-  });
-
-  server.on("upgrade", (request: IncomingMessage, socket, head) => {
-    const url = new URL(request.url ?? "/", "http://localhost");
-    if (url.pathname !== "/api/multiplayer") {
-      rejectUpgrade(socket, 404, "Not Found");
-      return;
-    }
-
-    const role = url.searchParams.get("role");
-    const code = url.searchParams.get("code") ?? "";
-    if (role !== "host" && role !== "guest") {
-      rejectUpgrade(socket, 400, "Bad Request");
-      return;
-    }
-    if (role === "guest" && !/^\d{6}$/.test(code)) {
-      rejectUpgrade(socket, 400, "Invalid Room Code");
-      return;
-    }
-
-    webSocketServer.handleUpgrade(request, socket, head, (webSocket) => {
-      if (role === "host") {
-        if (rooms.size >= MAX_ACTIVE_ROOMS) {
-          sendJson(webSocket, { type: "error", message: "Derzeit sind zu viele Web-Welten aktiv. Bitte später erneut versuchen." });
-          webSocket.close(1013, "Too many rooms");
-          return;
-        }
-        const room = createRoom(webSocket);
-        attachPeer(webSocket, room, room.host);
-        return;
+    const parts = raw.trim().split(/\s+/);
+    const cmd   = parts[0].toLowerCase();
+    if (cmd === '/tp') {
+      const [x, y, z] = [parseFloat(parts[1]), parseFloat(parts[2]), parseFloat(parts[3])];
+      if (isNaN(x) || isNaN(y) || isNaN(z)) { addMsg('Fehler: /tp <x> <y> <z>', '#ff6666'); return; }
+      tpRef.current = { x, y, z };
+      addMsg(`✓ Teleportiert zu ${x} ${y} ${z}`, '#5cb85c');
+    } else if (cmd === '/time') {
+      const t = parts[1]?.toLowerCase();
+      if (t === 'day' || t === 'tag')         { dayTimeRef.current = 0.5; addMsg('☀ Tag!', '#ffe060'); }
+      else if (t === 'night' || t === 'nacht') { dayTimeRef.current = 0.0; addMsg('🌙 Nacht!', '#8888ff'); }
+      else addMsg('Fehler: /time day|night', '#ff6666');
+    } else if (cmd === '/weather' || cmd === '/wetter') {
+      const weatherApi = window as unknown as {
+        __setWeather?: (mode: 'clear' | 'rain') => void;
+        __toggleWeather?: () => 'clear' | 'rain';
+      };
+      const w = parts[1]?.toLowerCase();
+      if (!weatherApi.__setWeather || !weatherApi.__toggleWeather) {
+        addMsg('Wetter ist gerade nicht verfügbar.', '#ff6666');
+      } else if (w === 'clear' || w === 'sun' || w === 'klar' || w === 'sonne') {
+        weatherApi.__setWeather('clear');
+        addMsg('☀ Wetter: klar', '#ffe060');
+      } else if (w === 'rain' || w === 'regen') {
+        weatherApi.__setWeather('rain');
+        addMsg('🌧 Wetter: Regen', '#88aaff');
+      } else if (w === undefined || w === 'toggle' || w === 'wechseln') {
+        const now = weatherApi.__toggleWeather();
+        addMsg(now === 'rain' ? '🌧 Wetter: Regen' : '☀ Wetter: klar', now === 'rain' ? '#88aaff' : '#ffe060');
+      } else {
+        addMsg('Fehler: /weather clear|rain|toggle', '#ff6666');
       }
-
-      const room = rooms.get(code);
-      if (!room || room.expiresAt <= Date.now() || room.host.socket.readyState !== WebSocket.OPEN) {
-        sendJson(webSocket, { type: "error", message: "Diese Web-Welt wurde nicht gefunden oder ist nicht mehr verfügbar." });
-        webSocket.close(1008, "Room not found");
-        return;
-      }
-      if (room.peers.size - 1 >= MAX_GUESTS) {
-        sendJson(webSocket, { type: "error", message: "Diese Web-Welt ist bereits voll." });
-        webSocket.close(1008, "Room full");
-        return;
-      }
-
-      const guest: RoomPeer = { id: randomUUID(), role: "guest", socket: webSocket };
-      room.expiresAt = Date.now() + ROOM_TTL_MS;
-      attachPeer(webSocket, room, guest);
-      sendJson(webSocket, { type: "joined", peerId: guest.id, hostId: room.host.id });
-      sendJson(room.host.socket, { type: "peer-joined", peerId: guest.id });
-    });
-  });
-
-  const cleanupTimer = setInterval(() => {
-    const now = Date.now();
-    for (const room of rooms.values()) {
-      if (room.expiresAt <= now) closeRoom(room, "Room expired");
+    } else if (cmd === '/gamemode' || cmd === '/gm') {
+      const m = parts[1]?.toLowerCase();
+      if (m === 'c' || m === 'creative') { onSetMode?.('CREATIVE'); addMsg('✓ Creative Mode', '#5cb85c'); }
+      else if (m === 's' || m === 'survival') { onSetMode?.('SURVIVAL'); addMsg('✓ Survival Mode', '#e0a020'); }
+      else addMsg('Fehler: /gamemode c|s', '#ff6666');
+    } else if (cmd === '/help') {
+      HELP.forEach(h => addMsg(h, '#aaddff'));
+    } else if (cmd === '/clear') {
+      setMessages([]);
+    } else {
+      addMsg(`Unbekannter Befehl: ${cmd} — /help`, '#ff8888');
     }
-  }, 60_000);
-  cleanupTimer.unref();
+  }, [tpRef, dayTimeRef, onSetMode, commandsEnabled, addMsg]);
 
-  webSocketServer.on("close", () => clearInterval(cleanupTimer));
-  return webSocketServer;
+  const submit = useCallback(() => {
+    const txt = input.trim();
+     if (!txt) { onOpenChange(false); setInput(''); return; }
+    if (txt.startsWith('/')) {
+      runCommand(txt);
+    } else {
+      addMsg(`> ${txt}`, '#e0e0e0');
+    }
+    setInput('');
+    onOpenChange(false);
+  }, [input, runCommand, addMsg, onOpenChange]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement;
+      const isTyping = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA';
+      if ((e.key === 't' || e.key === 'T') && !isTyping) {
+        e.preventDefault();
+        onOpenChange(true);
+        setTimeout(() => inputRef.current?.focus(), 50);
+      }
+      if (e.key === 'Escape' && open) {
+        onOpenChange(false);
+        setInput('');
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onOpenChange]);
+
+  useEffect(() => {
+    if (listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight;
+  }, [messages]);
+
+  const now = Date.now();
+  const visible = open ? messages : messages.filter(m => now - m.ts < 7000);
+
+  return (
+    <div data-no-look="1" style={{
+      position: 'absolute', bottom: 76, left: 10, zIndex: 20,
+      display: 'flex', flexDirection: 'column', gap: 4,
+      pointerEvents: open ? 'auto' : 'none',
+      fontFamily: '"Courier New", monospace',
+      maxWidth: 420,
+       filter: 'grayscale(1)',
+    }}>
+      {/* Message list */}
+      <div ref={listRef} style={{
+        display: 'flex', flexDirection: 'column', gap: 2,
+        maxHeight: open ? 180 : 'auto',
+        overflowY: open ? 'auto' : 'hidden',
+        pointerEvents: 'none',
+      }}>
+        {visible.map((m, i) => {
+          const age  = (now - m.ts) / 1000;
+          const fade = !open && age > 5 ? Math.max(0, 1 - (age - 5) / 2) : 1;
+          return (
+            <div key={i} style={{
+              background: 'rgba(0,0,0,0.55)', padding: '2px 8px', borderRadius: 3,
+              fontSize: 12, color: m.color, opacity: fade,
+              maxWidth: 400, wordBreak: 'break-word',
+              pointerEvents: 'none',
+              backdropFilter: 'blur(2px)',
+            }}>
+              {m.text}
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Input */}
+      {open && (
+        <div style={{ display: 'flex', gap: 4, pointerEvents: 'auto' }}>
+          <input
+            ref={inputRef}
+            value={input}
+            onChange={e => setInput(e.target.value)}
+            onKeyDown={e => {
+              e.stopPropagation();
+              if (e.key === 'Enter') submit();
+              if (e.key === 'Escape') { onOpenChange(false); setInput(''); }
+            }}
+            placeholder="Befehl eingeben... (/help)"
+            style={{
+              flex: 1, background: 'rgba(0,0,0,0.75)', border: '1px solid rgba(92,184,92,0.6)',
+              color: '#fff', borderRadius: 4, padding: '6px 10px', fontSize: 12,
+              fontFamily: '"Courier New", monospace', outline: 'none',
+            }}
+          />
+          <div
+            data-touch-btn="1"
+            onTouchStart={e => { e.stopPropagation(); e.preventDefault(); submit(); }}
+            onClick={submit}
+            style={{
+              padding: '6px 14px', borderRadius: 4, background: 'rgba(92,184,92,0.3)',
+              border: '1px solid #5cb85c', color: '#5cb85c', fontSize: 12,
+              cursor: 'pointer', fontFamily: '"Courier New", monospace',
+            }}
+          >↵</div>
+        </div>
+      )}
+      {!open && (
+        <div style={{ fontSize: 10, color: 'rgba(255,255,255,0.35)', pointerEvents: 'none', marginLeft: 4 }}>
+          [T] Chat
+        </div>
+      )}
+    </div>
+  );
 }
