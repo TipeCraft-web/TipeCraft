@@ -321,114 +321,123 @@ export async function handleAuthAndAdminHttp(
     if (path === "/api/auth/register" && req.method === "POST") {
       const body = await readJsonBody(req);
       const username = typeof body.username === "string" ? body.username.trim() : "";
-const password = typeof body.password === "string" ? body.password : "";
-const birthDate = typeof body.birthDate === "string" ? body.birthDate.trim() : "";
-const acceptedRules = body.acceptedRules === true;
-const parentConsent = body.parentConsent === true;
-if (!/^[a-zA-Z0-9_]{3,16}$/.test(username)) {
-sendJsonRes(res, 400, {
-error: "Name muss 3–16 Zeichen lang sein (nur Buchstaben, Zahlen und _).",
-});
-return true;
-}
-if (password.length < 4 || password.length > 64) {
-sendJsonRes(res, 400, { error: "Passwort muss 4–64 Zeichen lang sein." });
-return true;
-}
-const age = calculateAge(birthDate);
-if (age === null || age < 10 || age > 120) {
-sendJsonRes(res, 400, { error: "Du musst mindestens 10 Jahre alt sein." });
-return true;
-}
-if (!acceptedRules) {
-sendJsonRes(res, 400, { error: "Bitte akzeptiere zuerst die Server-Richtlinien." });
-return true;
-}
-if (age < 16 && !parentConsent) {
-sendJsonRes(res, 400, {
-error: "Unter 16 Jahren wird die Erlaubnis deiner Eltern benötigt.",
-});
-return true;
-}
-const existing = await findUserByUsername(username);
-if (existing) {
-sendJsonRes(res, 409, { error: "Dieser Name ist bereits vergeben." });
-return true;
-}
-const now = Date.now();
-const token = randomBytes(24).toString("hex");
-const newUser: StoredUserRow = {
-id: randomUUID(),
-username,
-passwordHash: hashPassword(password),
-sessionToken: token,
-isAdmin: false,
-isBanned: false,
-isUnder16: age < 16,
-createdAt: now,
-lastPlayedAt: now,
-};
-await saveUserRow(newUser);
-sendJsonRes(res, 201, { token, user: toPublicUser(newUser) });
-return true;
-}
-if (path === "/api/auth/login" && req.method === "POST") {
-const body = await readJsonBody(req);
-const username = typeof body.username === "string" ? body.username.trim() : "";
-const password = typeof body.password === "string" ? body.password : "";
-const user = await findUserByUsername(username);
-if (!user || !verifyPassword(password, user.passwordHash)) {
-sendJsonRes(res, 401, { error: "Falscher Name oder falsches Passwort." });
-return true;
-}
-if (user.isBanned) {
-sendJsonRes(res, 403, { error: "Dieser Account wurde vom Admin gebannt." });
-return true;
-}
-user.lastPlayedAt = Date.now();
-if (!user.sessionToken) {
-user.sessionToken = randomBytes(24).toString("hex");
-}
-await saveUserRow(user);
-sendJsonRes(res, 200, { token: user.sessionToken, user: toPublicUser(user) });
-return true;
-}
-if (path === "/api/admin/users" && req.method === "GET") {
-const authHeader = req.headers.authorization ?? "";
-const token = authHeader.replace(/^Bearer\s+/i, "");
-const requester = await getUserByToken(token);
-if (!requester?.isAdmin) {
-sendJsonRes(res, 403, { error: "Nur für Admins." });
-return true;
-}
-const users = await listAllUsers();
-sendJsonRes(res, 200, { users });
-return true;
-}
-if (path === "/api/admin/ban" && req.method === "POST") {
-const authHeader = req.headers.authorization ?? "";
-const token = authHeader.replace(/^Bearer\s+/i, "");
-const requester = await getUserByToken(token);
-if (!requester?.isAdmin) {
-sendJsonRes(res, 403, { error: "Nur für Admins." });
-return true;
-}
-const body = await readJsonBody(req);
-const userId = typeof body.userId === "string" ? body.userId : "";
-const banned = Boolean(body.banned);
-const ok = await setUserBanStatus(userId, banned);
-if (!ok) {
-sendJsonRes(res, 400, { error: "Account konnte nicht geändert werden." });
-return true;
-}
-sendJsonRes(res, 200, { ok: true });
-return true;
-}
-sendJsonRes(res, 404, { error: "Not Found" });
-return true;
-} catch (err) {
-logger.error({ err }, "Auth/Admin HTTP Fehler");
-sendJsonRes(res, 500, { error: "Interner Serverfehler." });
-return true;
-}
+      const password = typeof body.password === "string" ? body.password : "";
+      const birthDate = typeof body.birthDate === "string" ? body.birthDate.trim() : "";
+      const acceptedRules = body.acceptedRules === true;
+      const parentConsent = body.parentConsent === true;
+
+      if (!/^[a-zA-Z0-9_]{3,16}$/.test(username)) {
+        sendJsonRes(res, 400, {
+          error: "Name muss 3–16 Zeichen lang sein (nur Buchstaben, Zahlen und _).",
+        });
+        return true;
+      }
+      if (password.length < 4 || password.length > 64) {
+        sendJsonRes(res, 400, { error: "Passwort muss 4–64 Zeichen lang sein." });
+        return true;
+      }
+      const age = calculateAge(birthDate);
+      if (age === null || age < 10 || age > 120) {
+        sendJsonRes(res, 400, { error: "Du musst mindestens 10 Jahre alt sein." });
+        return true;
+      }
+      if (!acceptedRules) {
+        sendJsonRes(res, 400, { error: "Bitte akzeptiere zuerst die Server-Richtlinien." });
+        return true;
+      }
+      if (age < 16 && !parentConsent) {
+        sendJsonRes(res, 400, {
+          error: "Unter 16 Jahren wird die Erlaubnis deiner Eltern benötigt.",
+        });
+        return true;
+      }
+
+      const existing = await findUserByUsername(username);
+      if (existing) {
+        sendJsonRes(res, 409, { error: "Dieser Name ist bereits vergeben." });
+        return true;
+      }
+
+      const now = Date.now();
+      const token = randomBytes(24).toString("hex");
+      const newUser: StoredUserRow = {
+        id: randomUUID(),
+        username,
+        passwordHash: hashPassword(password),
+        sessionToken: token,
+        isAdmin: false,
+        isBanned: false,
+        isUnder16: age < 16,
+        createdAt: now,
+        lastPlayedAt: now,
+      };
+      await saveUserRow(newUser);
+      sendJsonRes(res, 201, { token, user: toPublicUser(newUser) });
+      return true;
+    }
+
+    if (path === "/api/auth/login" && req.method === "POST") {
+      const body = await readJsonBody(req);
+      const username = typeof body.username === "string" ? body.username.trim() : "";
+      const password = typeof body.password === "string" ? body.password : "";
+
+      const user = await findUserByUsername(username);
+      if (!user || !verifyPassword(password, user.passwordHash)) {
+        sendJsonRes(res, 401, { error: "Falscher Name oder falsches Passwort." });
+        return true;
+      }
+      if (user.isBanned) {
+        sendJsonRes(res, 403, { error: "Dieser Account wurde vom Admin gebannt." });
+        return true;
+      }
+
+      user.lastPlayedAt = Date.now();
+      if (!user.sessionToken) {
+        user.sessionToken = randomBytes(24).toString("hex");
+      }
+      await saveUserRow(user);
+      sendJsonRes(res, 200, { token: user.sessionToken, user: toPublicUser(user) });
+      return true;
+    }
+
+    if (path === "/api/admin/users" && req.method === "GET") {
+      const authHeader = req.headers.authorization ?? "";
+      const token = authHeader.replace(/^Bearer\s+/i, "");
+      const requester = await getUserByToken(token);
+      if (!requester?.isAdmin) {
+        sendJsonRes(res, 403, { error: "Nur für Admins." });
+        return true;
+      }
+      const users = await listAllUsers();
+      sendJsonRes(res, 200, { users });
+      return true;
+    }
+
+    if (path === "/api/admin/ban" && req.method === "POST") {
+      const authHeader = req.headers.authorization ?? "";
+      const token = authHeader.replace(/^Bearer\s+/i, "");
+      const requester = await getUserByToken(token);
+      if (!requester?.isAdmin) {
+        sendJsonRes(res, 403, { error: "Nur für Admins." });
+        return true;
+      }
+      const body = await readJsonBody(req);
+      const userId = typeof body.userId === "string" ? body.userId : "";
+      const banned = Boolean(body.banned);
+      const ok = await setUserBanStatus(userId, banned);
+      if (!ok) {
+        sendJsonRes(res, 400, { error: "Account konnte nicht geändert werden." });
+        return true;
+      }
+      sendJsonRes(res, 200, { ok: true });
+      return true;
+    }
+
+    sendJsonRes(res, 404, { error: "Not Found" });
+    return true;
+  } catch (err) {
+    logger.error({ err }, "Auth/Admin HTTP Fehler");
+    sendJsonRes(res, 500, { error: "Interner Serverfehler." });
+    return true;
+  }
 }
