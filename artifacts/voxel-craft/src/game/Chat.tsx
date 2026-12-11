@@ -1,4 +1,6 @@
+
 import { useState, useRef, useEffect, useCallback } from 'react';
+import { activeMultiplayerSession, type MultiplayerGameMessage } from './multiplayer';
 
 interface Message { text: string; color: string; ts: number; }
 
@@ -40,6 +42,18 @@ export default function Chat({ tpRef, dayTimeRef, onSetMode, currentMode, comman
   const addMsg = useCallback((text: string, color = '#fff') => {
     setMessages(prev => [...prev.slice(-19), { text, color, ts: Date.now() }]);
   }, []);
+
+  useEffect(() => {
+    const onIncomingChat = (e: Event) => {
+      const msg = (e as CustomEvent<MultiplayerGameMessage>).detail;
+      if (msg.type === 'chat') {
+        const label = msg.sender || (msg.playerId ? `Spieler ${msg.playerId.slice(0, 4)}` : 'Spieler');
+        addMsg(`[${label}] ${msg.text}`, '#88ddff');
+      }
+    };
+    window.addEventListener('tipecraft-chat', onIncomingChat);
+    return () => window.removeEventListener('tipecraft-chat', onIncomingChat);
+  }, [addMsg]);
 
   const runCommand = useCallback((raw: string) => {
     if (!commandsEnabled) {
@@ -94,11 +108,12 @@ export default function Chat({ tpRef, dayTimeRef, onSetMode, currentMode, comman
 
   const submit = useCallback(() => {
     const txt = input.trim();
-     if (!txt) { onOpenChange(false); setInput(''); return; }
+    if (!txt) { onOpenChange(false); setInput(''); return; }
     if (txt.startsWith('/')) {
       runCommand(txt);
     } else {
-      addMsg(`> ${txt}`, '#e0e0e0');
+      addMsg(`[Du] ${txt}`, '#e0e0e0');
+      activeMultiplayerSession?.sendChat(txt);
     }
     setInput('');
     onOpenChange(false);
@@ -136,7 +151,7 @@ export default function Chat({ tpRef, dayTimeRef, onSetMode, currentMode, comman
       pointerEvents: open ? 'auto' : 'none',
       fontFamily: '"Courier New", monospace',
       maxWidth: 420,
-       filter: 'grayscale(1)',
+      filter: 'grayscale(1)',
     }}>
       {/* Message list */}
       <div ref={listRef} style={{
@@ -174,7 +189,7 @@ export default function Chat({ tpRef, dayTimeRef, onSetMode, currentMode, comman
               if (e.key === 'Enter') submit();
               if (e.key === 'Escape') { onOpenChange(false); setInput(''); }
             }}
-            placeholder="Befehl eingeben... (/help)"
+            placeholder="Nachricht oder Befehl... (/help)"
             style={{
               flex: 1, background: 'rgba(0,0,0,0.75)', border: '1px solid rgba(92,184,92,0.6)',
               color: '#fff', borderRadius: 4, padding: '6px 10px', fontSize: 12,
