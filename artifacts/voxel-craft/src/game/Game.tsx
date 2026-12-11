@@ -1,3 +1,4 @@
+
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { Canvas, useThree } from '@react-three/fiber';
 import { KeyboardControls } from '@react-three/drei';
@@ -136,8 +137,9 @@ export default function Game() {
   const [fogEnabled,     setFogEnabled     ] = useState(() => getSettings().fogEnabled);
   const [worldBorderEnabled, setWorldBorderEnabled] = useState(() => getSettings().worldBorderEnabled);
   const [thirdPerson, setThirdPerson] = useState(false);
-  const [started,        setStarted]        = useState(false);
+  const [started,        setStarted        ] = useState(false);
   const [worldLoading, setWorldLoading] = useState(false);
+  const [awaitingHostWorld, setAwaitingHostWorld] = useState(false);
   const [worldLoadProgress, setWorldLoadProgress] = useState(0);
   const [gamePaused, setGamePaused] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
@@ -173,7 +175,7 @@ export default function Game() {
   const nextDropIdRef  = useRef(1);
   const chestsRef      = useRef<Map<string, BlockType[]>>(new Map());
   const furnacesRef    = useRef<Map<string, FurnaceContents>>(new Map());
-  // Shared refs for Chat ↔ Player/DayNight communication
+  // Shared refs for Chat <-> Player/DayNight communication
   const tpRef          = useRef<{ x: number; y: number; z: number } | null>(null);
   const pendingMobDamageRef = useRef(0);
   const dayTimeRef     = useRef<number>(0.5);
@@ -198,6 +200,18 @@ export default function Game() {
     viewDistance,
     fogEnabled,
   };
+
+  // Wendet alle empfangenen Multiplayer-Blockänderungen zuverlässig auf bereits geladene Chunks an
+  const applyPendingBlockHistory = useCallback(() => {
+    if (blockHistoryRef.current.size === 0) return;
+    for (const change of blockHistoryRef.current.values()) {
+      const cx = Math.floor(change.x / CHUNK_SIZE);
+      const cz = Math.floor(change.z / CHUNK_SIZE);
+      if (worldManager.chunks.has(`${cx},${cz}`)) {
+        worldManager.setBlock(change.x, change.y, change.z, change.blockType as BlockType);
+      }
+    }
+  }, []);
 
   const handleWorldInit = useCallback((message: WorldInitMessage) => {
     if (multiplayerRoleRef.current !== 'guest' || !awaitingHostWorldRef.current) return;
@@ -250,6 +264,7 @@ export default function Game() {
       pos: spawn,
     }));
     awaitingHostWorldRef.current = false;
+    setAwaitingHostWorld(false);
     setWorldLoadProgress(1);
     setWorldLoading(true);
     setStarted(false);
@@ -270,8 +285,12 @@ export default function Game() {
           Math.abs(x) > 1_048_576 || Math.abs(z) > 1_048_576 ||
           y < WORLD_MIN_Y || y > WORLD_MAX_Y ||
           (blockType !== BlockType.AIR && !isPlaceableBlock(blockType as BlockType))) return;
-      worldManager.setBlock(x, y, z, blockType as BlockType);
       blockHistoryRef.current.set(`${x},${y},${z}`, message);
+      const cx = Math.floor(x / CHUNK_SIZE);
+      const cz = Math.floor(z / CHUNK_SIZE);
+      if (worldManager.chunks.has(`${cx},${cz}`)) {
+        worldManager.setBlock(x, y, z, blockType as BlockType);
+      }
       return;
     }
     if (message.type === 'block-history') {
@@ -280,8 +299,12 @@ export default function Game() {
             Math.abs(change.x) > 1_048_576 || Math.abs(change.z) > 1_048_576 ||
             change.y < WORLD_MIN_Y || change.y > WORLD_MAX_Y ||
             (change.blockType !== BlockType.AIR && !isPlaceableBlock(change.blockType as BlockType))) continue;
-        worldManager.setBlock(change.x, change.y, change.z, change.blockType as BlockType);
         blockHistoryRef.current.set(`${change.x},${change.y},${change.z}`, change);
+        const cx = Math.floor(change.x / CHUNK_SIZE);
+        const cz = Math.floor(change.z / CHUNK_SIZE);
+        if (worldManager.chunks.has(`${cx},${cz}`)) {
+          worldManager.setBlock(change.x, change.y, change.z, change.blockType as BlockType);
+        }
       }
       return;
     }
@@ -312,7 +335,7 @@ export default function Game() {
     onJoined: () => setMultiplayerStatus('Verbunden. Warte auf die Welt des Hosts …'),
     onPeerConnected: peerId => {
       setConnectedPlayerCount(count => multiplayerRoleRef.current === 'guest' ? 2 : count + 1);
-      setMultiplayerStatus('Peer-to-Peer-Verbindung hergestellt.');
+      setMultiplayerStatus('Verbindung hergestellt.');
       if (multiplayerRoleRef.current !== 'host') return;
 
       const settings = sessionSettingsRef.current;
@@ -350,6 +373,7 @@ export default function Game() {
       setMultiplayerStatus(message);
       if (multiplayerRoleRef.current === 'guest' && awaitingHostWorldRef.current) {
         awaitingHostWorldRef.current = false;
+        setAwaitingHostWorld(false);
         multiplayerSessionRef.current?.close();
         multiplayerSessionRef.current = null;
         multiplayerRoleRef.current = null;
@@ -368,6 +392,7 @@ export default function Game() {
       setConnectedPlayerCount(0);
       setRemotePlayers([]);
       awaitingHostWorldRef.current = false;
+      setAwaitingHostWorld(false);
       setMultiplayerStatus(reason);
       if (wasWaitingForWorld) {
         setWorldLoading(false);
@@ -503,6 +528,7 @@ export default function Game() {
     multiplayerSessionRef.current = null;
     multiplayerRoleRef.current = null;
     awaitingHostWorldRef.current = false;
+    setAwaitingHostWorld(false);
     blockHistoryRef.current.clear();
     setMultiplayerRole(null);
     setMultiplayerCode('');
@@ -569,6 +595,8 @@ export default function Game() {
     yaw: number;
   }) => {
     playerPosRef.current.copy(s.pos);
+    // Block-Änderungen auch auf neu nachgeladene Chunks beim Herumlaufen anwenden
+    applyPendingBlockHistory();
     const session = multiplayerSessionRef.current;
     if (session && multiplayerRoleRef.current) {
       const message: PlayerStateMessage = {
@@ -592,7 +620,7 @@ export default function Game() {
       ) return prev;
       return { ...prev, health: s.health, hunger, hotbar: [...s.hotbar], selectedSlot: s.selectedSlot };
     });
-  }, []);
+  }, [applyPendingBlockHistory]);
 
   const handleWorldBlockChange = useCallback((x: number, y: number, z: number, blockType: BlockType) => {
     if (!multiplayerRoleRef.current) return;
@@ -618,16 +646,19 @@ export default function Game() {
   }, [survivalRulesLocked]);
 
   const handleWorldLoadProgress = useCallback((loadedChunks: number, totalChunks: number) => {
+    if (awaitingHostWorldRef.current) return;
+    applyPendingBlockHistory();
     const progress = Math.floor((loadedChunks / totalChunks) * 100);
     setWorldLoadProgress(previous => Math.max(previous, progress));
-  }, []);
+  }, [applyPendingBlockHistory]);
 
   const handleWorldReady = useCallback(() => {
     if (awaitingHostWorldRef.current) return;
+    applyPendingBlockHistory();
     setWorldLoadProgress(100);
     setWorldLoading(false);
     setStarted(true);
-  }, []);
+  }, [applyPendingBlockHistory]);
 
   // ── Welten starten, laden, importieren, exportieren ──────────────────────
   const applyFreshWorld = useCallback((worldType: WorldType, seed: number, mode: 'CREATIVE' | 'SURVIVAL') => {
@@ -896,6 +927,7 @@ export default function Game() {
     setMultiplayerRole('guest');
     multiplayerRoleRef.current = 'guest';
     awaitingHostWorldRef.current = true;
+    setAwaitingHostWorld(true);
     setWorldLoadProgress(1);
     setWorldLoading(true);
     setStarted(false);
@@ -912,6 +944,7 @@ export default function Game() {
       multiplayerSessionRef.current = null;
       multiplayerRoleRef.current = null;
       awaitingHostWorldRef.current = false;
+      setAwaitingHostWorld(false);
       setMultiplayerRole(null);
       setWorldLoading(false);
       setConnectedPlayerCount(0);
@@ -1354,15 +1387,17 @@ export default function Game() {
           {fogEnabled && <fog attach="fog" args={['#9dcde8', Math.max(16, viewDistance * 16 - 64), viewDistance * 16 + 16]} />}
 
           <DayNight playerPosRef={playerPosRef} dayTimeRef={dayTimeRef} />
-          <World
-            playerChunkRef={playerChunkRef}
-            viewDistance={viewDistance}
-            breakingRef={breakingRef}
-            worldRevision={worldRevision}
-            isWorldLoading={worldLoading}
-            onWorldLoadProgress={handleWorldLoadProgress}
-            onWorldReady={handleWorldReady}
-          />
+          {!awaitingHostWorld && (
+            <World
+              playerChunkRef={playerChunkRef}
+              viewDistance={viewDistance}
+              breakingRef={breakingRef}
+              worldRevision={worldRevision}
+              isWorldLoading={worldLoading}
+              onWorldLoadProgress={handleWorldLoadProgress}
+              onWorldReady={handleWorldReady}
+            />
+          )}
           <WorldBorderVisual enabled={worldBorderEnabled} playerPosRef={playerPosRef} />
           <ItemDrops drops={drops} playerPosRef={playerPosRef} onCollect={onCollectDrop} />
           <Animals />
