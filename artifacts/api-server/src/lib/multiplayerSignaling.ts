@@ -38,6 +38,7 @@ interface Room {
   worldInit?: unknown;
   blockMap?: Map<string, BlockChange>;
   spawnProtectedMap?: Map<string, number>;
+  spawnProtectionEnabled?: boolean;
   chatHistory?: ChatItem[];
   dayTime?: number;
   lastTimeUpdate?: number;
@@ -46,6 +47,7 @@ interface Room {
 }
 
 const DEDICATED_CODE = "999999";
+const ADMIN_PASSWORD = process.env.SPAWN_ADMIN_PASSWORD || "ollebafar";
 const MAX_BLOCK_HISTORY = 25_000;
 const MAX_CHAT_HISTORY = 100;
 const BLOCK_BATCH_SIZE = 250;
@@ -67,11 +69,10 @@ function isSpawnProtectedCoord(x: number, z: number): boolean {
 
 const rooms = new Map<string, Room>();
 const ROOM_TTL_MS = 60 * 60 * 1000;
-const MAX_GUESTS = 500;
+const MAX_GUESTS = 8;
 const MAX_ACTIVE_ROOMS = 256;
-const MAX_SIGNAL_BYTES = 1_048_576; // 1 MB Limit
+const MAX_SIGNAL_BYTES = 1_048_576;
 
-// ── Turso Datenbank-Anbindung (HTTP REST API) ────────────────────────────
 let saveTimer: NodeJS.Timeout | null = null;
 let isSavingToDb = false;
 
@@ -141,7 +142,11 @@ async function initAndLoadDedicatedWorld(room: Room): Promise<void> {
         blocks?: BlockChange[];
         dayTime?: number;
         weather?: "clear" | "rain";
+        spawnProtectionEnabled?: boolean;
       };
+      if (typeof parsed.spawnProtectionEnabled === "boolean") {
+        room.spawnProtectionEnabled = parsed.spawnProtectionEnabled;
+      }
       if (Array.isArray(parsed.blocks) && room.blockMap) {
         room.blockMap.clear();
         room.spawnProtectedMap?.clear();
@@ -179,8 +184,9 @@ async function initAndLoadDedicatedWorld(room: Room): Promise<void> {
           code: room.code,
           loadedBlocks: room.blockMap?.size ?? 0,
           protectedSpawnBlocks: room.spawnProtectedMap?.size ?? 0,
+          spawnProtectionEnabled: room.spawnProtectionEnabled,
         },
-        "24/7 Welt aus Turso-Datenbank geladen (Spawn-Chunk geschützt)",
+        "24/7 Welt aus Turso-Datenbank geladen",
       );
     } else {
       logger.info({ code: room.code }, "Keine gespeicherte Welt in Turso gefunden - starte frisch");
@@ -198,6 +204,7 @@ async function saveDedicatedWorldNow(room: Room): Promise<void> {
       blocks: room.blockMap ? [...room.blockMap.values()] : [],
       dayTime: getCurrentDedicatedDayTime(room),
       weather: room.weather ?? "clear",
+      spawnProtectionEnabled: room.spawnProtectionEnabled ?? true,
     });
     await executeTurso(
       "INSERT INTO dedicated_worlds (code, state_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(code) DO UPDATE SET state_json = excluded.state_json, updated_at = excluded.updated_at",
@@ -224,7 +231,6 @@ function scheduleSaveDedicatedWorld(room: Room): void {
   }, 5000);
 }
 
-// ── Hilfsfunktionen ──────────────────────────────────────────────────────
 function sendJson(socket: WebSocket | null, value: unknown): void {
   if (socket && socket.readyState === WebSocket.OPEN) {
     socket.send(JSON.stringify(value));
@@ -267,6 +273,7 @@ function ensureDedicatedRoom(): Room {
     },
     blockMap: new Map(),
     spawnProtectedMap: new Map(),
+    spawnProtectionEnabled: true,
     chatHistory: [],
     dayTime: 0.28,
     lastTimeUpdate: Date.now(),
@@ -380,33 +387,32 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
           const blockType = gameMsg.blockType as number;
           const key = `${x},${y},${z}`;
 
-          // ── Spawn-Chunk-Schutz (0..15, 0..15) im 24/7-Raum ──────────────
           if (isSpawnProtectedCoord(x, z)) {
-            // Der gespeicherte Zustand im Spawn-Chunk darf nicht überschrieben werden:
-            // Entweder der gespeicherte Block aus der Datenbank oder (für unbebaute Natur-Blöcke)
-            // die Rückmeldung an den Spieler, den Block wiederherzustellen.
-            const protectedBlockType = room.spawnProtectedMap?.get(key);
-            if (protectedBlockType !== undefined) {
-              // Gespeicherten Bauwerk-Block sofort beim Spieler wiederherstellen
+            if (room.spawnProtectionEnabled !== false) {
+              // Schutz ist AN: Änderung blockieren und gespeicherten Block wiederherstellen
+              const protectedBlockType = room.spawnProtectedMap?.get(key);
+              if (protectedBlockType !== undefined) {
+                sendJson(socket, {
+                  type: "game-data",
+                  fromId: room.host.id,
+                  data: { type: "block-change", x, y, z, blockType: protectedBlockType },
+                });
+              }
               sendJson(socket, {
                 type: "game-data",
                 fromId: room.host.id,
-                data: { type: "block-change", x, y, z, blockType: protectedBlockType },
+                data: {
+                  type: "chat",
+                  text: "Der Spawn-Chunk ist geschützt!",
+                  sender: "Server",
+                  timestamp: Date.now(),
+                },
               });
+              return;
+            } else {
+              // Schutz ist AUS: Bauwerke im Spawn-Chunk werden mit aktualisiert und gespeichert!
+              room.spawnProtectedMap?.set(key, blockType);
             }
-            // Warnhinweis im Chat nur für diesen Spieler
-            sendJson(socket, {
-              type: "game-data",
-              fromId: room.host.id,
-              data: {
-                type: "chat",
-                text: "Der Spawn-Chunk ist geschützt!",
-                sender: "Server",
-                timestamp: Date.now(),
-              },
-            });
-            // Änderung wird weder gespeichert noch an andere Spieler verteilt
-            return;
           }
 
           room.blockMap.set(key, { type: "block-change", x, y, z, blockType });
@@ -419,7 +425,77 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
         broadcastDedicated(room, peer.id, gameMsg);
       } else if (gameMsg.type === "chat" && typeof gameMsg.text === "string") {
         const cleanText = gameMsg.text.trim().slice(0, 300);
-        if (cleanText.length > 0) {
+
+        // Geheimer Admin-Befehl: /spawnprotection on|off <passwort>
+        if (cleanText.toLowerCase().startsWith("/spawnprotection")) {
+          const parts = cleanText.split(/\s+/);
+          const modeArg = parts[1]?.toLowerCase();
+          const passArg = parts[2];
+
+          if (passArg !== ADMIN_PASSWORD) {
+            sendJson(socket, {
+              type: "game-data",
+              fromId: room.host.id,
+              data: {
+                type: "chat",
+                text: "Falsches Passwort!",
+                sender: "Server",
+                timestamp: Date.now(),
+              },
+            });
+            return;
+          }
+
+          if (modeArg === "on") {
+            room.spawnProtectionEnabled = true;
+            // Aktuellen Stand im Spawn-Chunk als neuen geschützten Stand einfrieren
+            room.spawnProtectedMap?.clear();
+            for (const [k, b] of room.blockMap?.entries() ?? []) {
+              if (isSpawnProtectedCoord(b.x, b.z)) {
+                room.spawnProtectedMap?.set(k, b.blockType);
+              }
+            }
+            scheduleSaveDedicatedWorld(room);
+            sendJson(socket, {
+              type: "game-data",
+              fromId: room.host.id,
+              data: {
+                type: "chat",
+                text: "✓ Spawn-Schutz AKTIVIERT (aktueller Stand gespeichert).",
+                sender: "Server",
+                timestamp: Date.now(),
+              },
+            });
+          } else if (modeArg === "off") {
+            room.spawnProtectionEnabled = false;
+            scheduleSaveDedicatedWorld(room);
+            sendJson(socket, {
+              type: "game-data",
+              fromId: room.host.id,
+              data: {
+                type: "chat",
+                text: "✓ Spawn-Schutz DEAKTIVIERT (du kannst jetzt am Spawn bauen).",
+                sender: "Server",
+                timestamp: Date.now(),
+              },
+            });
+          } else {
+            sendJson(socket, {
+              type: "game-data",
+              fromId: room.host.id,
+              data: {
+                type: "chat",
+                text: "Nutzung: /spawnprotection on|off <passwort>",
+                sender: "Server",
+                timestamp: Date.now(),
+              },
+            });
+          }
+          // Befehl wird NICHT im öffentlichen Chat-Verlauf gespeichert und NICHT an andere gesendet!
+          return;
+        }
+
+        if (cleanText.length > 0 && !cleanText.startsWith("/")) {
           const chatItem: ChatItem = {
             type: "chat",
             text: cleanText,
