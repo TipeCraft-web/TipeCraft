@@ -338,9 +338,11 @@ export default function Game() {
         };
         return existing
           ? previous.map(p => (p.playerId === id ? updated : p))
-          : [...previous, updated];
-      });
- [handleWorldInit]);
+                  : [...previous, updated];
+    });
+  }
+}, [handleWorldInit]);
+
 
   const createMultiplayerSession = useCallback(() => new MultiplayerSession({
     onRoomCreated: code => {
