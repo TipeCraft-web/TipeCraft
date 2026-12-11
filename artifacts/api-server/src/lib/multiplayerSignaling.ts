@@ -22,17 +22,28 @@ interface Room {
   worldInit?: unknown;
   blockHistory?: unknown[];
   chatHistory?: unknown[];
+  timeEpochMs?: number;
+  timeOffset?: number;
+  weather?: "clear" | "rain";
 }
 
 const DEDICATED_CODE = "999999";
 const MAX_BLOCK_HISTORY = 10_000;
 const MAX_CHAT_HISTORY = 100;
+const DAY_CYCLE_SECONDS = 1200;
 
 const rooms = new Map<string, Room>();
 const ROOM_TTL_MS = 60 * 60 * 1000;
 const MAX_GUESTS = 8;
 const MAX_ACTIVE_ROOMS = 256;
 const MAX_SIGNAL_BYTES = 256 * 1024;
+
+function getDedicatedDayTime(room: Room): number {
+  const epoch = room.timeEpochMs ?? Date.now();
+  const offset = room.timeOffset ?? 0.28;
+  const elapsedSec = (Date.now() - epoch) / 1000;
+  return (((offset + elapsedSec / DAY_CYCLE_SECONDS) % 1) + 1) % 1;
+}
 
 function sendJson(socket: WebSocket | null, value: unknown): void {
   if (socket && socket.readyState === WebSocket.OPEN) {
@@ -69,6 +80,9 @@ function ensureDedicatedRoom(): Room {
     },
     blockHistory: [],
     chatHistory: [],
+    timeEpochMs: Date.now(),
+    timeOffset: 0.28,
+    weather: "clear",
   };
 
   rooms.set(DEDICATED_CODE, dedicatedRoom);
@@ -187,6 +201,17 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
           }
         }
         broadcastDedicated(room, peer.id, normalizedChat);
+      } else if (gameMsg.type === "time-sync") {
+        const dayTime = typeof gameMsg.dayTime === "number" && Number.isFinite(gameMsg.dayTime)
+          ? (((gameMsg.dayTime % 1) + 1) % 1)
+          : getDedicatedDayTime(room);
+        const weather = gameMsg.weather === "rain" || gameMsg.weather === "clear"
+          ? gameMsg.weather
+          : (room.weather ?? "clear");
+        room.timeEpochMs = Date.now();
+        room.timeOffset = dayTime;
+        room.weather = weather;
+        broadcastDedicated(room, peer.id, { type: "time-sync", dayTime, weather });
       }
       return;
     }
@@ -321,6 +346,15 @@ export function attachMultiplayerSignaling(server: Server): WebSocketServer {
           type: "game-data",
           fromId: room.host.id,
           data: { type: "block-history", changes: room.blockHistory ?? [] },
+        });
+        sendJson(webSocket, {
+          type: "game-data",
+          fromId: room.host.id,
+          data: {
+            type: "time-sync",
+            dayTime: getDedicatedDayTime(room),
+            weather: room.weather ?? "clear",
+          },
         });
         for (const chatMsg of room.chatHistory ?? []) {
           sendJson(webSocket, {
