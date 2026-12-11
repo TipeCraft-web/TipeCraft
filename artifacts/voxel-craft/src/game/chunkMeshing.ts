@@ -1,3 +1,4 @@
+
 import {
   BlockType,
   getBlockLightEmission,
@@ -134,8 +135,6 @@ function initLookupTables() {
   lutsInitialized = true;
 }
 
-// Kompakte, wiederverwendete Puffer für Turbo-Voxel-Lighting (kein GC-Overhead!)
-// 16x16 Zentrum + 12 Blöcke Rand in jede Richtung = 40x40 Spalten
 const PAD = 12;
 const GRID_XZ = CHUNK_SIZE + PAD * 2; // 40
 const MAX_GRID_CELLS = GRID_XZ * WORLD_HEIGHT * GRID_XZ;
@@ -144,13 +143,11 @@ const skyLightBuf = new Uint8Array(MAX_GRID_CELLS);
 const blockLightBuf = new Uint8Array(MAX_GRID_CELLS);
 const bfsQueue = new Int32Array(MAX_GRID_CELLS);
 
-// Nichtlineare Minecraft-Helligkeitskurve (0..15)
 const SKY_BRIGHTNESS = new Float32Array([
   0.06, 0.08, 0.11, 0.15, 0.20, 0.25, 0.31, 0.38,
   0.45, 0.53, 0.61, 0.70, 0.79, 0.87, 0.94, 1.00,
 ]);
 
-// Extra-starkes Blocklicht, damit Glowstone/Lanterns/Lava auch bei Nacht leuchten
 const BLOCK_BRIGHTNESS = new Float32Array([
   0.00, 0.14, 0.22, 0.31, 0.40, 0.50, 0.60, 0.70,
   0.80, 0.90, 1.00, 1.12, 1.24, 1.38, 1.52, 1.68,
@@ -177,8 +174,8 @@ export function buildChunkGeometryData(
   const strideY = CHUNK_SIZE;
   const strideZ = CHUNK_SIZE * WORLD_HEIGHT;
 
-  // 1. Oberste nicht-leere Y-Höhe im Chunk schnell ermitteln (spart 75% der Luft-Schleifen!)
-  let highestNonAirY = Math.max(SEA_LEVEL + 2, renderMinY + 16);
+  // 1. Exakte oberste nicht-leere Y-Höhe im Chunk ermitteln (auch unterhalb SEA_LEVEL!)
+  let highestNonAirY = renderMinY;
   for (let lz = 0; lz < CHUNK_SIZE; lz++) {
     const zBase = lz * strideZ;
     for (let lx = 0; lx < CHUNK_SIZE; lx++) {
@@ -202,7 +199,6 @@ export function buildChunkGeometryData(
   blockLightBuf.fill(0, 0, totalCells);
 
   // 2. Kompaktes 40xHx40 Licht-Gitter direkt aus den vorhandenen Chunk-Arrays befüllen
-  // (ohne worldManager.getBlock() Overhead!)
   let qHead = 0;
   let qTail = 0;
 
@@ -210,7 +206,6 @@ export function buildChunkGeometryData(
     const lz = gz - PAD;
     const gzBase = gz * lStrideZ;
 
-    // Quell-Chunk + lokale Z-Koordinate vorab bestimmen
     let zChunk: ChunkData | null = null;
     let srcLz = lz;
     if (lz >= 0 && lz < CHUNK_SIZE) {
@@ -254,7 +249,6 @@ export function buildChunkGeometryData(
           if (b === BlockType.AIR) {
             skyLightBuf[lIdx] = sky;
             if (sky === 15 && y < lightMaxY) {
-              // Himmelslicht-Säule kann seitlich in Höhlen strahlen
               bfsQueue[qTail++] = lIdx | 0x40000000;
             }
           } else if (TRANSPARENT_LUT[b] === 1) {
@@ -266,7 +260,6 @@ export function buildChunkGeometryData(
           }
         }
       } else {
-        // Ecken (diagonaler Nachbar): einfache, schnelle Himmelslicht-Annahme ohne Chunk-Lookup
         for (let y = lightMaxY; y >= lightMinY; y--) {
           const ly = y - lightMinY;
           const lIdx = gzBase + ly * lStrideY + gx;
@@ -281,7 +274,7 @@ export function buildChunkGeometryData(
     }
   }
 
-  // 3. Einziger kombinierter BFS-Durchlauf für Blocklicht & Himmelslicht-Streuung
+  // 3. Kombinierter BFS-Durchlauf für Blocklicht & Himmelslicht-Streuung
   const maxGx = GRID_XZ - 1;
   const maxGz = GRID_XZ - 1;
   const maxLy = lightHeight - 1;
@@ -422,19 +415,16 @@ export function buildChunkGeometryData(
     const isNorthEdge = lz === 0;
     const isSouthEdge = lz === maxLocal;
 
-    let emptyRowsAbove = 0;
-
+    // Ohne emptyRowsAbove-Abbruch durchlaufen, damit hohe Blöcke über leerer Luft nie übersprungen werden!
     for (let y = renderMinY; y <= highestNonAirY; y++) {
       const yOffset = (y - WORLD_MIN_Y) * strideY;
       const ly = Math.max(0, Math.min(maxLy, y - lightMinY));
       let scanIdx = zBase + yOffset;
-      let rowHasBlocks = false;
 
       for (let lx = 0; lx < CHUNK_SIZE; lx++, scanIdx++) {
         const block = data[scanIdx];
         if (block === BlockType.AIR) continue;
 
-        rowHasBlocks = true;
         const wx = originX + lx;
         const gx = lx + PAD;
         const isWater = WATER_LUT[block] === 1;
@@ -531,7 +521,6 @@ export function buildChunkGeometryData(
           const cornerOffset = faceIndex * 12;
           const uvOffset = (block * 6 + faceIndex) * 8;
 
-          // Licht an der angrenzenden Luft-/Wasserzelle vor dieser Blockseite ablesen
           const nGx = gx + dx;
           const nLy = Math.max(0, Math.min(maxLy, ly + dy));
           const nGz = gz + dz;
@@ -545,18 +534,15 @@ export function buildChunkGeometryData(
           let bCol: number;
 
           if (selfEmit >= 14) {
-            // Selbstleuchtende Blöcke (Glowstone, Lantern, Lava, Sea Lantern) strahlen hell
             r = 1.55;
             g = 1.48;
             bCol = 1.32;
           } else if (blkLvl > 0 && blkLvl >= skyLvl) {
-            // Warmes Blocklicht (überstrahlt Nacht-Dunkelheit)
             const br = BLOCK_BRIGHTNESS[blkLvl];
             r = br * (0.94 + baseShade * 0.14);
             g = br * (0.85 + baseShade * 0.14);
             bCol = br * (0.68 + baseShade * 0.14);
           } else {
-            // Himmelslicht + eventueller warmer Anteil von nahem Blocklicht
             const skyBr = SKY_BRIGHTNESS[skyLvl] * baseShade;
             const blkBr = BLOCK_BRIGHTNESS[blkLvl];
             r = Math.max(skyBr, blkBr * 1.05);
@@ -613,15 +599,6 @@ export function buildChunkGeometryData(
           pool.vertexCount += 4;
         }
       }
-
-      if (y > SEA_LEVEL) {
-        if (!rowHasBlocks) {
-          emptyRowsAbove++;
-          if (emptyRowsAbove > 32) break;
-        } else {
-          emptyRowsAbove = 0;
-        }
-      }
     }
   }
 
@@ -630,4 +607,3 @@ export function buildChunkGeometryData(
     transparent: transparentPool.toBuffers(),
   };
 }
-
