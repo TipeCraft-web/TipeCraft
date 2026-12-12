@@ -14,6 +14,16 @@ export interface Account {
   totalPlaytimeSeconds: number;
 }
 
+export interface SupportTicket {
+  id: number;
+  username: string;
+  category: string;
+  message: string;
+  adminReply: string | null;
+  status: "open" | "closed";
+  createdAt: string;
+}
+
 let client: Client | null = null;
 const activeServerSessions = new Map<string, WebSocket>();
 
@@ -104,6 +114,25 @@ export async function initializeAccountStore(): Promise<void> {
     )
   `);
 
+  await db.execute(`
+    CREATE TABLE IF NOT EXISTS support_tickets (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      account_id TEXT,
+      username TEXT NOT NULL,
+      category TEXT NOT NULL,
+      message TEXT NOT NULL,
+      admin_reply TEXT,
+      status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed')),
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  const supportTicketColumns = await db.execute("PRAGMA table_info(support_tickets)");
+  if (!supportTicketColumns.rows.some((row) => String(row.name) === "account_id")) {
+    await db.execute("ALTER TABLE support_tickets ADD COLUMN account_id TEXT");
+  }
+  await db.execute("CREATE INDEX IF NOT EXISTS support_tickets_account_created ON support_tickets (account_id, created_at DESC)");
+  await db.execute("CREATE INDEX IF NOT EXISTS support_tickets_status_created ON support_tickets (status, created_at DESC)");
+
   const passwordHash = await bcrypt.hash(adminPassword, 12);
   await db.execute({
     sql: `INSERT INTO users (id, username, password_hash, is_admin)
@@ -114,6 +143,89 @@ export async function initializeAccountStore(): Promise<void> {
             is_admin = 1`,
     args: [randomUUID(), passwordHash],
   });
+}
+
+function mapSupportTicket(row: Record<string, unknown>): SupportTicket {
+  return {
+    id: Number(row.id),
+    username: String(row.username),
+    category: String(row.category),
+    message: String(row.message),
+    adminReply: row.admin_reply == null ? null : String(row.admin_reply),
+    status: row.status === "closed" ? "closed" : "open",
+    createdAt: String(row.created_at),
+  };
+}
+
+export async function createSupportTicket(input: {
+  accountId: string | null;
+  username: string;
+  category: string;
+  message: string;
+}): Promise<SupportTicket> {
+  const result = await getDatabase().execute({
+    sql: `INSERT INTO support_tickets (account_id, username, category, message)
+          VALUES (?, ?, ?, ?) RETURNING id, username, category, message, admin_reply, status, created_at`,
+    args: [input.accountId, input.username, input.category, input.message],
+  });
+  const row = result.rows[0];
+  if (!row) throw new Error("Support-Anfrage konnte nach dem Speichern nicht geladen werden.");
+  return mapSupportTicket(row as unknown as Record<string, unknown>);
+}
+
+export async function listSupportTicketsForAccount(accountId: string): Promise<SupportTicket[]> {
+  const result = await getDatabase().execute({
+    sql: `SELECT id, username, category, message, admin_reply, status, created_at
+          FROM support_tickets WHERE account_id = ? ORDER BY created_at DESC, id DESC`,
+    args: [accountId],
+  });
+  return result.rows.map((row) => mapSupportTicket(row as unknown as Record<string, unknown>));
+}
+
+export async function listSupportTickets(): Promise<SupportTicket[]> {
+  const result = await getDatabase().execute(
+    `SELECT id, username, category, message, admin_reply, status, created_at
+     FROM support_tickets ORDER BY created_at DESC, id DESC`,
+  );
+  return result.rows.map((row) => mapSupportTicket(row as unknown as Record<string, unknown>));
+}
+
+export async function countOpenSupportTickets(): Promise<number> {
+  const result = await getDatabase().execute(
+    "SELECT COUNT(*) AS count FROM support_tickets WHERE status = 'open'",
+  );
+  return Number(result.rows[0]?.count) || 0;
+}
+
+export async function updateSupportTicket(
+  id: number,
+  updates: { adminReply?: string; status?: "open" | "closed" },
+): Promise<boolean> {
+  const sets: string[] = [];
+  const args: Array<string | number | null> = [];
+  if (updates.adminReply !== undefined) {
+    sets.push("admin_reply = ?");
+    args.push(updates.adminReply || null);
+  }
+  if (updates.status !== undefined) {
+    sets.push("status = ?");
+    args.push(updates.status);
+  }
+  if (sets.length === 0) return false;
+  args.push(id);
+  const result = await getDatabase().execute({
+    sql: `UPDATE support_tickets SET ${sets.join(", ")} WHERE id = ?`,
+    args,
+  });
+  return Number(result.rowsAffected) > 0;
+}
+
+export async function deleteSupportTicket(id: number): Promise<boolean> {
+  const result = await getDatabase().execute({
+    sql: "DELETE FROM support_tickets WHERE id = ?",
+    args: [id],
+  });
+  return Number(result.rowsAffected) > 0;
 }
 
 export async function findAccountByUsername(username: string): Promise<Account & { passwordHash: string } | null> {
