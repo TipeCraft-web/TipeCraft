@@ -67,8 +67,8 @@ interface WeatherWindow extends Window {
 export function PerfStats({ playerPosRef, dayTimeRef, entityCount }: PerfStatsProps) {
   const { gl, camera } = useThree();
   const settings = useSettings();
-  const leftColumn = useRef<HTMLPreElement | null>(null);
-  const rightColumn = useRef<HTMLPreElement | null>(null);
+  const leftColumn = useRef<HTMLDivElement | null>(null);
+  const rightColumn = useRef<HTMLDivElement | null>(null);
   const acc = useRef({ time: 0, frames: 0 });
   const direction = useRef(new THREE.Vector3());
 
@@ -78,14 +78,17 @@ export function PerfStats({ playerPosRef, dayTimeRef, entityCount }: PerfStatsPr
     Object.assign(element.style, {
       position: 'fixed', top: '54px', left: '10px', right: '10px', zIndex: '45',
       display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '12px',
-      padding: '7px 9px', background: 'rgba(0,0,0,0.68)', color: '#e8e8e8',
-      font: '11px/1.4 "Courier New", monospace', whiteSpace: 'pre',
+      color: '#e8e8e8', font: '11px/1.4 "Courier New", monospace',
       pointerEvents: 'none', textShadow: '1px 1px #000',
     });
-    const left = document.createElement('pre');
-    const right = document.createElement('pre');
-    Object.assign(left.style, { margin: '0', overflow: 'hidden' });
-    Object.assign(right.style, { margin: '0', overflow: 'hidden', textAlign: 'right' });
+    const left = document.createElement('div');
+    const right = document.createElement('div');
+    Object.assign(left.style, {
+      display: 'flex', flexDirection: 'column', alignItems: 'flex-start', overflow: 'hidden',
+    });
+    Object.assign(right.style, {
+      display: 'flex', flexDirection: 'column', alignItems: 'flex-end', overflow: 'hidden',
+    });
     element.append(left, right);
     document.body.appendChild(element);
     const positionBelowHud = () => {
@@ -134,7 +137,7 @@ export function PerfStats({ playerPosRef, dayTimeRef, entityCount }: PerfStatsPr
     const weather = (window as WeatherWindow).__getWeather?.() ?? 'clear';
     const heap = (performance as Performance & { memory?: { usedJSHeapSize: number } }).memory;
 
-    leftColumn.current.textContent = [
+    const leftLines = [
       'TipeCraft (WebGL)',
       `FPS: ${Math.round(fps)}`,
       `Draw-Calls: ${info.render.calls}`,
@@ -144,8 +147,8 @@ export function PerfStats({ playerPosRef, dayTimeRef, entityCount }: PerfStatsPr
       `Biom: ${BIOME_DEFS[getBiomeAt(pos.x, pos.z)].name}`,
       `Blickrichtung: ${facing}`,
       `Tageszeit / Wetter: ${timeLabel} / ${weather === 'rain' ? 'Regen' : 'Klar'}`,
-    ].join('\n');
-    rightColumn.current.textContent = [
+    ];
+    const rightLines = [
       'GRAFIK / WELT',
       `Sichtweite: ${settings.viewDistance} Chunks`,
       `Schatten: ${settings.shadows ? 'AN' : 'AUS'}`,
@@ -155,7 +158,22 @@ export function PerfStats({ playerPosRef, dayTimeRef, entityCount }: PerfStatsPr
       `Geladene Chunks: ${worldManager.chunks.size}`,
       `Entities: ${entityCount + getLivingAnimalCount() + getMobs().filter(mob => mob.state !== 'dead').length}`,
       ...(heap ? [`JS Heap: ${(heap.usedJSHeapSize / 1048576).toFixed(1)} MB`] : []),
-    ].join('\n');
+    ];
+    const renderLines = (column: HTMLDivElement, lines: string[]) => {
+      column.replaceChildren(...lines.map(text => {
+        const line = document.createElement('span');
+        line.textContent = text;
+        Object.assign(line.style, {
+          display: 'inline-block', width: 'fit-content', maxWidth: '100%',
+          boxSizing: 'border-box', padding: '2px 6px',
+          background: 'rgba(0,0,0,0.45)', whiteSpace: 'pre-wrap',
+          overflowWrap: 'anywhere',
+        });
+        return line;
+      }));
+    };
+    renderLines(leftColumn.current, leftLines);
+    renderLines(rightColumn.current, rightLines);
     a.time = 0;
     a.frames = 0;
   });
