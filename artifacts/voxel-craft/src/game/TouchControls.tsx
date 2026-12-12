@@ -1,4 +1,5 @@
 import { useRef, useEffect } from 'react';
+import { HUD_PILL_STYLE } from './hudStyle';
 
 export interface TouchState {
   dx: number; dz: number;
@@ -215,49 +216,51 @@ export default function TouchControls({ stateRef, allowModeToggle = true, creati
   });
 
   return (
-    <div style={{ position:'absolute', inset:0, pointerEvents:'none', zIndex:20, filter:'grayscale(1)' }}>
+    <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 20 }}>
+      <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none', filter: 'grayscale(1)' }}>
 
-      {/* Joystick */}
-      <div
-        ref={baseRef}
-        data-joystick="1"
-        style={{
-          position:'absolute', bottom:80, left:24,
-          width:108, height:108, borderRadius:'50%',
-          background:'rgba(255,255,255,0.10)', border:'2px solid rgba(255,255,255,0.28)',
-          display:'flex', alignItems:'center', justifyContent:'center',
-          pointerEvents:'auto', touchAction:'none',
-        }}
-      >
-        <div ref={thumbRef} style={{
-          width:46, height:46, borderRadius:'50%',
-          background:'rgba(255,255,255,0.38)',
-          pointerEvents:'none', transition:'none',
-        }} />
-      </div>
+        {/* Joystick */}
+        <div
+          ref={baseRef}
+          data-joystick="1"
+          style={{
+            position:'absolute', bottom:80, left:24,
+            width:108, height:108, borderRadius:'50%',
+            background:'rgba(255,255,255,0.10)', border:'2px solid rgba(255,255,255,0.28)',
+            display:'flex', alignItems:'center', justifyContent:'center',
+            pointerEvents:'auto', touchAction:'none',
+          }}
+        >
+          <div ref={thumbRef} style={{
+            width:46, height:46, borderRadius:'50%',
+            background:'rgba(255,255,255,0.38)',
+            pointerEvents:'none', transition:'none',
+          }} />
+        </div>
 
-      {/* Jump and flying controls. Block actions use screen taps/presses. */}
-      <div
-        data-touch-btn="1"
-        style={{
-          position:'absolute', bottom:80, right:16,
-          display:'grid', gridTemplateColumns:'repeat(2,1fr)', gap:8,
-          pointerEvents:'auto',
-        }}
-      >
+        {/* Jump and flying controls. Block actions use screen taps/presses. */}
         <div
           data-touch-btn="1"
-          onTouchStart={jumpStart}
-          onTouchEnd={jumpEnd}
-          onTouchCancel={jumpEnd}
           style={{
-            width:64, height:50, borderRadius:10, border:'2px solid #3399ff',
-            background:'rgba(51,153,255,0.4)', color:'#fff', fontSize:11, fontWeight:700,
-            display:'flex', alignItems:'center', justifyContent:'center',
-            userSelect:'none', touchAction:'none',
+            position:'absolute', bottom:80, right:16,
+            display:'grid', gridTemplateColumns:'repeat(2,1fr)', gap:8,
+            pointerEvents:'auto',
           }}
-        >↑ Jump</div>
-        <div {...makeBtn('↓ Fly Dn', 'flyDown', '#9966ff')} />
+        >
+          <div
+            data-touch-btn="1"
+            onTouchStart={jumpStart}
+            onTouchEnd={jumpEnd}
+            onTouchCancel={jumpEnd}
+            style={{
+              width:64, height:50, borderRadius:10, border:'2px solid #3399ff',
+              background:'rgba(51,153,255,0.4)', color:'#fff', fontSize:11, fontWeight:700,
+              display:'flex', alignItems:'center', justifyContent:'center',
+              userSelect:'none', touchAction:'none',
+            }}
+          >↑ Jump</div>
+          <div {...makeBtn('↓ Fly Dn', 'flyDown', '#9966ff')} />
+        </div>
       </div>
 
       {allowModeToggle && (
@@ -266,11 +269,9 @@ export default function TouchControls({ stateRef, allowModeToggle = true, creati
           onTouchStart={(e) => { e.stopPropagation(); stateRef.current.toggleMode = true; }}
           onTouchEnd={(e)   => { e.stopPropagation(); stateRef.current.toggleMode = false; }}
           style={{
-            position:'absolute', top:14, right:14, pointerEvents:'auto', touchAction:'none',
-            padding:'7px 16px', borderRadius:20,
-            background:'rgba(80,40,120,0.75)', border:'2px solid rgba(180,130,255,0.6)',
-            color:'#ddd', fontSize:11, fontWeight:700,
-            userSelect:'none',
+            ...HUD_PILL_STYLE,
+            position: 'absolute', top: 14, right: 14,
+            pointerEvents: 'auto', touchAction: 'none',
           }}
         >
           ⚙ MODE
