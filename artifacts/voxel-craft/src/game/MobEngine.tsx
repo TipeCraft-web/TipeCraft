@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { BlockType, isSolid } from './blocks';
 import {
   applyMobSnapshot, cleanDeadMobs, clearMobs, createMobSnapshot, getLivingAnimalCount, getMobDrops,
-  getMobs, getProjectiles, MAX_PROJECTILES, MOB_SPECS, spawnArrow, spawnMob,
+  getMobs, getProjectiles, MAX_PROJECTILES, MOB_SPECS, spawnArrow, spawnMob, updateMobsBurning,
   type MobSpec, type MobState, type MobType,
 } from './mobSystem';
 import { getMobTexture } from './mobTextures';
@@ -16,7 +16,7 @@ const GRAVITY = 18;
 const ARROW_G = 12;
 const MAX_HOSTILES = 20;
 const PASSIVE_COUNT = 12;
-const ZERO: Vec3 = [0, 0, 0];
+const ZERO: Vec3 =;
 
 function randomUnit(seed: number): number {
   const value = Math.sin(seed * 9301 + 49297) * 233280;
@@ -44,6 +44,7 @@ function turnToward(current: number, target: number, maxStep: number): number {
 function MobModel({ mob, playerPos }: { mob: MobState; playerPos: THREE.Vector3 }) {
   const rootRef = useRef<THREE.Group>(null);
   const partRefs = useRef<(THREE.Group | null)[]>([]);
+  const fireGroupRef = useRef<THREE.Group>(null);
   const materials = useRef<THREE.MeshLambertMaterial[]>([]);
   const anim = useRef({ phase: 0, time: 0, speed: 0, lastX: mob.pos[0], lastZ: mob.pos[2], head: 0, flash: -1 });
   const model = MOB_MODELS[mob.type];
@@ -79,7 +80,6 @@ function MobModel({ mob, playerPos }: { mob: MobState; playerPos: THREE.Vector3 
         root.scale.set(1, 1, 1);
       }
     }
-
     // Walk cycle driven by real movement (mob.vel only holds knockback).
     const moved = Math.hypot(mob.pos[0] - a.lastX, mob.pos[2] - a.lastZ) / dt;
     a.lastX = mob.pos[0];
@@ -141,6 +141,16 @@ function MobModel({ mob, playerPos }: { mob: MobState; playerPos: THREE.Vector3 
       group.rotation.set(rx, ry, rz);
     });
 
+    // Fire animation when mob is burning
+    if (fireGroupRef.current) {
+      const burning = mob.burnTimer > 0 && mob.state !== 'dead';
+      fireGroupRef.current.visible = burning;
+      if (burning) {
+        fireGroupRef.current.rotation.y = a.time * 4;
+        fireGroupRef.current.scale.y = 0.85 + Math.sin(a.time * 18) * 0.2;
+      }
+    }
+
     // Hit flash (red) and creeper fuse flash (white) via emissive
     const hit = mob.hitFlash > 0 ? 1 : 0;
     const fz = mob.fuse > 0 && Math.floor(mob.fuse * 10) % 2 === 0 ? 1 : 0;
@@ -184,6 +194,25 @@ function MobModel({ mob, playerPos }: { mob: MobState; playerPos: THREE.Vector3 
             </mesh>
           </group>
         ))}
+      </group>
+      <group ref={fireGroupRef} position={[0, spec.h * 0.45, 0]} visible={false}>
+        {Array.from({ length: 6 }, (_, i) => {
+          const angle = (i / 6) * Math.PI * 2;
+          const r = spec.hw * 0.85;
+          return (
+            <mesh
+              key={i}
+              position={[
+                Math.cos(angle) * r,
+                ((i % 3) - 1) * (spec.h * 0.18),
+                Math.sin(angle) * r,
+              ]}
+            >
+              <boxGeometry args={[0.16, spec.h * 0.35, 0.16]} />
+              <meshBasicMaterial color={i % 2 === 0 ? '#ff6a00' : '#ffd000'} transparent opacity={0.85} />
+            </mesh>
+          );
+        })}
       </group>
       {mob.state === 'dead' && mob.deathTimer < 0.58 && mob.deathTimer > 0 && (
         <group position={[0, bodyY, 0]}>
@@ -238,7 +267,6 @@ function Arrows() {
     </>
   );
 }
-
 // ---------------------------------------------------------------------------
 // AI
 // ---------------------------------------------------------------------------
@@ -288,7 +316,7 @@ function wander(mob: MobState, spec: MobSpec, mobs: MobState[] | null): [number,
     mob.patrolTimer = 2 + Math.random() * 4;
     if (Math.random() < 0.4) {
       mob.state = 'idle';
-      mob.patrolDir = [0, 0];
+      mob.patrolDir =;
     } else {
       let angle = Math.random() * Math.PI * 2;
       if (mobs) {
@@ -307,7 +335,7 @@ function wander(mob: MobState, spec: MobSpec, mobs: MobState[] | null): [number,
       mob.state = 'patrol';
     }
   }
-  if (mob.state === 'idle') return [0, 0, 0];
+  if (mob.state === 'idle') return;
   return [mob.patrolDir[0], mob.patrolDir[1], spec.speed * 0.55];
 }
 
@@ -365,6 +393,7 @@ function explodeCreeper(mob: MobState, spec: MobSpec, dist: number, dy: number, 
   playMobSound('death', 'creeper', 0.4);
   mob.health = 0;
   mob.fuse = 0;
+  mob.burnTimer = 0;
   mob.state = 'dead';
   mob.deathTimer = 0;
   mob.dropEmitted = true;
@@ -379,9 +408,9 @@ function updateMob(mob: MobState, c: Ctx): void {
   const dist = Math.hypot(dx, dz);
   const hostile = mob.behavior === 'hostile';
 
-  // Despawn: fell out of the world, too far away, or hostile left over after the night.
+  // Despawn: fell out of the world, too far away, or non-burning hostile left over after the night.
   if (mob.pos[1] < WORLD_MIN_Y - 8 ||
-      (hostile && (dist > 56 || (!c.night && dist > 14 && mob.memTimer <= 0 && Math.random() < dt * 0.25)))) {
+      (hostile && (dist > 56 || (!c.night && !spec.burnsInDaylight && dist > 14 && mob.memTimer <= 0 && Math.random() < dt * 0.25)))) {
     mob.state = 'dead';
     mob.deathTimer = 0;
     mob.dropEmitted = true;
@@ -511,46 +540,45 @@ function updateMob(mob: MobState, c: Ctx): void {
       }
     } else {
       if (mob.fuse > 0) mob.fuse = Math.max(0, mob.fuse - dt * 1.5);
-      const w = wander(mob, spec, null);
-      dirX = w[0];
-      dirZ = w[1];
-      speed = w[2];
-      faceX = dirX;
-      faceZ = dirZ;
-      if (mob.type === 'slime') {
-        if (speed > 0 && mob.onGround && mob.hopTimer <= 0) {
-          mob.vel[1] = 6;
-          mob.vel[0] = dirX * 2.6;
-          mob.vel[2] = dirZ * 2.6;
-          mob.hopTimer = 1.5 + Math.random() * 1.5;
-        }
-        speed = 0;
-      }
-    }
-  } else if (mob.fleeTimer > 0) {
-    // Panicking animal: runs away from the player and zigzags.
-    mob.state = 'flee';
-    if (mob.strafeTimer <= 0) {
-      mob.strafeDir = Math.random() < 0.5 ? 1 : -1;
-      mob.strafeTimer = 0.5 + Math.random() * 0.6;
-    }
-    const ax = dist > 0.1 ? -dx / dist : Math.cos(mob.yaw);
-    const az = dist > 0.1 ? -dz / dist : Math.sin(mob.yaw);
-    dirX = ax - az * mob.strafeDir * 0.5;
-    dirZ = az + ax * mob.strafeDir * 0.5;
-    faceX = dirX;
-    faceZ = dirZ;
-    speed = spec.speed * 1.8;
-  } else {
-    const w = wander(mob, spec, c.mobs);
-    dirX = w[0];
-    dirZ = w[1];
-    speed = w[2];
-    faceX = dirX;
-    faceZ = dirZ;
-  }
-
-  // Keep a little distance to other mobs.
+const w = wander(mob, spec, null);
+dirX = w[0];
+dirZ = w[1];
+speed = w[2];
+faceX = dirX;
+faceZ = dirZ;
+if (mob.type === 'slime') {
+if (speed > 0 && mob.onGround && mob.hopTimer <= 0) {
+mob.vel[1] = 6;
+mob.vel[0] = dirX * 2.6;
+mob.vel[2] = dirZ * 2.6;
+mob.hopTimer = 1.5 + Math.random() * 1.5;
+}
+speed = 0;
+}
+}
+} else if (mob.fleeTimer > 0) {
+// Panicking animal: runs away from the player and zigzags.
+mob.state = 'flee';
+if (mob.strafeTimer <= 0) {
+mob.strafeDir = Math.random() < 0.5 ? 1 : -1;
+mob.strafeTimer = 0.5 + Math.random() * 0.6;
+}
+const ax = dist > 0.1 ? -dx / dist : Math.cos(mob.yaw);
+const az = dist > 0.1 ? -dz / dist : Math.sin(mob.yaw);
+dirX = ax - az * mob.strafeDir * 0.5;
+dirZ = az + ax * mob.strafeDir * 0.5;
+faceX = dirX;
+faceZ = dirZ;
+speed = spec.speed * 1.8;
+} else {
+const w = wander(mob, spec, c.mobs);
+dirX = w[0];
+dirZ = w[1];
+speed = w[2];
+faceX = dirX;
+faceZ = dirZ;
+}
+// Keep a little distance to other mobs.
   if (speed > 0) {
     for (const other of c.mobs) {
       if (other === mob || other.state === 'dead') continue;
@@ -720,6 +748,9 @@ export default function MobEngine({
       arrow.life -= dt;
       if (remove || arrow.life <= 0) arrows.splice(i, 1);
     }
+
+    // Burn undead mobs in daylight
+    updateMobsBurning(dt, dayTimeRef.current);
 
     const ctx: Ctx = {
       dt,
