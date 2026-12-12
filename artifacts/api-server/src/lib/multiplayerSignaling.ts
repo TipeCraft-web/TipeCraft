@@ -592,7 +592,12 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
     ) {
       const gameMsg = packet.data as Record<string, unknown>;
       if (gameMsg.type === "player-state") {
-        const normalized = { ...gameMsg, playerId: peer.id, username: peer.username };
+        const normalized = {
+          ...gameMsg,
+          playerId: peer.id,
+          username: peer.username,
+          isAdmin: peer.isAdmin,
+        };
         broadcastDedicated(room, peer.id, normalized);
       } else if (gameMsg.type === "block-change") {
         if (

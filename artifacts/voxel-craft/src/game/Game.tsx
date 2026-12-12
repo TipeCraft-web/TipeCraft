@@ -135,6 +135,7 @@ export default function Game() {
   const [multiplayerCode, setMultiplayerCode] = useState('');
   const [connectedPlayerCount, setConnectedPlayerCount] = useState(0);
   const [onlinePlayers, setOnlinePlayers] = useState<OnlinePlayer[]>([]);
+  const onlinePlayersRef = useRef<OnlinePlayer[]>([]);
   const [remotePlayers, setRemotePlayers] = useState<RemotePlayerSnapshot[]>([]);
   const [survivalRulesLocked, setSurvivalRulesLocked] = useState(false);
   const [worldRevision, setWorldRevision] = useState(0);
@@ -354,9 +355,12 @@ export default function Game() {
       if (!message.playerId || message.playerId === multiplayerSessionRef.current?.localPlayerId ||
           ![message.x, message.y, message.z, message.yaw].every(Number.isFinite) ||
           Math.abs(message.x) > 1_048_576 || Math.abs(message.z) > 1_048_576) return;
+      const verifiedPlayer = onlinePlayersRef.current.find(player => player.peerId === message.playerId);
+      if (!verifiedPlayer) return;
       const player: RemotePlayerSnapshot = {
         playerId: message.playerId,
-        username: message.username || message.playerId,
+        username: verifiedPlayer.username,
+        isAdmin: verifiedPlayer.isAdmin,
         x: message.x,
         y: message.y,
         z: message.z,
@@ -413,7 +417,10 @@ export default function Game() {
         ? []
         : previous.filter(player => player.playerId !== peerId));
     },
-    onPlayersChanged: setOnlinePlayers,
+    onPlayersChanged: players => {
+      onlinePlayersRef.current = players;
+      setOnlinePlayers(players);
+    },
     onData: (_peerId, message) => handleMultiplayerData(message),
     onError: message => {
       setMultiplayerStatus(message);
@@ -437,6 +444,7 @@ export default function Game() {
       setMultiplayerCode('');
       setConnectedPlayerCount(0);
       setRemotePlayers([]);
+      onlinePlayersRef.current = [];
       setOnlinePlayers([]);
       setPlayersMenuOpen(false);
       awaitingHostWorldRef.current = false;
@@ -584,6 +592,7 @@ export default function Game() {
     setMultiplayerCode('');
     setConnectedPlayerCount(0);
     setRemotePlayers([]);
+    onlinePlayersRef.current = [];
     setOnlinePlayers([]);
     setPlayersMenuOpen(false);
     setMenuScreen('title');
