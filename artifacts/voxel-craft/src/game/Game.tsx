@@ -8,8 +8,8 @@ import { worldManager, CHUNK_SIZE, WORLD_MIN_Y, WORLD_MAX_Y, type WorldChunkSnap
 import World, { type BreakingState } from './World';
 import WorldBorderVisual from './WorldBorder';
 import Player from './Player';
-import Animals from './Animals';
-import Mobs from './Mobs';
+import MobEngine, { applyMobSnapshot, createMobSnapshot } from './MobEngine';
+import ArrowProjectile, { type ArrowShot } from './ArrowProjectiles';
 import HUD, { Coordinates } from './HUD';
 import DayNight from './DayNight';
 import TouchControls, { TouchState, createTouchState } from './TouchControls';
@@ -38,6 +38,7 @@ import {
   type PlayerStateMessage,
   type PlayerAttackMessage,
   type PlayerDamageMessage,
+  type MobAttackMessage,
   type WorldInitMessage,
 } from './multiplayer';
 import RemotePlayerAvatar, { type RemotePlayerSnapshot } from './RemotePlayerAvatar';
@@ -48,9 +49,10 @@ import {
 } from './account';
 import { HUD_PILL_STYLE } from './hudStyle';
 import DeathScreen from './DeathScreen';
+import { damageMob, getMobs } from './mobSystem';
 import {
   addItems, countInventory, createEmptyArmor, createInventoryFromLegacy, removeItems,
-  getArmorPoints, reconcileInventoryCounts,
+  getArmorPoints, getArmorSlot, isValidItemType, reconcileInventoryCounts,
   type ArmorSlots, type InventorySlot,
 } from './inventoryModel';
 
@@ -222,6 +224,7 @@ export default function Game() {
   const [openFurnace, setOpenFurnace] = useState<{ x: number; y: number; z: number } | null>(null);
   const [archiveMessage, setArchiveMessage] = useState('');
   const [drops,          setDrops]          = useState<DroppedItem[]>([]);
+  const [arrowShots, setArrowShots] = useState<ArrowShot[]>([]);
 
   useEffect(() => {
     const coarsePointer = window.matchMedia('(pointer: coarse)');
@@ -299,11 +302,13 @@ export default function Game() {
   const saveFlashRef = useRef<number | undefined>(undefined);
   const countsRef      = useRef<Record<number, number>>(countInventory(uiState.inventorySlots));
   const nextDropIdRef  = useRef(1);
+  const nextArrowIdRef = useRef(1);
   const chestsRef      = useRef<Map<string, BlockType[]>>(new Map());
   const furnacesRef    = useRef<Map<string, FurnaceContents>>(new Map());
   // Shared refs for Chat <-> Player/DayNight communication
   const tpRef          = useRef<{ x: number; y: number; z: number } | null>(null);
   const pendingMobDamageRef = useRef(0);
+  const pendingKnockbackRef = useRef(new THREE.Vector3());
   const dayTimeRef     = useRef<number>(0.5);
   const multiplayerSessionRef = useRef<MultiplayerSession | null>(null);
   const multiplayerRoleRef = useRef<MultiplayerRole | null>(null);
@@ -475,7 +480,12 @@ export default function Game() {
     setWorldRevision(revision => revision + 1);
   }, []);
 
-  const handlePlayerAttack = useCallback((attackerId: string, targetId: string) => {
+  const handlePlayerAttack = useCallback((
+    attackerId: string,
+    targetId: string,
+    requestedDamage = 4,
+    ranged = false,
+  ) => {
     if (multiplayerRoleRef.current !== 'host' || multiplayerCode === '999999' ||
         multiplayerSessionRef.current?.isServerDedicated()) return;
     const session = multiplayerSessionRef.current;
@@ -500,22 +510,36 @@ export default function Game() {
     const dx = targetPosition.x - attackerPosition.x;
     const dy = targetPosition.y - attackerPosition.y;
     const dz = targetPosition.z - attackerPosition.z;
-    if (targetMode !== 'SURVIVAL' || Math.hypot(dx, dy, dz) > 4 ||
-        Math.abs(dy) > 2.2) return;
-    if (attacker && attacker.yaw !== undefined) {
+    if (targetMode !== 'SURVIVAL' || Math.hypot(dx, dy, dz) > (ranged ? 36 : 4) ||
+        Math.abs(dy) > (ranged ? 24 : 2.2)) return;
+    if (!ranged && attacker && attacker.yaw !== undefined) {
       const facing = -Math.sin(attacker.yaw) * dx - Math.cos(attacker.yaw) * dz;
       if (facing / Math.max(0.001, Math.hypot(dx, dz)) < 0.45) return;
     }
 
     if (targetIsLocal) {
-      pendingMobDamageRef.current += 4;
+      pendingMobDamageRef.current += Math.min(8, Math.max(1, requestedDamage));
+      const horizontalDistance = Math.hypot(dx, dz) || 1;
+      const strength = ranged ? 3.5 : 2.2;
+      pendingKnockbackRef.current.add(new THREE.Vector3(
+        dx / horizontalDistance * strength,
+        ranged ? 0.65 : 0.35,
+        dz / horizontalDistance * strength,
+      ));
       return;
     }
+    const horizontalDistance = Math.hypot(dx, dz) || 1;
+    const strength = ranged ? 3.5 : 2.2;
     const message: PlayerDamageMessage = {
       type: 'player-damage',
       targetPlayerId: targetId,
-      damage: 4,
-      cause: 'Kampf',
+      damage: Math.min(8, Math.max(1, requestedDamage)),
+      cause: ranged ? 'Pfeil' : 'Kampf',
+      knockback: [
+        dx / horizontalDistance * strength,
+        ranged ? 0.65 : 0.35,
+        dz / horizontalDistance * strength,
+      ],
     };
     session.sendToAll(message);
   }, [multiplayerCode]);
@@ -524,9 +548,26 @@ export default function Game() {
     sourcePeerId: string,
     message: MultiplayerGameMessage,
   ) => {
+    if (message.type === 'mob-state') {
+      const sourceIsHost = onlinePlayersRef.current.some(
+        player => player.peerId === sourcePeerId && player.isHost,
+      );
+      if (multiplayerRoleRef.current === 'guest' && sourceIsHost) applyMobSnapshot(message.mobs);
+      return;
+    }
+    if (message.type === 'mob-attack') {
+      if (multiplayerRoleRef.current !== 'host') return;
+      const attacker = remotePlayersRef.current.find(player => player.playerId === sourcePeerId);
+      const mob = getMobs().find(candidate => candidate.id === message.mobId && candidate.state !== 'dead');
+      if (!attacker || !mob || Math.hypot(
+        attacker.x - mob.pos[0], attacker.z - mob.pos[2],
+      ) > (message.ranged ? 36 : 5) || Math.abs(attacker.y + 1 - mob.pos[1]) > (message.ranged ? 24 : 4)) return;
+      damageMob(message.mobId, message.damage, message.direction);
+      return;
+    }
     if (message.type === 'player-attack') {
       if (multiplayerRoleRef.current === 'host') {
-        handlePlayerAttack(sourcePeerId, message.targetPlayerId);
+        handlePlayerAttack(sourcePeerId, message.targetPlayerId, message.damage, message.ranged);
       }
       return;
     }
@@ -538,6 +579,9 @@ export default function Game() {
           message.targetPlayerId === multiplayerSessionRef.current?.localPlayerId &&
           Number.isFinite(message.damage) && message.damage > 0 && message.damage <= 10) {
         pendingMobDamageRef.current += message.damage;
+        if (message.knockback) pendingKnockbackRef.current.add(
+          new THREE.Vector3(...message.knockback),
+        );
       }
       return;
     }
@@ -589,6 +633,12 @@ export default function Game() {
         z: message.z,
         yaw: message.yaw,
         mode: message.mode === 'SURVIVAL' ? 'SURVIVAL' : 'CREATIVE',
+        armor: message.armor?.reduce((slots, type, index) => {
+          if (typeof type === 'number' && isValidItemType(type) && getArmorSlot(type) === index) {
+            slots[index] = { type, count: 1 };
+          }
+          return slots;
+        }, createEmptyArmor()),
       };
       setRemotePlayers(previous => {
         const next = previous.filter(entry => entry.playerId !== player.playerId);
@@ -633,6 +683,10 @@ export default function Game() {
           changes: changes.slice(index, index + 200),
         });
       }
+      multiplayerSessionRef.current?.sendToPlayer(peerId, {
+        type: 'mob-state',
+        mobs: createMobSnapshot(),
+      });
     },
     onPeerDisconnected: peerId => {
       setRemotePlayers(previous => multiplayerRoleRef.current === 'guest'
@@ -892,6 +946,7 @@ export default function Game() {
   const handleStateChange = useCallback((s: {
     health: number; hunger: number; saturation: number;
     hotbar: BlockType[]; selectedSlot: number;
+    armorSlots: ArmorSlots;
     pos: THREE.Vector3;
     yaw: number;
   }) => {
@@ -908,6 +963,7 @@ export default function Game() {
         z: s.pos.z,
         yaw: s.yaw,
         mode: uiStateRef.current.mode,
+        armor: s.armorSlots.map(stack => stack?.type ?? null),
       };
       session.sendToAll(message);
     }
@@ -963,13 +1019,13 @@ export default function Game() {
     return true;
   }, []);
 
-  const handlePlayerAttackRequest = useCallback((targetPlayerId: string) => {
+  const handlePlayerAttackRequest = useCallback((targetPlayerId: string, damage = 4, ranged = false) => {
     const session = multiplayerSessionRef.current;
     if (!session || multiplayerCode === '999999' || session.isServerDedicated()) return;
     if (multiplayerRoleRef.current === 'host') {
-      handlePlayerAttack(session.localPlayerId, targetPlayerId);
+      handlePlayerAttack(session.localPlayerId, targetPlayerId, damage, ranged);
     } else if (multiplayerRoleRef.current === 'guest') {
-      const attack: PlayerAttackMessage = { type: 'player-attack', targetPlayerId };
+      const attack: PlayerAttackMessage = { type: 'player-attack', targetPlayerId, damage, ranged };
       session.sendToAll(attack);
     }
   }, [handlePlayerAttack, multiplayerCode]);
@@ -1018,6 +1074,7 @@ export default function Game() {
     const inventory = initialInventory(mode);
     countsRef.current = inventory.counts;
     pendingMobDamageRef.current = 0;
+    pendingKnockbackRef.current.set(0, 0, 0);
     chestsRef.current.clear();
     furnacesRef.current.clear();
     nextDropIdRef.current = 1;
@@ -1071,6 +1128,7 @@ export default function Game() {
     };
     breakingRef.current.active = false;
     pendingMobDamageRef.current = 0;
+    pendingKnockbackRef.current.set(0, 0, 0);
     nextDropIdRef.current = 1;
     setDrops([]);
     setDead(false);
@@ -1328,6 +1386,46 @@ export default function Game() {
       type,
       position: { x: position.x, y: position.y, z: position.z },
     }]);
+  }, []);
+
+  const onMobDrop = useCallback((type: BlockType, position: THREE.Vector3, count: number) => {
+    for (let index = 0; index < count; index++) {
+      onBlockBreak(type, position.clone().add(new THREE.Vector3((index % 2) * 0.18, 0, Math.floor(index / 2) * 0.18)));
+    }
+  }, [onBlockBreak]);
+
+  const handleMobAttackRequest = useCallback((
+    mobId: number,
+    damage: number,
+    direction: [number, number, number],
+    ranged = false,
+  ) => {
+    const session = multiplayerSessionRef.current;
+    if (multiplayerRoleRef.current === 'guest' && session && !session.isServerDedicated()) {
+      const attack: MobAttackMessage = { type: 'mob-attack', mobId, damage, direction, ranged };
+      session.sendToAll(attack);
+      return;
+    }
+    damageMob(mobId, damage, direction);
+  }, []);
+
+  const handleFireArrow = useCallback((
+    origin: THREE.Vector3,
+    direction: THREE.Vector3,
+    power: number,
+  ) => {
+    const session = multiplayerSessionRef.current;
+    setArrowShots(previous => [...previous, {
+      id: nextArrowIdRef.current++,
+      origin: [origin.x, origin.y, origin.z],
+      direction: [direction.x, direction.y, direction.z],
+      power,
+      ownerId: session?.localPlayerId ?? 'local',
+    }]);
+  }, []);
+
+  const handleArrowExpire = useCallback((id: number) => {
+    setArrowShots(previous => previous.filter(shot => shot.id !== id));
   }, []);
 
   const onCollectDrop = useCallback((drop: DroppedItem): boolean => {
@@ -1769,7 +1867,7 @@ export default function Game() {
       {openChest && chestContents && (
         <ChestUI
           contents={chestContents}
-          counts={mode === 'CREATIVE' ? (() => { const c: Record<number,number> = {}; for (let i=1;i<=BlockType.DIAMOND_SHOVEL;i++) c[i]=99; return c; })() : counts}
+          counts={mode === 'CREATIVE' ? (() => { const c: Record<number,number> = {}; for (let i=1;i<=BlockType.STRING;i++) c[i]=99; return c; })() : counts}
           onContentsChange={handleChestChange}
           onClose={() => setOpenChest(null)}
         />
@@ -1843,7 +1941,18 @@ export default function Game() {
           )}
           <WorldBorderVisual enabled={worldBorderEnabled} playerPosRef={playerPosRef} />
           <ItemDrops drops={drops} playerPosRef={playerPosRef} onCollect={onCollectDrop} />
-          <Animals />
+          {started && arrowShots.map(shot => (
+            <ArrowProjectile
+              key={shot.id}
+              shot={shot}
+              players={remotePlayers}
+              pvpEnabled={multiplayerRole !== null && multiplayerCode !== '999999' &&
+                !multiplayerSessionRef.current?.isServerDedicated()}
+              onMobHit={(mobId, damage, direction) => handleMobAttackRequest(mobId, damage, direction, true)}
+              onPlayerHit={(playerId, damage) => handlePlayerAttackRequest(playerId, damage, true)}
+              onExpire={handleArrowExpire}
+            />
+          ))}
 
           {started && remotePlayers.map(player => (
             <RemotePlayerAvatar key={player.playerId} player={player} />
@@ -1851,10 +1960,19 @@ export default function Game() {
 
           {started && (
             <>
-              <Mobs
+              <MobEngine
                 playerPos={playerPosRef.current}
+                playerMode={mode}
                 onPlayerDamage={handleMobDamage}
                 dayTimeRef={dayTimeRef}
+                authoritative={multiplayerRole !== 'guest' || multiplayerSessionRef.current?.isServerDedicated() === true}
+                onDrop={onMobDrop}
+                onSync={() => {
+                  const session = multiplayerSessionRef.current;
+                  if (multiplayerRoleRef.current === 'host' && session && !session.isServerDedicated()) {
+                    session.sendToAll({ type: 'mob-state', mobs: createMobSnapshot() });
+                  }
+                }}
               />
               <Player
                 mode={mode}
@@ -1869,6 +1987,10 @@ export default function Game() {
                 externalSlot={selectedSlot}
                 externalHotbar={hotbar}
                 offhandValue={uiState.offhandSlot?.type ?? BlockType.AIR}
+                armorSlots={uiState.armorSlots}
+                authoritativeMobs={multiplayerRole !== 'guest' || multiplayerSessionRef.current?.isServerDedicated() === true}
+                onMobAttackRequest={handleMobAttackRequest}
+                onFireArrow={handleFireArrow}
                 armorPoints={getArmorPoints(uiState.armorSlots)}
                 chatOpen={chatOpen}
                 onSwapHands={handleSwapHands}
@@ -1884,6 +2006,7 @@ export default function Game() {
                 respawnTrigger={respawnTrigger}
                 tpRef={tpRef}
                 pendingMobDamageRef={pendingMobDamageRef}
+                pendingKnockbackRef={pendingKnockbackRef}
                 debugTargetRef={debugTargetRef}
                 onDamage={handleDamageTaken}
                 onConsumeFood={handleConsumeFood}

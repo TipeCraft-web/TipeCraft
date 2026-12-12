@@ -3,6 +3,7 @@ import { useFrame } from '@react-three/fiber';
 import { Html } from '@react-three/drei';
 import * as THREE from 'three';
 import PlayerAvatar from './PlayerAvatar';
+import type { ArmorSlots } from './inventoryModel';
 
 export interface RemotePlayerSnapshot {
   playerId: string;
@@ -13,6 +14,7 @@ export interface RemotePlayerSnapshot {
   z: number;
   yaw: number;
   mode?: 'CREATIVE' | 'SURVIVAL';
+  armor?: ArmorSlots;
 }
 
 export default function RemotePlayerAvatar({ player }: { player: RemotePlayerSnapshot }) {
@@ -49,7 +51,7 @@ export default function RemotePlayerAvatar({ player }: { player: RemotePlayerSna
 
   return (
     <group ref={groupRef} position={initialPosition}>
-      <PlayerAvatar visible />
+      <PlayerAvatar visible armorSlots={player.armor} />
       <Html position={[0, 2.2, 0]} center distanceFactor={12} style={{ pointerEvents: 'none' }}>
         <span style={{
           display: 'block', width: 'max-content',

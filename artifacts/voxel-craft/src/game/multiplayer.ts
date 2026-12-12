@@ -1,4 +1,6 @@
 
+import type { MobSnapshot } from './mobSystem';
+
 export type MultiplayerRole = 'host' | 'guest';
 
 export interface BlockChangeMessage {
@@ -19,11 +21,27 @@ export interface PlayerStateMessage {
   z: number;
   yaw: number;
   mode?: 'CREATIVE' | 'SURVIVAL';
+  armor?: (number | null)[];
+}
+
+export interface MobStateMessage {
+  type: 'mob-state';
+  mobs: MobSnapshot[];
+}
+
+export interface MobAttackMessage {
+  type: 'mob-attack';
+  mobId: number;
+  damage: number;
+  direction: [number, number, number];
+  ranged?: boolean;
 }
 
 export interface PlayerAttackMessage {
   type: 'player-attack';
   targetPlayerId: string;
+  damage?: number;
+  ranged?: boolean;
 }
 
 export interface PlayerDamageMessage {
@@ -31,6 +49,7 @@ export interface PlayerDamageMessage {
   targetPlayerId: string;
   damage: number;
   cause: string;
+  knockback?: [number, number, number];
 }
 
 export interface WorldInitMessage {
@@ -81,6 +100,8 @@ export type MultiplayerGameMessage =
   | PlayerStateMessage
   | PlayerAttackMessage
   | PlayerDamageMessage
+  | MobStateMessage
+  | MobAttackMessage
   | WorldInitMessage
   | BlockHistoryMessage
   | ChatMessage
@@ -138,6 +159,19 @@ function isBlockChange(value: unknown): value is BlockChangeMessage {
     Number.isInteger(value.z) && Number.isInteger(value.blockType);
 }
 
+function isMobSnapshot(value: unknown): value is MobSnapshot {
+  const states = ['idle', 'patrol', 'aggro', 'attack', 'flee', 'dead'];
+  const types = ['zombie', 'skeleton', 'spider', 'creeper', 'slime', 'cow', 'pig', 'sheep'];
+  return isRecord(value) &&
+    Number.isInteger(value.id) &&
+    typeof value.type === 'string' && types.includes(value.type) &&
+    Array.isArray(value.pos) && value.pos.length === 3 &&
+    value.pos.every(component => typeof component === 'number' && Number.isFinite(component)) &&
+    Number.isFinite(value.yaw) && Number.isFinite(value.health) &&
+    typeof value.state === 'string' && states.includes(value.state) &&
+    Number.isFinite(value.deathTimer) && Number.isFinite(value.hitFlash);
+}
+
 function isGameMessage(value: unknown): value is MultiplayerGameMessage {
   if (!isRecord(value) || typeof value.type !== 'string') return false;
   if (value.type === 'block-change') return isBlockChange(value);
@@ -147,14 +181,33 @@ function isGameMessage(value: unknown): value is MultiplayerGameMessage {
   }
   if (value.type === 'player-state') {
     return Number.isFinite(value.x) && Number.isFinite(value.y) &&
-      Number.isFinite(value.z) && Number.isFinite(value.yaw);
+      Number.isFinite(value.z) && Number.isFinite(value.yaw) &&
+      (value.armor === undefined || (Array.isArray(value.armor) && value.armor.length === 4 &&
+        value.armor.every(type => type === null || Number.isInteger(type))));
+  }
+  if (value.type === 'mob-state') {
+    return Array.isArray(value.mobs) && value.mobs.length <= 64 && value.mobs.every(isMobSnapshot);
+  }
+  if (value.type === 'mob-attack') {
+    return Number.isInteger(value.mobId) && typeof value.damage === 'number' && Number.isFinite(value.damage) &&
+      value.damage > 0 && value.damage <= 10 &&
+      (value.ranged === undefined || typeof value.ranged === 'boolean') &&
+      Array.isArray(value.direction) && value.direction.length === 3 &&
+      value.direction.every(component => typeof component === 'number' && Number.isFinite(component) && Math.abs(component) <= 1);
   }
   if (value.type === 'player-attack') {
-    return typeof value.targetPlayerId === 'string' && value.targetPlayerId.length <= 128;
+    return typeof value.targetPlayerId === 'string' && value.targetPlayerId.length <= 128 &&
+      (value.damage === undefined || (typeof value.damage === 'number' &&
+        Number.isFinite(value.damage) && value.damage > 0 && value.damage <= 8)) &&
+      (value.ranged === undefined || typeof value.ranged === 'boolean');
   }
   if (value.type === 'player-damage') {
     return typeof value.targetPlayerId === 'string' && value.targetPlayerId.length <= 128 &&
-      Number.isFinite(value.damage) && typeof value.cause === 'string';
+      typeof value.damage === 'number' && Number.isFinite(value.damage) &&
+      value.damage > 0 && value.damage <= 10 &&
+      typeof value.cause === 'string' && value.cause.length <= 64 &&
+      (value.knockback === undefined || (Array.isArray(value.knockback) && value.knockback.length === 3 &&
+        value.knockback.every(component => typeof component === 'number' && Number.isFinite(component) && Math.abs(component) <= 8)));
   }
   if (value.type === 'chat') {
     return typeof value.text === 'string' && value.text.length > 0 && value.text.length <= 300 &&

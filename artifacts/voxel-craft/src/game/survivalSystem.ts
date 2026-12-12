@@ -20,6 +20,7 @@ export const FOOD_VALUES: Partial<Record<BlockType, { hunger: number; saturation
   [BlockType.BREAD]: { hunger: 5, saturation: 6 },
   [BlockType.CARROT]: { hunger: 3, saturation: 3.6 },
   [BlockType.BAKED_POTATO]: { hunger: 5, saturation: 6 },
+  [BlockType.ROTTEN_FLESH]: { hunger: 4, saturation: 0.8 },
 };
 
 export function isFood(type: BlockType): boolean {

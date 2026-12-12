@@ -203,6 +203,22 @@ const SHAPED_RECIPES: ShapedRecipe[] = [
     count: 1,
   },
   {
+    pattern: [' WS', 'W S', ' WS'],
+    keys: { W: t => t === BlockType.STRING, S: isStick },
+    result: BlockType.BOW,
+    count: 1,
+  },
+  {
+    pattern: ['  B', ' S ', 'W  '],
+    keys: {
+      B: t => t === BlockType.BONE,
+      S: isStick,
+      W: t => t === BlockType.STRING,
+    },
+    result: BlockType.ARROW,
+    count: 4,
+  },
+  {
     pattern: ['PIP', 'PPP', ' P '],
     keys: { P: isPlank, I: isIron },
     result: BlockType.SHIELD,

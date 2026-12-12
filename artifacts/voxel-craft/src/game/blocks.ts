@@ -150,6 +150,7 @@ export enum BlockType {
   SHIELD=269,
   WOODEN_AXE=270, STONE_AXE=271, IRON_AXE=272, DIAMOND_AXE=273,
   WOODEN_SHOVEL=274, STONE_SHOVEL=275, IRON_SHOVEL=276, DIAMOND_SHOVEL=277,
+  BOW=278, ARROW=279, BONE=280, ROTTEN_FLESH=281, STRING=282,
 }
 
 const h = (hex: number): [number,number,number] => [(hex>>16&255)/255, (hex>>8&255)/255, (hex&255)/255];
@@ -433,6 +434,11 @@ export const BLOCK_COLORS: Record<number, [number,number,number]> = {
   [BlockType.STONE_SHOVEL]: h(0x888888),
   [BlockType.IRON_SHOVEL]: h(0xd4d4d4),
   [BlockType.DIAMOND_SHOVEL]: h(0x51d9dc),
+  [BlockType.BOW]: h(0x9b6b3d),
+  [BlockType.ARROW]: h(0xd8d8d8),
+  [BlockType.BONE]: h(0xe4ddca),
+  [BlockType.ROTTEN_FLESH]: h(0x655b3b),
+  [BlockType.STRING]: h(0xe8e4d8),
 };
 
 export const BLOCK_NAMES: Record<number, string> = {
@@ -565,6 +571,8 @@ export const BLOCK_NAMES: Record<number, string> = {
   [BlockType.IRON_AXE]:'Eisenaxt',[BlockType.DIAMOND_AXE]:'Diamantaxt',
   [BlockType.WOODEN_SHOVEL]:'Holzschaufel',[BlockType.STONE_SHOVEL]:'Steinschaufel',
   [BlockType.IRON_SHOVEL]:'Eisenschaufel',[BlockType.DIAMOND_SHOVEL]:'Diamantschaufel',
+  [BlockType.BOW]:'Bogen',[BlockType.ARROW]:'Pfeil',[BlockType.BONE]:'Knochen',
+  [BlockType.ROTTEN_FLESH]:'Verrottetes Fleisch',[BlockType.STRING]:'Faden',
 };
 
 export const ITEM_ONLY_TYPES: ReadonlySet<BlockType> = new Set([
@@ -581,6 +589,7 @@ export const ITEM_ONLY_TYPES: ReadonlySet<BlockType> = new Set([
   BlockType.SHIELD,
   BlockType.WOODEN_AXE, BlockType.STONE_AXE, BlockType.IRON_AXE, BlockType.DIAMOND_AXE,
   BlockType.WOODEN_SHOVEL, BlockType.STONE_SHOVEL, BlockType.IRON_SHOVEL, BlockType.DIAMOND_SHOVEL,
+  BlockType.BOW, BlockType.ARROW, BlockType.BONE, BlockType.ROTTEN_FLESH, BlockType.STRING,
 ]);
 
 export function isItemOnly(type: BlockType): boolean {
