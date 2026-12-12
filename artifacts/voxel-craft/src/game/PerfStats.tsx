@@ -1,6 +1,11 @@
 import { useEffect, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
-import { worldManager } from './worldGen';
+import * as THREE from 'three';
+import { getBiomeAt, worldManager } from './worldGen';
+import { BIOME_DEFS } from './biomes';
+import { useSettings } from './settings';
+import { getLivingAnimalCount } from './Animals';
+import { getMobs } from './mobSystem';
 
 // ── Automatische Auflösung ────────────────────────────────────────────────────
 // Misst die Bildrate. Ruckelt das Spiel länger als 2 Sekunden (unter 40 FPS), sinkt die Render-Auflösung
@@ -49,52 +54,110 @@ export function AdaptiveResolution({ enabled, maxRatio }: { enabled: boolean; ma
   return null;
 }
 
-// ── Leistungsanzeige ──────────────────────────────────────────────────────────
-function formatCount(value: number): string {
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
-  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}k`;
-  return String(value);
+interface PerfStatsProps {
+  playerPosRef: React.MutableRefObject<{ x: number; y: number; z: number }>;
+  dayTimeRef: React.MutableRefObject<number>;
+  entityCount: number;
 }
 
-export function PerfStats() {
-  const gl = useThree(state => state.gl);
-  const box = useRef<HTMLDivElement | null>(null);
-  const acc = useRef({ time: 0, frames: 0, worst: 0 });
+interface WeatherWindow extends Window {
+  __getWeather?: () => 'clear' | 'rain';
+}
+
+export function PerfStats({ playerPosRef, dayTimeRef, entityCount }: PerfStatsProps) {
+  const { gl, camera } = useThree();
+  const settings = useSettings();
+  const leftColumn = useRef<HTMLPreElement | null>(null);
+  const rightColumn = useRef<HTMLPreElement | null>(null);
+  const acc = useRef({ time: 0, frames: 0 });
+  const direction = useRef(new THREE.Vector3());
 
   useEffect(() => {
     const element = document.createElement('div');
     element.setAttribute('data-no-look', '1');
     Object.assign(element.style, {
-      position: 'fixed', top: '8px', left: '50%', transform: 'translateX(-50%)', zIndex: '45',
-      padding: '4px 8px', background: 'rgba(0,0,0,0.62)', color: '#d8ffd0',
-      font: '11px/1.45 "Courier New", monospace', whiteSpace: 'pre', textAlign: 'center',
-      pointerEvents: 'none', border: '1px solid rgba(255,255,255,0.25)',
+      position: 'fixed', top: '54px', left: '10px', right: '10px', zIndex: '45',
+      display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '12px',
+      padding: '7px 9px', background: 'rgba(0,0,0,0.68)', color: '#e8e8e8',
+      font: '11px/1.4 "Courier New", monospace', whiteSpace: 'pre',
+      pointerEvents: 'none', textShadow: '1px 1px #000',
     });
-    element.textContent = 'Messe …';
+    const left = document.createElement('pre');
+    const right = document.createElement('pre');
+    Object.assign(left.style, { margin: '0', overflow: 'hidden' });
+    Object.assign(right.style, { margin: '0', overflow: 'hidden', textAlign: 'right' });
+    element.append(left, right);
     document.body.appendChild(element);
-    box.current = element;
-    return () => { element.remove(); box.current = null; };
+    const positionBelowHud = () => {
+      const hudBottom = Array.from(document.querySelectorAll<HTMLElement>(
+        '[data-top-hud-toolbar], [data-hud-world-warning]',
+      )).reduce((bottom, hudElement) => {
+        return Math.max(bottom, hudElement.getBoundingClientRect().bottom);
+      }, 46);
+      element.style.top = `${Math.max(54, hudBottom + 8)}px`;
+    };
+    const observer = new MutationObserver(positionBelowHud);
+    observer.observe(document.body, { childList: true, subtree: true });
+    window.addEventListener('resize', positionBelowHud);
+    positionBelowHud();
+    leftColumn.current = left;
+    rightColumn.current = right;
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', positionBelowHud);
+      element.remove();
+      leftColumn.current = null;
+      rightColumn.current = null;
+    };
   }, []);
 
   useFrame((_, delta) => {
     const a = acc.current;
     a.time += delta;
     a.frames += 1;
-    if (delta > a.worst) a.worst = delta;
-    if (a.time < 0.5 || !box.current) return;
+    if (a.time < 0.5 || !leftColumn.current || !rightColumn.current) return;
 
     const fps = a.frames / a.time;
-    const avgMs = (a.time / a.frames) * 1000;
     const info = gl.info;
-    const heap = (performance as unknown as { memory?: { usedJSHeapSize: number } }).memory;
-    box.current.textContent =
-      `${Math.round(fps)} FPS  (Ø ${avgMs.toFixed(1)} ms, langsamstes Bild ${(a.worst * 1000).toFixed(0)} ms)\n` +
-      `Draw-Calls ${info.render.calls}  Dreiecke ${formatCount(info.render.triangles)}\n` +
-      `Chunks ${worldManager.chunks.size}  Auflösung ${gl.getPixelRatio().toFixed(2)}x  Schatten ${gl.shadowMap.enabled ? 'an' : 'aus'}` +
-      (heap ? `\nSpeicher ${Math.round(heap.usedJSHeapSize / 1048576)} MB` : '');
+    const pos = playerPosRef.current;
+    const chunkX = Math.floor(pos.x / 16);
+    const chunkZ = Math.floor(pos.z / 16);
+    const localX = ((pos.x % 16) + 16) % 16;
+    const localZ = ((pos.z % 16) + 16) % 16;
+    camera.getWorldDirection(direction.current);
+    const facingIndex = ((Math.round(
+      Math.atan2(direction.current.x, -direction.current.z) / (Math.PI / 2),
+    ) % 4) + 4) % 4;
+    const facing = ['Norden', 'Osten', 'Süden', 'Westen'][facingIndex];
+    const timeMinutes = Math.floor((((dayTimeRef.current % 1) + 1) % 1) * 24 * 60);
+    const timeLabel = `${String(Math.floor(timeMinutes / 60)).padStart(2, '0')}:${String(timeMinutes % 60).padStart(2, '0')}`;
+    const weather = (window as WeatherWindow).__getWeather?.() ?? 'clear';
+    const heap = (performance as Performance & { memory?: { usedJSHeapSize: number } }).memory;
+
+    leftColumn.current.textContent = [
+      'TipeCraft (WebGL)',
+      `FPS: ${Math.round(fps)}`,
+      `Draw-Calls: ${info.render.calls}`,
+      `Auflösung: ${gl.domElement.width} x ${gl.domElement.height}`,
+      `Chunk X/Z: ${chunkX} / ${chunkZ}`,
+      `Position im Chunk: ${localX.toFixed(1)} / ${localZ.toFixed(1)}`,
+      `Biom: ${BIOME_DEFS[getBiomeAt(pos.x, pos.z)].name}`,
+      `Blickrichtung: ${facing}`,
+      `Tageszeit / Wetter: ${timeLabel} / ${weather === 'rain' ? 'Regen' : 'Klar'}`,
+    ].join('\n');
+    rightColumn.current.textContent = [
+      'GRAFIK / WELT',
+      `Sichtweite: ${settings.viewDistance} Chunks`,
+      `Schatten: ${settings.shadows ? 'AN' : 'AUS'}`,
+      `Auflösung: ${settings.renderScale} % (${gl.getPixelRatio().toFixed(2)}x)`,
+      `Gamma: ${settings.gamma} %`,
+      `Partikel: ${settings.particles ? 'AN' : 'AUS'}  AA: ${settings.antialias ? 'AN' : 'AUS'}`,
+      `Geladene Chunks: ${worldManager.chunks.size}`,
+      `Entities: ${entityCount + getLivingAnimalCount() + getMobs().filter(mob => mob.state !== 'dead').length}`,
+      ...(heap ? [`JS Heap: ${(heap.usedJSHeapSize / 1048576).toFixed(1)} MB`] : []),
+    ].join('\n');
     a.time = 0;
     a.frames = 0;
-    a.worst = 0;
   });
 
   return null;

@@ -60,6 +60,10 @@ function spawnAnimals(): Animal[] {
 
 const animals = spawnAnimals();
 
+export function getLivingAnimalCount(): number {
+  return animals.filter(animal => !animal.dead).length;
+}
+
 export function raycastAnimals(
   ox: number, oy: number, oz: number,
   dx: number, dy: number, dz: number,
