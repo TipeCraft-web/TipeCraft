@@ -78,6 +78,7 @@ type SignalMessage =
 type ServerMessage =
   | { type: 'room-created'; code: string; peerId: string }
   | { type: 'joined'; peerId: string; hostId: string; dedicated?: boolean; username?: string; hostUsername?: string }
+  | { type: 'heartbeat' }
   | { type: 'peer-joined'; peerId: string; username?: string }
   | { type: 'peer-left'; peerId: string }
   | { type: 'players-list'; players: OnlinePlayer[] }
@@ -176,6 +177,8 @@ export class MultiplayerSession {
   private hostId: string | null = null;
   private role: MultiplayerRole | null = null;
   private isDedicated = false;
+  private heartbeatSentAt: number | null = null;
+  private signalingPing: number | null = null;
   private readonly peerUsernames = new Map<string, string>();
   private readonly peerAdmins = new Map<string, boolean>();
   localPlayerId = '';
@@ -193,6 +196,36 @@ export class MultiplayerSession {
 
   isServerDedicated(): boolean {
     return this.isDedicated;
+  }
+
+  async getPing(): Promise<number | null> {
+    if (this.isDedicated) return this.signalingPing;
+    const connections = Array.from(this.peers.values(), peer => peer.connection);
+    if (connections.length === 0) return this.signalingPing;
+
+    const roundTrips: Array<number | null> = await Promise.all(connections.map(async connection => {
+      try {
+        const stats = await connection.getStats();
+        let roundTrip: number | null = null;
+        stats.forEach(report => {
+          if (
+            report.type === 'candidate-pair' &&
+            (report.selected === true || report.nominated === true) &&
+            typeof report.currentRoundTripTime === 'number' &&
+            Number.isFinite(report.currentRoundTripTime)
+          ) {
+            roundTrip = report.currentRoundTripTime;
+          }
+        });
+        return roundTrip;
+      } catch {
+        return null;
+      }
+    }));
+    const available = roundTrips.filter((value): value is number => value !== null);
+    return available.length
+      ? Math.round(Math.min(...available) * 1000)
+      : this.signalingPing;
   }
 
   createRoom(): Promise<string> {
@@ -236,6 +269,13 @@ export class MultiplayerSession {
           if (!settled) {
             settled = true;
             reject(new Error(message.message));
+          }
+          return;
+        }
+        if (message.type === 'heartbeat') {
+          if (this.heartbeatSentAt !== null) {
+            this.signalingPing = Math.max(0, Date.now() - this.heartbeatSentAt);
+            this.heartbeatSentAt = null;
           }
           return;
         }
@@ -341,8 +381,11 @@ export class MultiplayerSession {
   private startHeartbeat(socket: WebSocket): void {
     if (this.heartbeatTimer !== null) window.clearInterval(this.heartbeatTimer);
     this.heartbeatTimer = window.setInterval(() => {
-      if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'heartbeat' }));
-    }, 25_000);
+      if (socket.readyState === WebSocket.OPEN) {
+        this.heartbeatSentAt = Date.now();
+        socket.send(JSON.stringify({ type: 'heartbeat' }));
+      }
+    }, 5_000);
   }
 
   private async ensurePeer(peerId: string, initiator: boolean): Promise<PeerConnectionEntry> {
