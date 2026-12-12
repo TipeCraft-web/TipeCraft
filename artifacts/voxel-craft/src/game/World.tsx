@@ -298,9 +298,6 @@ export default function World({
     readyWorldRevisionRef.current = -1;
     needsScanRef.current = true;
   }, [worldRevision]);
-
-  }, [worldRevision]);
-
   useEffect(() => {
     workerSetupCompleteRef.current = false;
     const slots: ChunkWorkerSlot[] = [];
