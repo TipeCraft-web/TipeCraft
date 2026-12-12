@@ -2,13 +2,13 @@ import { useRef, useEffect } from 'react';
 
 export interface TouchState {
   dx: number; dz: number;
-  jump: boolean; toggleFlight: boolean; doBreak: boolean; doPlace: boolean;
+  jump: boolean; toggleFlight: boolean; doBreak: boolean; doPlace: boolean; doAttack: boolean;
   flyDown: boolean; toggleMode: boolean;
   lookDx: number; lookDy: number;
 }
 
 export function createTouchState(): TouchState {
-  return { dx:0, dz:0, jump:false, toggleFlight:false, doBreak:false, doPlace:false, flyDown:false, toggleMode:false, lookDx:0, lookDy:0 };
+  return { dx:0, dz:0, jump:false, toggleFlight:false, doBreak:false, doPlace:false, doAttack:false, flyDown:false, toggleMode:false, lookDx:0, lookDy:0 };
 }
 
 interface Props {
@@ -33,6 +33,7 @@ export default function TouchControls({ stateRef, creativeMode = false }: Props)
   const actionLong    = useRef(false);
   const actionTimer   = useRef<number | null>(null);
   const placeTimer    = useRef<number | null>(null);
+  const attackTimer   = useRef<number | null>(null);
   const lastJumpTap   = useRef(0);
   const flightToggleTimer = useRef<number | null>(null);
 
@@ -169,11 +170,17 @@ export default function TouchControls({ stateRef, creativeMode = false }: Props)
           stateRef.current.doBreak = false;
           if (!actionMoved.current && !actionLong.current) {
             stateRef.current.doPlace = true;
+            stateRef.current.doAttack = true;
             if (placeTimer.current !== null) window.clearTimeout(placeTimer.current);
             placeTimer.current = window.setTimeout(() => {
               stateRef.current.doPlace = false;
               placeTimer.current = null;
             }, 80);
+            if (attackTimer.current !== null) window.clearTimeout(attackTimer.current);
+            attackTimer.current = window.setTimeout(() => {
+              stateRef.current.doAttack = false;
+              attackTimer.current = null;
+            }, 180);
           }
           actionTouchId.current = null;
         }
@@ -197,7 +204,10 @@ export default function TouchControls({ stateRef, creativeMode = false }: Props)
       document.removeEventListener('touchcancel',docEnd);
       if (actionTimer.current !== null) window.clearTimeout(actionTimer.current);
       if (placeTimer.current !== null) window.clearTimeout(placeTimer.current);
+      if (attackTimer.current !== null) window.clearTimeout(attackTimer.current);
       if (flightToggleTimer.current !== null) window.clearTimeout(flightToggleTimer.current);
+      stateRef.current.doPlace = false;
+      stateRef.current.doAttack = false;
     };
   }, [stateRef, creativeMode]);
 
