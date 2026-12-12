@@ -50,9 +50,8 @@ export default function RemotePlayerAvatar({ player }: { player: RemotePlayerSna
       <PlayerAvatar visible />
       <Html position={[0, 2.2, 0]} center distanceFactor={12} style={{ pointerEvents: 'none' }}>
         <span style={{
-          display: 'block', padding: '3px 7px', borderRadius: 4,
-          color: '#fff', background: 'rgba(0,0,0,0.72)',
-          border: '1px solid rgba(255,255,255,0.55)',
+          display: 'block', padding: '3px 7px',
+          color: '#fff', background: 'rgba(0, 0, 0, 0.38)',
           font: 'bold 12px "Courier New", monospace', whiteSpace: 'nowrap',
           textShadow: '1px 1px 2px #000',
         }}>{player.username}</span>
