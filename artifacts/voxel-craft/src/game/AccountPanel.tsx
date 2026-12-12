@@ -1,5 +1,6 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { AuthAccount } from './account';
+import { Btn, BtnRow, MENU_FONT, Panel } from './MenuUI';
 
 interface AccountRow {
   username: string;
@@ -37,6 +38,7 @@ export default function AccountPanel({ account, token, onAuthenticated, onLogout
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [accounts, setAccounts] = useState<AccountRow[]>([]);
+  const formRef = useRef<HTMLFormElement>(null);
 
   useEffect(() => {
     if (panel !== 'accounts' || !token) return;
@@ -101,22 +103,38 @@ export default function AccountPanel({ account, token, onAuthenticated, onLogout
         data-no-look="1"
         style={{
           position: 'absolute', right: 16, bottom: 14, zIndex: 110,
-          display: 'flex', alignItems: 'center', gap: 8, maxWidth: 'calc(100% - 32px)',
-          padding: '7px 9px', borderRadius: 6, color: '#fff',
-          background: 'rgba(0,0,0,0.68)', border: '1px solid rgba(255,255,255,0.32)',
-          font: '12px "Courier New", monospace',
+          display: 'flex', alignItems: 'center', justifyContent: 'flex-end',
+          flexWrap: 'wrap', gap: 10, maxWidth: 'calc(100% - 32px)',
+          color: '#fff', fontFamily: MENU_FONT,
         }}
       >
         {account ? (
           <>
-            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{account.username}</span>
-            {account.isAdmin && <button type="button" onClick={() => { setMessage(''); setPanel('accounts'); }}>Admin: Accounts</button>}
-            <button type="button" onClick={onLogout}>Abmelden</button>
+            <span style={{
+              padding: '10px 12px', border: '2px solid #d8ffb0',
+              background: 'rgba(24,38,26,0.94)', boxShadow: '0 3px 0 rgba(0,0,0,0.72)',
+              fontSize: 13, fontWeight: 'bold', letterSpacing: 1,
+              overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+            }}>{account.username.toLocaleUpperCase()}</span>
+            {account.isAdmin && (
+              <Btn
+                size="sm"
+                variant="info"
+                label="ADMIN: ACCOUNTS"
+                onAction={() => { setMessage(''); setPanel('accounts'); }}
+                style={{ padding: '11px 13px', letterSpacing: 1 }}
+              />
+            )}
+            <Btn size="sm" variant="plain" label="ABMELDEN" onAction={onLogout} style={{ padding: '11px 13px' }} />
           </>
         ) : (
-          <button type="button" onClick={() => { setMessage(''); setPanel('auth'); }}>
-            Anmelden / Registrieren
-          </button>
+          <Btn
+            size="sm"
+            variant="primary"
+            label="ANMELDEN / REGISTRIEREN"
+            onAction={() => { setMessage(''); setPanel('auth'); }}
+            style={{ padding: '12px 15px', letterSpacing: 1 }}
+          />
         )}
       </div>
 
@@ -130,19 +148,15 @@ export default function AccountPanel({ account, token, onAuthenticated, onLogout
             position: 'absolute', inset: 0, zIndex: 130,
             display: 'flex', alignItems: 'center', justifyContent: 'center',
             padding: 18, background: 'rgba(0,0,0,0.74)',
-            fontFamily: '"Courier New", monospace', color: '#fff',
+            fontFamily: MENU_FONT, color: '#fff',
           }}
         >
-          <section style={{
-            width: 'min(560px, 94vw)', maxHeight: '85vh', overflow: 'auto',
-            padding: 20, border: '2px solid #d5efc4', borderRadius: 8,
-            background: '#18251d', boxShadow: '0 12px 40px rgba(0,0,0,0.65)',
-          }}>
-            <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, marginBottom: 16 }}>
-              <strong style={{ fontSize: 17 }}>{panel === 'accounts' ? 'REGISTRIERTE ACCOUNTS' : mode === 'login' ? 'ANMELDEN' : 'ACCOUNT ERSTELLEN'}</strong>
-              <button type="button" aria-label="Schließen" onClick={() => setPanel('closed')}>Schließen</button>
-            </header>
-
+          <Panel
+            width={560}
+            title={panel === 'accounts' ? 'REGISTRIERTE ACCOUNTS' : mode === 'login' ? 'ANMELDEN' : 'ACCOUNT ERSTELLEN'}
+            onClose={() => setPanel('closed')}
+            style={{ background: 'rgba(30,30,30,0.97)', border: '2px solid #efffdc', boxShadow: '0 5px 0 rgba(0,0,0,0.78)' }}
+          >
             {panel === 'accounts' ? (
               <>
                 {busy && <p>Accounts werden geladen …</p>}
@@ -170,37 +184,85 @@ export default function AccountPanel({ account, token, onAuthenticated, onLogout
                 )}
               </>
             ) : (
-              <form onSubmit={event => { void submit(event); }} style={{ display: 'grid', gap: 12 }}>
-                <label style={{ display: 'grid', gap: 5, fontSize: 12 }}>
+              <form ref={formRef} onSubmit={event => { void submit(event); }} style={{ display: 'grid', gap: 15 }}>
+                <label style={{ display: 'grid', gap: 7, fontSize: 13, letterSpacing: 1 }}>
                   Benutzername
-                  <input value={username} onChange={event => setUsername(event.target.value)} autoComplete="username" required maxLength={16} />
+                  <input
+                    className="tc-field"
+                    style={accountInputStyle}
+                    value={username}
+                    onChange={event => setUsername(event.target.value)}
+                    autoComplete="username"
+                    required
+                    maxLength={16}
+                  />
                 </label>
-                <label style={{ display: 'grid', gap: 5, fontSize: 12 }}>
+                <label style={{ display: 'grid', gap: 7, fontSize: 13, letterSpacing: 1 }}>
                   Passwort
-                  <input type="password" value={password} onChange={event => setPassword(event.target.value)} autoComplete={mode === 'register' ? 'new-password' : 'current-password'} required />
+                  <input
+                    className="tc-field"
+                    style={accountInputStyle}
+                    type="password"
+                    value={password}
+                    onChange={event => setPassword(event.target.value)}
+                    autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
+                    required
+                  />
                 </label>
                 {mode === 'register' && (
-                  <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, fontSize: 12, lineHeight: 1.5 }}>
+                  <label style={{ display: 'flex', alignItems: 'flex-start', gap: 9, fontSize: 12, lineHeight: 1.55 }}>
                     <input type="checkbox" checked={ageConfirmed} onChange={event => setAgeConfirmed(event.target.checked)} />
                     Ich bin mindestens 13 Jahre alt oder habe die Erlaubnis meiner Eltern, Multiplayer zu spielen.
                   </label>
                 )}
-                <button type="submit" disabled={busy || (mode === 'register' && !ageConfirmed)}>
-                  {busy ? 'Bitte warten …' : mode === 'register' ? 'Registrieren' : 'Anmelden'}
-                </button>
-                <button type="button" disabled={busy} onClick={() => {
-                  setMode(current => current === 'login' ? 'register' : 'login');
-                  setMessage('');
-                }}>
-                  {mode === 'login' ? 'Neuen Account erstellen' : 'Ich habe bereits einen Account'}
-                </button>
+                <BtnRow columns={2}>
+                  <Btn
+                    variant={mode === 'login' ? 'selected' : 'plain'}
+                    label="ANMELDEN"
+                    disabled={busy}
+                    onAction={() => { setMode('login'); setMessage(''); }}
+                    style={{ padding: '12px 10px', fontSize: 12 }}
+                  />
+                  <Btn
+                    variant={mode === 'register' ? 'selected' : 'plain'}
+                    label="REGISTRIEREN"
+                    disabled={busy}
+                    onAction={() => {
+                      setMode('register');
+                      setMessage('');
+                    }}
+                    style={{ padding: '12px 10px', fontSize: 12 }}
+                  />
+                </BtnRow>
+                <Btn
+                  variant="primary"
+                  label={busy ? 'BITTE WARTEN …' : mode === 'register' ? 'ACCOUNT ERSTELLEN' : 'ANMELDEN'}
+                  disabled={busy || (mode === 'register' && !ageConfirmed)}
+                  onAction={() => formRef.current?.requestSubmit()}
+                  style={{ width: '100%', padding: '13px 10px', marginTop: 2 }}
+                />
               </form>
             )}
 
             {message && <p role="alert" style={{ color: '#ffb2a5', fontSize: 12 }}>{message}</p>}
-          </section>
+          </Panel>
         </div>
       )}
     </>
   );
 }
+
+const accountInputStyle = {
+  width: '100%',
+  boxSizing: 'border-box' as const,
+  padding: '12px 13px',
+  border: '2px solid #eee',
+  borderRadius: 0,
+  background: '#151515',
+  color: '#fff',
+  boxShadow: 'inset 2px 2px 0 rgba(0,0,0,0.7)',
+  fontFamily: MENU_FONT,
+  fontSize: 15,
+  letterSpacing: 1,
+  outlineColor: '#84c86c',
+};
