@@ -9,6 +9,12 @@ import {
   markAccountOnline,
   recordAccountDisconnect,
   verifySessionToken,
+  registerServerSession,
+  releaseServerSession,
+  closeServerSession,
+  getServerBan,
+  addServerBan,
+  removeServerBan,
   type Account,
 } from "./accountStore";
 
@@ -55,6 +61,7 @@ interface Room {
   lastTimeUpdate?: number;
   weather?: "clear" | "rain";
   weatherTimer?: number;
+  worldBans?: Map<string, string>;
 }
 
 const DEDICATED_CODE = "999999";
@@ -284,6 +291,7 @@ function createRoom(hostSocket: WebSocket, account: Account): Room {
     host,
     peers: new Map([[host.id, host]]),
     expiresAt: Date.now() + ROOM_TTL_MS,
+    worldBans: new Map(),
   };
   rooms.set(code, room);
   sendJson(hostSocket, { type: "room-created", code, peerId: host.id });
@@ -318,7 +326,7 @@ function broadcastDedicated(
 function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
   room.peers.set(peer.id, peer);
 
-  socket.on("message", (data, isBinary) => {
+  socket.on("message", async (data, isBinary) => {
     const payload = Array.isArray(data)
       ? Buffer.concat(data)
       : Buffer.isBuffer(data)
@@ -346,6 +354,106 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
     if (packet.type === "heartbeat") {
       sendJson(socket, { type: "heartbeat" });
       return;
+    }
+
+    if (!room.isDedicated && packet.type === "game-data" && packet.data && typeof packet.data === "object") {
+      const gameMsg = packet.data as Record<string, unknown>;
+      if (gameMsg.type === "chat" && typeof gameMsg.text === "string") {
+        const cleanText = gameMsg.text.trim().slice(0, 300);
+
+        if (/^\/ban(?:\s|$)/i.test(cleanText)) {
+          if (peer.id !== room.host.id && !peer.isAdmin) {
+            sendJson(socket, {
+              type: "game-data",
+              fromId: room.host.id,
+              data: { type: "chat", text: "Dir fehlt die Berechtigung für diesen Befehl.", sender: "Server", timestamp: Date.now() },
+            });
+            return;
+          }
+          const parts = cleanText.split(/\s+/);
+          const targetName = parts[1]?.trim() ?? "";
+          const reason = parts.slice(2).join(" ").trim();
+          if (!targetName) {
+            sendJson(socket, {
+              type: "game-data",
+              fromId: room.host.id,
+              data: { type: "chat", text: "Nutzung: /ban <Spielername> [Begründung]", sender: "Server", timestamp: Date.now() },
+            });
+            return;
+          }
+          if (targetName.toLocaleLowerCase("de") === "tipecraft") {
+            sendJson(socket, {
+              type: "game-data",
+              fromId: room.host.id,
+              data: { type: "chat", text: "Der Administrator-Account TipeCraft kann nicht gebannt werden.", sender: "Server", timestamp: Date.now() },
+            });
+            return;
+          }
+          const target = [...room.peers.values()].find((candidate) =>
+            candidate.username.toLocaleLowerCase("de") === targetName.toLocaleLowerCase("de")
+          );
+          if (!target) {
+            sendJson(socket, {
+              type: "game-data",
+              fromId: room.host.id,
+              data: { type: "chat", text: `Spieler „${targetName}“ wurde nicht gefunden.`, sender: "Server", timestamp: Date.now() },
+            });
+            return;
+          }
+          room.worldBans?.set(target.username.toLocaleLowerCase("de"), reason);
+          sendJson(target.socket, {
+            type: "game-data",
+            fromId: room.host.id,
+            data: {
+              type: "chat",
+              text: reason ? `Du wurdest aus dieser Web-Welt gebannt: ${reason}` : "Du wurdest aus dieser Web-Welt gebannt.",
+              sender: "Server",
+              timestamp: Date.now(),
+            },
+          });
+          target.socket?.close(1008, reason || "Aus der Web-Welt gebannt");
+          sendJson(socket, {
+            type: "game-data",
+            fromId: room.host.id,
+            data: { type: "chat", text: `✓ ${target.username} wurde aus dieser Web-Welt gebannt.`, sender: "Server", timestamp: Date.now() },
+          });
+        } else if (/^\/unban(?:\s|$)/i.test(cleanText)) {
+          if (peer.id !== room.host.id && !peer.isAdmin) {
+            sendJson(socket, {
+              type: "game-data",
+              fromId: room.host.id,
+              data: { type: "chat", text: "Dir fehlt die Berechtigung für diesen Befehl.", sender: "Server", timestamp: Date.now() },
+            });
+            return;
+          }
+          const targetName = cleanText.split(/\s+/).slice(1).join(" ").trim();
+          if (!targetName) {
+            sendJson(socket, {
+              type: "game-data",
+              fromId: room.host.id,
+              data: { type: "chat", text: "Nutzung: /unban <Spielername>", sender: "Server", timestamp: Date.now() },
+            });
+            return;
+          }
+          room.worldBans?.delete(targetName.toLocaleLowerCase("de"));
+          sendJson(socket, {
+            type: "game-data",
+            fromId: room.host.id,
+            data: { type: "chat", text: `✓ Der Bann für ${targetName} wurde in dieser Web-Welt aufgehoben.`, sender: "Server", timestamp: Date.now() },
+          });
+        } else if (!cleanText.startsWith("/")) {
+          for (const other of room.peers.values()) {
+            if (other.id !== peer.id && other.socket) {
+              sendJson(other.socket, {
+                type: "game-data",
+                fromId: peer.id,
+                data: { type: "chat", text: cleanText, sender: peer.username, playerId: peer.id, timestamp: Date.now() },
+              });
+            }
+          }
+        }
+        return;
+      }
     }
 
     if (
@@ -410,6 +518,84 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
         broadcastDedicated(room, peer.id, gameMsg);
       } else if (gameMsg.type === "chat" && typeof gameMsg.text === "string") {
         const cleanText = gameMsg.text.trim().slice(0, 300);
+
+        if (/^\/unban(?:\s|$)/i.test(cleanText)) {
+          const targetName = cleanText.split(/\s+/).slice(1).join(" ").trim();
+          if (!peer.isAdmin) {
+            sendJson(socket, {
+              type: "game-data",
+              fromId: room.host.id,
+              data: { type: "chat", text: "Dir fehlt die Berechtigung für diesen Befehl.", sender: "Server", timestamp: Date.now() },
+            });
+            return;
+          }
+          if (!targetName) {
+            sendJson(socket, {
+              type: "game-data",
+              fromId: room.host.id,
+              data: { type: "chat", text: "Nutzung: /unban <Spielername>", sender: "Server", timestamp: Date.now() },
+            });
+            return;
+          }
+          await removeServerBan(targetName);
+          sendJson(socket, {
+            type: "game-data",
+            fromId: room.host.id,
+            data: { type: "chat", text: `✓ Der 24/7-Server-Bann für ${targetName} wurde aufgehoben.`, sender: "Server", timestamp: Date.now() },
+          });
+          return;
+        }
+
+        if (/^\/ban(?:\s|$)/i.test(cleanText)) {
+          if (!peer.isAdmin) {
+            sendJson(socket, {
+              type: "game-data",
+              fromId: room.host.id,
+              data: { type: "chat", text: "Dir fehlt die Berechtigung für diesen Befehl.", sender: "Server", timestamp: Date.now() },
+            });
+            return;
+          }
+          const parts = cleanText.split(/\s+/);
+          const targetName = parts[1]?.trim() ?? "";
+          const reason = parts.slice(2).join(" ").trim();
+          if (!targetName) {
+            sendJson(socket, {
+              type: "game-data",
+              fromId: room.host.id,
+              data: { type: "chat", text: "Nutzung: /ban <Spielername> [Begründung]", sender: "Server", timestamp: Date.now() },
+            });
+            return;
+          }
+          if (targetName.toLocaleLowerCase("de") === "tipecraft") {
+            sendJson(socket, {
+              type: "game-data",
+              fromId: room.host.id,
+              data: { type: "chat", text: "Der Administrator-Account TipeCraft kann nicht gebannt werden.", sender: "Server", timestamp: Date.now() },
+            });
+            return;
+          }
+          await addServerBan(targetName, reason);
+          const target = [...room.peers.values()].find((candidate) => candidate.username.toLocaleLowerCase("de") === targetName.toLocaleLowerCase("de"));
+          if (target?.socket) {
+            sendJson(target.socket, {
+              type: "game-data",
+              fromId: room.host.id,
+              data: {
+                type: "chat",
+                text: reason ? `Du wurdest vom 24/7-Server gebannt: ${reason}` : "Du wurdest vom 24/7-Server gebannt.",
+                sender: "Server",
+                timestamp: Date.now(),
+              },
+            });
+            target.socket.close(1008, reason || "Vom 24/7-Server gebannt");
+          }
+          sendJson(socket, {
+            type: "game-data",
+            fromId: room.host.id,
+            data: { type: "chat", text: `✓ ${targetName} wurde dauerhaft vom 24/7-Server gebannt.`, sender: "Server", timestamp: Date.now() },
+          });
+          return;
+        }
 
         if (/^\/spawnprotection(?:\s|$)/i.test(cleanText)) {
           if (!peer.isAdmin) {
@@ -535,6 +721,7 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
   });
 
   socket.on("close", () => {
+    if (peer.accountId) releaseServerSession(peer.accountId, socket);
     if (peer.accountId) {
       void recordAccountDisconnect(peer.accountId, peer.connectedAt).catch((error: unknown) => {
         logger.error({ err: error, username: peer.username }, "Failed to record multiplayer playtime");
@@ -626,6 +813,24 @@ export function attachMultiplayerSignaling(server: Server): WebSocketServer {
             webSocket.close(1008, "Invalid session");
             return;
           }
+          if (account.isBanned) {
+            sendJson(webSocket, {
+              type: "error",
+              message: account.banReason?.trim()
+                ? `Dieser Account wurde gebannt: ${account.banReason}`
+                : "Dieser Account wurde global gebannt.",
+            });
+            webSocket.close(1008, "Globally banned");
+            return;
+          }
+          if (!registerServerSession(account.id, webSocket)) {
+            sendJson(webSocket, {
+              type: "error",
+              message: "Dieser Account ist bereits auf einem Server online.",
+            });
+            webSocket.close(1008, "Already connected");
+            return;
+          }
           await markAccountOnline(account.id);
           if (webSocket.readyState !== WebSocket.OPEN) return;
           authenticated = true;
@@ -652,7 +857,34 @@ export function attachMultiplayerSignaling(server: Server): WebSocketServer {
               type: "error",
               message: "Diese Web-Welt wurde nicht gefunden oder ist nicht mehr verfügbar.",
             });
+            releaseServerSession(account.id, webSocket);
             webSocket.close(1008, "Room not found");
+            return;
+          }
+          if (code === DEDICATED_CODE) {
+            const serverBan = await getServerBan(account.username);
+            if (serverBan) {
+              sendJson(webSocket, {
+                type: "error",
+                message: serverBan.reason?.trim()
+                  ? `Du wurdest vom 24/7-Server gebannt: ${serverBan.reason}`
+                  : "Du wurdest vom 24/7-Server gebannt.",
+              });
+              releaseServerSession(account.id, webSocket);
+              webSocket.close(1008, "Server banned");
+              return;
+            }
+          }
+          const worldBanReason = room.worldBans?.get(account.username.toLocaleLowerCase("de"));
+          if (worldBanReason !== undefined) {
+            sendJson(webSocket, {
+              type: "error",
+              message: worldBanReason.trim()
+                ? `Du wurdest aus dieser Web-Welt gebannt: ${worldBanReason}`
+                : "Du wurdest aus dieser Web-Welt gebannt.",
+            });
+            releaseServerSession(account.id, webSocket);
+            webSocket.close(1008, "World banned");
             return;
           }
           if (room.peers.size - 1 >= MAX_GUESTS) {
@@ -660,6 +892,7 @@ export function attachMultiplayerSignaling(server: Server): WebSocketServer {
               type: "error",
               message: "Diese Web-Welt ist bereits voll.",
             });
+            releaseServerSession(account.id, webSocket);
             webSocket.close(1008, "Room full");
             return;
           }

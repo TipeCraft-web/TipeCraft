@@ -3,7 +3,11 @@ import type { AuthAccount } from './account';
 import { Btn, BtnRow, MENU_FONT, Panel } from './MenuUI';
 
 interface AccountRow {
+  id: string;
   username: string;
+  is_admin: boolean;
+  is_banned: boolean;
+  ban_reason: string | null;
   last_online: string | null;
   total_playtime_seconds: number;
 }
@@ -97,6 +101,72 @@ export default function AccountPanel({ account, token, onAuthenticated, onLogout
     }
   };
 
+  const refreshAccounts = () => {
+    if (!token) return;
+    setBusy(true);
+    setMessage('');
+    void fetch('/api/accounts', { headers: { Authorization: `Bearer ${token}` } })
+      .then(async response => {
+        const data = await response.json() as ApiResponse;
+        if (!response.ok) throw new Error(data.error || 'Die Account-Liste konnte nicht geladen werden.');
+        setAccounts(data.accounts ?? []);
+      })
+      .catch(error => setMessage(error instanceof Error ? error.message : 'Die Account-Liste konnte nicht geladen werden.'))
+      .finally(() => setBusy(false));
+  };
+
+  const banAccount = (row: AccountRow) => {
+    if (!token || row.is_admin) return;
+    const reason = window.prompt('Begründung für den globalen Bann:', row.ban_reason ?? '');
+    if (reason === null) return;
+    setBusy(true);
+    void fetch(`/api/accounts/${encodeURIComponent(row.id)}/ban`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ reason }),
+    })
+      .then(async response => {
+        const data = await response.json() as ApiResponse;
+        if (!response.ok) throw new Error(data.error || 'Der Bann konnte nicht gespeichert werden.');
+        refreshAccounts();
+      })
+      .catch(error => setMessage(error instanceof Error ? error.message : 'Der Bann konnte nicht gespeichert werden.'))
+      .finally(() => setBusy(false));
+  };
+
+  const unbanAccount = (row: AccountRow) => {
+    if (!token || row.is_admin) return;
+    setBusy(true);
+    void fetch(`/api/accounts/${encodeURIComponent(row.id)}/unban`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then(async response => {
+        const data = await response.json() as ApiResponse;
+        if (!response.ok) throw new Error(data.error || 'Der Account konnte nicht entbannt werden.');
+        refreshAccounts();
+      })
+      .catch(error => setMessage(error instanceof Error ? error.message : 'Der Account konnte nicht entbannt werden.'))
+      .finally(() => setBusy(false));
+  };
+
+  const deleteAccount = (row: AccountRow) => {
+    if (!token || row.is_admin) return;
+    if (!window.confirm(`Soll der Account „${row.username}“ dauerhaft gelöscht werden?`)) return;
+    setBusy(true);
+    void fetch(`/api/accounts/${encodeURIComponent(row.id)}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then(async response => {
+        const data = await response.json() as ApiResponse;
+        if (!response.ok) throw new Error(data.error || 'Der Account konnte nicht gelöscht werden.');
+        refreshAccounts();
+      })
+      .catch(error => setMessage(error instanceof Error ? error.message : 'Der Account konnte nicht gelöscht werden.'))
+      .finally(() => setBusy(false));
+  };
+
   return (
     <>
       <div
@@ -167,15 +237,33 @@ export default function AccountPanel({ account, token, onAuthenticated, onLogout
                         <th style={{ padding: 8, borderBottom: '1px solid #8da78a' }}>Benutzername</th>
                         <th style={{ padding: 8, borderBottom: '1px solid #8da78a' }}>Zuletzt online</th>
                         <th style={{ padding: 8, borderBottom: '1px solid #8da78a' }}>Spielzeit</th>
+                        <th style={{ padding: 8, borderBottom: '1px solid #8da78a' }}>Aktionen</th>
                       </tr></thead>
                       <tbody>{accounts.map(item => (
-                        <tr key={item.username}>
-                          <td style={{ padding: 8, borderBottom: '1px solid #465447' }}>{item.username}</td>
+                        <tr key={item.username} style={item.is_banned ? { background: 'rgba(150,45,35,0.22)' } : undefined}>
+                          <td style={{ padding: 8, borderBottom: '1px solid #465447' }}>
+                            {item.username}{item.is_banned ? ' · GEBANNT' : ''}
+                            {item.ban_reason ? <div style={{ color: '#ffb2a5', fontSize: 10, marginTop: 3 }}>{item.ban_reason}</div> : null}
+                          </td>
                           <td style={{ padding: 8, borderBottom: '1px solid #465447' }}>
                             {item.last_online ? new Date(item.last_online).toLocaleString('de-DE') : 'Noch nie'}
                           </td>
                           <td style={{ padding: 8, borderBottom: '1px solid #465447', whiteSpace: 'nowrap' }}>
                             {formatPlaytime(item.total_playtime_seconds)}
+                          </td>
+                          <td style={{ padding: 8, borderBottom: '1px solid #465447' }}>
+                            {!item.is_admin ? (
+                              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                                {item.is_banned ? (
+                                  <Btn size="sm" variant="selected" label="ENTBANNEN" onAction={() => unbanAccount(item)} style={{ padding: '7px 8px', fontSize: 10 }} />
+                                ) : (
+                                  <Btn size="sm" variant="danger" label="BANNEN" onAction={() => banAccount(item)} style={{ padding: '7px 8px', fontSize: 10 }} />
+                                )}
+                                <Btn size="sm" variant="danger" label="LÖSCHEN" onAction={() => deleteAccount(item)} style={{ padding: '7px 8px', fontSize: 10 }} />
+                              </div>
+                            ) : (
+                              <span style={{ color: '#d8ffb0', fontSize: 10 }}>ADMIN</span>
+                            )}
                           </td>
                         </tr>
                       ))}</tbody>

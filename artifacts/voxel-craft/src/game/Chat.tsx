@@ -74,6 +74,15 @@ export default function Chat({
     const parts = raw.trim().split(/\s+/);
     const cmd   = parts[0].toLowerCase();
 
+    if (cmd === '/ban' || cmd === '/unban') {
+      if (!activeMultiplayerSession) {
+        addMsg('Dieser Befehl funktioniert nur in einer Multiplayer-Welt.', '#ff6666');
+        return;
+      }
+      activeMultiplayerSession.sendChat(raw.trim(), playerName);
+      return;
+    }
+
     // Versteckter Admin-Befehl (taucht nicht in /help auf)
     if (cmd === '/spawnprotection') {
       if (!activeMultiplayerSession) {

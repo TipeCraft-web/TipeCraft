@@ -7,6 +7,10 @@ import {
   markAccountOnline,
   verifyPassword,
   verifySessionToken,
+  findAccountById,
+  setGlobalBan,
+  deleteAccount,
+  closeServerSession,
   type Account,
 } from "../lib/accountStore";
 import { logger } from "../lib/logger";
@@ -14,7 +18,7 @@ import { logger } from "../lib/logger";
 const router: IRouter = Router();
 
 function publicAccount(account: Account) {
-  return { id: account.id, username: account.username, isAdmin: account.isAdmin };
+  return { id: account.id, username: account.username, isAdmin: account.isAdmin, isBanned: account.isBanned };
 }
 
 const requireAccount: RequestHandler = async (req, res, next) => {
@@ -89,6 +93,14 @@ router.post("/auth/login", async (req, res) => {
       res.status(401).json({ error: "Benutzername oder Passwort ist falsch." });
       return;
     }
+    if (account.isBanned) {
+      res.status(403).json({
+        error: account.banReason?.trim()
+          ? `Dieser Account wurde gebannt: ${account.banReason}`
+          : "Dieser Account wurde global gebannt.",
+      });
+      return;
+    }
     await markAccountOnline(account.id);
     res.json({ token: createSessionToken(account), account: publicAccount(account) });
   } catch (error) {
@@ -98,20 +110,91 @@ router.post("/auth/login", async (req, res) => {
 });
 
 router.get("/auth/me", requireAccount, (req, res) => {
-  res.json({ account: publicAccount(res.locals.account as Account) });
+  const account = res.locals.account as Account;
+  if (account.isBanned) {
+    res.status(403).json({
+      error: account.banReason?.trim()
+        ? `Dieser Account wurde gebannt: ${account.banReason}`
+        : "Dieser Account wurde global gebannt.",
+    });
+    return;
+  }
+  res.json({ account: publicAccount(account) });
 });
 
 router.get("/accounts", requireAccount, requireAdmin, async (req, res) => {
   try {
     const accounts = await listAccounts();
     res.json({ accounts: accounts.map((account) => ({
+      id: account.id,
       username: account.username,
+      is_admin: account.isAdmin,
+      is_banned: account.isBanned,
+      ban_reason: account.banReason,
       last_online: account.lastOnline,
       total_playtime_seconds: account.totalPlaytimeSeconds,
     })) });
   } catch (error) {
     logger.error({ err: error }, "Admin account list failed");
     res.status(500).json({ error: "Die Account-Liste konnte nicht geladen werden." });
+  }
+});
+
+router.post("/accounts/:id/ban", requireAccount, requireAdmin, async (req, res) => {
+  const id = typeof req.params.id === "string" ? req.params.id : "";
+  const reason = typeof req.body?.reason === "string" ? req.body.reason.trim().slice(0, 500) : "";
+  try {
+    const account = await setGlobalBan(id, reason, true);
+    if (!account) {
+      res.status(404).json({ error: "Der Account wurde nicht gefunden oder darf nicht gebannt werden." });
+      return;
+    }
+    closeServerSession(account.id, account.banReason?.trim()
+      ? `Dieser Account wurde gebannt: ${account.banReason}`
+      : "Dieser Account wurde global gebannt.");
+    res.json({ account: publicAccount(account), ban_reason: account.banReason });
+  } catch (error) {
+    logger.error({ err: error }, "Admin global ban failed");
+    res.status(500).json({ error: "Der Account konnte nicht gebannt werden." });
+  }
+});
+
+router.post("/accounts/:id/unban", requireAccount, requireAdmin, async (req, res) => {
+  const id = typeof req.params.id === "string" ? req.params.id : "";
+  try {
+    const account = await setGlobalBan(id, "", false);
+    if (!account) {
+      res.status(404).json({ error: "Der Account wurde nicht gefunden oder darf nicht entbannt werden." });
+      return;
+    }
+    res.json({ account: publicAccount(account) });
+  } catch (error) {
+    logger.error({ err: error }, "Admin global unban failed");
+    res.status(500).json({ error: "Der Account konnte nicht entbannt werden." });
+  }
+});
+
+router.delete("/accounts/:id", requireAccount, requireAdmin, async (req, res) => {
+  const id = typeof req.params.id === "string" ? req.params.id : "";
+  try {
+    const account = await findAccountById(id);
+    if (!account) {
+      res.status(404).json({ error: "Der Account wurde nicht gefunden." });
+      return;
+    }
+    if (account.isAdmin) {
+      res.status(400).json({ error: "Dieser Account darf nicht gelöscht werden." });
+      return;
+    }
+    closeServerSession(id, "Dieser Account wurde vom Administrator gelöscht.");
+    if (!(await deleteAccount(id))) {
+      res.status(400).json({ error: "Dieser Account darf nicht gelöscht werden." });
+      return;
+    }
+    res.status(200).json({ deleted: true });
+  } catch (error) {
+    logger.error({ err: error }, "Admin account deletion failed");
+    res.status(500).json({ error: "Der Account konnte nicht gelöscht werden." });
   }
 });
 

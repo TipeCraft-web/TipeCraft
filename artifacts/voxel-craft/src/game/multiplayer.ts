@@ -290,7 +290,7 @@ export class MultiplayerSession {
       socket.onclose = event => {
         this.clearHeartbeat();
         if (!this.closedByUser && event.code !== 1000) {
-          this.callbacks.onRoomClosed('Die Verbindung zum Verbindungsdienst wurde getrennt.');
+          this.callbacks.onRoomClosed(event.reason || 'Die Verbindung zum Verbindungsdienst wurde getrennt.');
         }
         if (!settled) {
           settled = true;
@@ -459,6 +459,10 @@ export class MultiplayerSession {
 
   sendToAll(message: MultiplayerGameMessage): void {
     if (this.isDedicated && this.socket?.readyState === WebSocket.OPEN) {
+      this.socket.send(JSON.stringify({ type: 'game-data', data: message }));
+      return;
+    }
+    if (message.type === 'chat' && this.socket?.readyState === WebSocket.OPEN) {
       this.socket.send(JSON.stringify({ type: 'game-data', data: message }));
       return;
     }

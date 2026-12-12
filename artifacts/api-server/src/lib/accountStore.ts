@@ -1,17 +1,37 @@
 import { createClient, type Client } from "@libsql/client";
 import { randomUUID, createHmac, timingSafeEqual } from "node:crypto";
 import bcrypt from "bcryptjs";
+import type { WebSocket } from "ws";
 
 export interface Account {
   id: string;
   username: string;
   isAdmin: boolean;
+  isBanned: boolean;
+  banReason: string | null;
   createdAt: string;
   lastOnline: string | null;
   totalPlaytimeSeconds: number;
 }
 
 let client: Client | null = null;
+const activeServerSessions = new Map<string, WebSocket>();
+
+export function registerServerSession(accountId: string, socket: WebSocket): boolean {
+  if (activeServerSessions.has(accountId)) return false;
+  activeServerSessions.set(accountId, socket);
+  return true;
+}
+
+export function releaseServerSession(accountId: string, socket: WebSocket): void {
+  if (activeServerSessions.get(accountId) === socket) activeServerSessions.delete(accountId);
+}
+
+export function closeServerSession(accountId: string, reason: string): void {
+  const socket = activeServerSessions.get(accountId);
+  if (socket && socket.readyState === 1) socket.close(1008, reason);
+  activeServerSessions.delete(accountId);
+}
 
 export function getDatabase(): Client {
   if (client) return client;
@@ -37,6 +57,8 @@ function mapAccount(row: Record<string, unknown>): Account {
     id: String(row.id),
     username: String(row.username),
     isAdmin: Number(row.is_admin) === 1,
+    isBanned: Number(row.is_banned) === 1,
+    banReason: row.ban_reason == null ? null : String(row.ban_reason),
     createdAt: String(row.created_at),
     lastOnline: row.last_online == null ? null : String(row.last_online),
     totalPlaytimeSeconds: Number(row.total_playtime_seconds) || 0,
@@ -63,6 +85,25 @@ export async function initializeAccountStore(): Promise<void> {
     )
   `);
 
+  const table = await db.execute("PRAGMA table_info(users)");
+  const columns = new Set(table.rows.map((row) => String(row.name)));
+  if (!columns.has("is_banned")) {
+    await db.execute("ALTER TABLE users ADD COLUMN is_banned INTEGER NOT NULL DEFAULT 0");
+  }
+  if (!columns.has("ban_reason")) {
+    await db.execute("ALTER TABLE users ADD COLUMN ban_reason TEXT");
+  }
+
+  await db.execute(`
+    CREATE TABLE IF NOT EXISTS server_bans (
+      server_code TEXT NOT NULL,
+      username TEXT NOT NULL COLLATE NOCASE,
+      reason TEXT,
+      banned_at TEXT NOT NULL,
+      PRIMARY KEY (server_code, username)
+    )
+  `);
+
   const passwordHash = await bcrypt.hash(adminPassword, 12);
   await db.execute({
     sql: `INSERT INTO users (id, username, password_hash, is_admin)
@@ -77,7 +118,7 @@ export async function initializeAccountStore(): Promise<void> {
 
 export async function findAccountByUsername(username: string): Promise<Account & { passwordHash: string } | null> {
   const result = await getDatabase().execute({
-    sql: `SELECT id, username, password_hash, is_admin, created_at, last_online, total_playtime_seconds
+    sql: `SELECT id, username, password_hash, is_admin, is_banned, ban_reason, created_at, last_online, total_playtime_seconds
           FROM users WHERE username = ? COLLATE NOCASE`,
     args: [username],
   });
@@ -91,7 +132,7 @@ export async function findAccountByUsername(username: string): Promise<Account &
 
 export async function findAccountById(id: string): Promise<Account | null> {
   const result = await getDatabase().execute({
-    sql: `SELECT id, username, is_admin, created_at, last_online, total_playtime_seconds
+    sql: `SELECT id, username, is_admin, is_banned, ban_reason, created_at, last_online, total_playtime_seconds
           FROM users WHERE id = ?`,
     args: [id],
   });
@@ -133,15 +174,61 @@ export async function recordAccountDisconnect(id: string, connectedAt: number): 
   });
 }
 
-export async function listAccounts(): Promise<Array<Pick<Account, "username" | "lastOnline" | "totalPlaytimeSeconds">>> {
+export async function setGlobalBan(id: string, reason: string, banned: boolean): Promise<Account | null> {
+  const account = await findAccountById(id);
+  if (!account || account.isAdmin) return null;
+  await getDatabase().execute({
+    sql: "UPDATE users SET is_banned = ?, ban_reason = ? WHERE id = ?",
+    args: [banned ? 1 : 0, banned ? reason : null, id],
+  });
+  return findAccountById(id);
+}
+
+export async function deleteAccount(id: string): Promise<boolean> {
+  const account = await findAccountById(id);
+  if (!account || account.isAdmin) return false;
+  await getDatabase().execute({ sql: "DELETE FROM users WHERE id = ?", args: [id] });
+  return true;
+}
+
+export async function addServerBan(username: string, reason: string): Promise<void> {
+  await getDatabase().execute({
+    sql: `INSERT INTO server_bans (server_code, username, reason, banned_at)
+          VALUES ('999999', ?, ?, ?)
+          ON CONFLICT(server_code, username) DO UPDATE SET reason = excluded.reason, banned_at = excluded.banned_at`,
+    args: [username, reason, new Date().toISOString()],
+  });
+}
+
+export async function removeServerBan(username: string): Promise<void> {
+  await getDatabase().execute({
+    sql: "DELETE FROM server_bans WHERE server_code = '999999' AND username = ? COLLATE NOCASE",
+    args: [username],
+  });
+}
+
+export async function getServerBan(username: string): Promise<{ reason: string | null } | null> {
+  const result = await getDatabase().execute({
+    sql: "SELECT reason FROM server_bans WHERE server_code = '999999' AND username = ? COLLATE NOCASE",
+    args: [username],
+  });
+  const row = result.rows[0];
+  return row ? { reason: row.reason == null ? null : String(row.reason) } : null;
+}
+
+export async function listAccounts(): Promise<Array<Pick<Account, "id" | "username" | "isAdmin" | "isBanned" | "banReason" | "lastOnline" | "totalPlaytimeSeconds">>> {
   const result = await getDatabase().execute(`
-    SELECT username, last_online, total_playtime_seconds
+    SELECT id, username, is_admin, is_banned, ban_reason, last_online, total_playtime_seconds
     FROM users ORDER BY username COLLATE NOCASE
   `);
   return result.rows.map((row) => {
     const data = row as unknown as Record<string, unknown>;
     return {
+      id: String(data.id),
       username: String(data.username),
+      isAdmin: Number(data.is_admin) === 1,
+      isBanned: Number(data.is_banned) === 1,
+      banReason: data.ban_reason == null ? null : String(data.ban_reason),
       lastOnline: data.last_online == null ? null : String(data.last_online),
       totalPlaytimeSeconds: Number(data.total_playtime_seconds) || 0,
     };
