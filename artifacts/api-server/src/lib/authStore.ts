@@ -18,7 +18,7 @@ interface StoredUserRow extends PublicUser {
 }
 
 const ADMIN_USERNAME = "TipeCraft";
-const ADMIN_DEFAULT_PASSWORD = process.env.ADMIN_ACCOUNT_PASSWORD || "Märklin";
+const ADMIN_DEFAULT_PASSWORD = process.env.ADMIN_ACCOUNT_PASSWORD || "Ollebafar";
 
 const memoryUsers = new Map<string, StoredUserRow>();
 let tableInitialized = false;
