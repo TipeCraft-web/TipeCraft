@@ -42,6 +42,7 @@ interface ChatItem {
   type: "chat";
   text: string;
   sender?: string;
+  isAdmin?: boolean;
   playerId?: string;
   timestamp: number;
 }
@@ -437,6 +438,7 @@ function handleChatUtilityCommand(room: Room, peer: RoomPeer, text: string): boo
       sender: peer.username,
       playerId: peer.id,
       timestamp,
+      isAdmin: peer.isAdmin,
       privateMessage: "sent",
       recipient: target.username,
     },
@@ -450,6 +452,7 @@ function handleChatUtilityCommand(room: Room, peer: RoomPeer, text: string): boo
       sender: peer.username,
       playerId: peer.id,
       timestamp,
+      isAdmin: peer.isAdmin,
       privateMessage: "received",
       recipient: target.username,
     },
@@ -594,7 +597,7 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
               sendJson(other.socket, {
                 type: "game-data",
                 fromId: peer.id,
-                data: { type: "chat", text: cleanText, sender: peer.username, playerId: peer.id, timestamp: Date.now() },
+                data: { type: "chat", text: cleanText, sender: peer.username, isAdmin: peer.isAdmin, playerId: peer.id, timestamp: Date.now() },
               });
             }
           }
@@ -821,6 +824,7 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
             type: "chat",
             text: cleanText,
             sender: peer.username,
+            isAdmin: peer.isAdmin,
             playerId: peer.id,
             timestamp: Date.now(),
           };

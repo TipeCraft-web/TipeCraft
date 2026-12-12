@@ -41,6 +41,7 @@ export interface ChatMessage {
   type: 'chat';
   text: string;
   sender?: string;
+  isAdmin?: boolean;
   playerId?: string;
   timestamp?: number;
   privateMessage?: 'sent' | 'received';
@@ -136,7 +137,8 @@ function isGameMessage(value: unknown): value is MultiplayerGameMessage {
     return typeof value.text === 'string' && value.text.length > 0 && value.text.length <= 300 &&
       (value.privateMessage === undefined || value.privateMessage === 'sent' || value.privateMessage === 'received') &&
       (value.recipient === undefined || typeof value.recipient === 'string') &&
-      (value.systemMessage === undefined || typeof value.systemMessage === 'boolean');
+      (value.systemMessage === undefined || typeof value.systemMessage === 'boolean') &&
+      (value.isAdmin === undefined || typeof value.isAdmin === 'boolean');
   }
   if (value.type === 'time-sync') {
     return Number.isFinite(value.dayTime) &&
@@ -447,7 +449,12 @@ export class MultiplayerSession {
           isAdmin: this.peerAdmins.get(statePlayerId) === true,
         };
       } else if (normalized.type === 'chat') {
-        normalized = { ...normalized, playerId: peerId, sender: this.peerUsernames.get(peerId) };
+        normalized = {
+          ...normalized,
+          playerId: peerId,
+          sender: this.peerUsernames.get(peerId),
+          isAdmin: this.peerAdmins.get(peerId) === true,
+        };
       }
       if (
         this.role === 'host' &&

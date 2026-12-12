@@ -4,7 +4,16 @@ import { worldManager, SEA_LEVEL, WORLD_MAX_Y } from './worldGen';
 import { activeMultiplayerSession, type MultiplayerGameMessage, type OnlinePlayer } from './multiplayer';
 import { Btn, MENU_FONT, MenuStyles, Panel } from './MenuUI';
 
-interface Message { text: string; color: string; ts: number; italic?: boolean; }
+interface Message {
+  text: string;
+  color: string;
+  ts: number;
+  italic?: boolean;
+  chatSender?: string;
+  chatText?: string;
+  isAdmin?: boolean;
+  isWhisper?: boolean;
+}
 
 interface Props {
   tpRef:       React.MutableRefObject<{ x: number; y: number; z: number } | null>;
@@ -66,6 +75,25 @@ export default function Chat({
     setMessages(prev => [...prev.slice(-19), { text, color, ts: Date.now(), italic }]);
   }, []);
 
+  const addPlayerMessage = useCallback((
+    sender: string,
+    text: string,
+    admin: boolean,
+    color: string,
+    isWhisper = false,
+  ) => {
+    setMessages(prev => [...prev.slice(-19), {
+      text: '',
+      color,
+      ts: Date.now(),
+      italic: isWhisper,
+      chatSender: sender,
+      chatText: text,
+      isAdmin: admin || sender.toLocaleLowerCase('en') === 'tipecraft',
+      isWhisper,
+    }]);
+  }, []);
+
   useEffect(() => {
     const onIncomingChat = (e: Event) => {
       const msg = (e as CustomEvent<MultiplayerGameMessage>).detail;
@@ -80,15 +108,15 @@ export default function Chat({
           return;
         }
         if (msg.privateMessage === 'received') {
-          addMsg(`[${label} flüstert dir zu]: ${msg.text}`, '#ff9bf2', true);
+          addPlayerMessage(label, msg.text, msg.isAdmin ?? false, '#ff9bf2', true);
           return;
         }
-        addMsg(`[${label}] ${msg.text}`, msg.sender === 'Server' ? '#ffd166' : '#88ddff');
+        addPlayerMessage(label, msg.text, msg.isAdmin ?? false, msg.sender === 'Server' ? '#ffd166' : '#88ddff');
       }
     };
     window.addEventListener('tipecraft-chat', onIncomingChat);
     return () => window.removeEventListener('tipecraft-chat', onIncomingChat);
-  }, [addMsg]);
+  }, [addMsg, addPlayerMessage]);
 
   const runCommand = useCallback((raw: string) => {
     const parts = raw.trim().split(/\s+/);
@@ -234,12 +262,12 @@ export default function Chat({
       runCommand(txt);
     } else {
       const label = playerName || 'Du';
-      addMsg(`[${label}] ${txt}`, '#e0e0e0');
+      addPlayerMessage(label, txt, isAdmin, '#e0e0e0');
       activeMultiplayerSession?.sendChat(txt, playerName);
     }
     setInput('');
     onOpenChange(false);
-  }, [input, runCommand, addMsg, onOpenChange, playerName]);
+  }, [input, runCommand, addMsg, addPlayerMessage, onOpenChange, playerName, isAdmin]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -277,7 +305,6 @@ export default function Chat({
       pointerEvents: open || playersOpen ? 'auto' : 'none',
       fontFamily: '"Courier New", monospace',
       maxWidth: 420,
-      filter: playersOpen ? 'none' : 'grayscale(1)',
     }}>
       {/* Message list */}
       <div ref={listRef} style={{
@@ -298,7 +325,21 @@ export default function Chat({
               pointerEvents: 'none',
               backdropFilter: 'blur(2px)',
             }}>
-              {m.text}
+              {m.chatSender ? (
+                <>
+                  {m.isAdmin ? (
+                    <>
+                      <span style={{ color: '#FFAA00' }}>♚ </span>
+                      <span style={{ color: '#00AA00' }}>{m.chatSender}</span>
+                      <span style={{ color: '#FFAA00' }}> ♚ ADMIN</span>
+                      <span style={{ color: '#fff' }}>{m.isWhisper ? ' flüstert dir zu: ' : ': '}</span>
+                    </>
+                  ) : (
+                    <span>{m.isWhisper ? `[${m.chatSender} flüstert dir zu]: ` : `[${m.chatSender}] `}</span>
+                  )}
+                  <span style={{ color: m.isAdmin ? '#fff' : m.color }}>{m.chatText}</span>
+                </>
+              ) : m.text}
             </div>
           );
         })}
