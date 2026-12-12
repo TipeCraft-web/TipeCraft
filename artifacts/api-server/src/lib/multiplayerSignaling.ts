@@ -193,8 +193,11 @@ async function saveDedicatedWorldNow(room: Room): Promise<void> {
       ],
     );
     logger.debug({ savedBlocks: room.blockMap?.size ?? 0 }, "24/7 Welt in Turso gespeichert");
+    broadcastRoomSystemMessage(room, "World saved(Debug feature->Mann muss aktuell damit leben)");
   } catch (err) {
     logger.error({ err }, "Fehler beim Speichern der Welt in Turso");
+    broadcastRoomSystemMessage(room, "Fehler beim Speichern der Welt in Turso");
+
   } finally {
     isSavingToDb = false;
   }
