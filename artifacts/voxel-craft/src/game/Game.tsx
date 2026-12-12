@@ -1437,7 +1437,7 @@ onAuthChange={setCurrentUser}
           {fogEnabled && <fog attach="fog" args={['#9dcde8', Math.max(16, viewDistance * 16 - 64), viewDistance * 16 + 16]} />}
 
           <DayNight playerPosRef={playerPosRef} dayTimeRef={dayTimeRef} />
-                    <World
+          <World
             playerChunkRef={playerChunkRef}
             viewDistance={viewDistance}
             breakingRef={breakingRef}
