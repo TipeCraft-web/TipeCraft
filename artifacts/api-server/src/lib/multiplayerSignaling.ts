@@ -133,12 +133,13 @@ async function persistDedicatedRoomNow(room: Room): Promise<void> {
       spawnProtected: room.spawnProtected ?? true,
       blocks: blocksArray,
     });
-    await tursoExecute(
-      `INSERT INTO dedicated_worlds (code, data, updated_at)
+        await tursoExecute(
+      `INSERT INTO dedicated_worlds (code, state_json, updated_at)
        VALUES (?, ?, ?)
-       ON CONFLICT(code) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`,
+       ON CONFLICT(code) DO UPDATE SET state_json = excluded.state_json, updated_at = excluded.updated_at`,
       [room.code, payload, now],
     );
+
   } catch (err) {
     logger.error({ err }, "Fehler beim Speichern der 24/7 Welt in Turso");
   } finally {
@@ -165,12 +166,12 @@ async function initAndLoadDedicatedWorld(room: Room): Promise<void> {
     await tursoExecute(`
       CREATE TABLE IF NOT EXISTS dedicated_worlds (
         code TEXT PRIMARY KEY,
-        data TEXT NOT NULL,
+        state_json TEXT NOT NULL,
         updated_at INTEGER NOT NULL
       )
     `);
     const rows = await tursoExecute(
-      `SELECT data FROM dedicated_worlds WHERE code = ? LIMIT 1`,
+      `SELECT state_json FROM dedicated_worlds WHERE code = ? LIMIT 1`,
       [room.code],
     );
     const rawData = rows?.[0]?.[0];
