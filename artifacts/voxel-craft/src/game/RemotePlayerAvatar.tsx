@@ -24,8 +24,6 @@ export default function RemotePlayerAvatar({ player }: { player: RemotePlayerSna
     [],
   );
   const isAdmin = player.isAdmin || player.username.toLocaleLowerCase('en') === 'tipecraft';
-  const nameTag = isAdmin ? `♚ ${player.username} ♚` : player.username;
-
   target.current.set(player.x, player.y, player.z);
   targetYaw.current = player.yaw;
 
@@ -53,12 +51,21 @@ export default function RemotePlayerAvatar({ player }: { player: RemotePlayerSna
       <PlayerAvatar visible />
       <Html position={[0, 2.2, 0]} center distanceFactor={12} style={{ pointerEvents: 'none' }}>
         <span style={{
-          display: 'block', padding: isAdmin ? '4px 9px' : '3px 7px',
+          display: 'block', width: 'max-content',
+          padding: isAdmin ? '4px 9px' : '3px 7px',
           color: '#fff', background: 'rgba(0, 0, 0, 0.38)',
           font: `${isAdmin ? '700 16px' : 'bold 12px'} "Courier New", monospace`,
           whiteSpace: 'nowrap',
           textShadow: '1px 1px 2px #000',
-        }}>{nameTag}</span>
+        }}>
+          {isAdmin ? (
+            <>
+              <span style={{ color: '#FFD700' }}>♚ </span>
+              <span style={{ color: '#00AA00' }}>{player.username}</span>
+              <span style={{ color: '#FFD700' }}> ADMIN ♚</span>
+            </>
+          ) : player.username}
+        </span>
       </Html>
     </group>
   );
