@@ -22,6 +22,19 @@ export interface MobState {
   fleeTimer: number;
   stepTimer: number;
   dropEmitted: boolean;
+  /** Creeper fuse in seconds (0 = not lit). */
+  fuse: number;
+  onGround: boolean;
+  strafeDir: 1 | -1;
+  strafeTimer: number;
+  stuckTimer: number;
+  /** Seconds the mob still remembers the player's last known position. */
+  memTimer: number;
+  /** Last known player position (x, z). */
+  target: [number, number];
+  hopTimer: number;
+  losTimer: number;
+  hasLos: boolean;
 }
 
 export interface MobSpec {
@@ -40,7 +53,7 @@ export interface MobSpec {
 
 export const MOB_SPECS: Record<MobType, MobSpec> = {
   zombie:   { h:1.9, hw:0.4, depth:0.4, speed:1.5, aggroRange:16, attackRange:1.2, attackDamage:3, color:0x3a7a3a, headColor:0x4a9a4a, maxHealth:20, behavior:'hostile' },
-  skeleton: { h:1.9, hw:0.35,depth:0.35,speed:1.7, aggroRange:20, attackRange:15,  attackDamage:2, color:0xc8c8c8, headColor:0xdddddd, maxHealth:20, behavior:'hostile' },
+  skeleton: { h:1.9, hw:0.35,depth:0.35,speed:1.7, aggroRange:20, attackRange:14,  attackDamage:3, color:0xc8c8c8, headColor:0xdddddd, maxHealth:20, behavior:'hostile' },
   spider:   { h:0.8, hw:0.7, depth:0.7, speed:2.5, aggroRange:14, attackRange:1.0, attackDamage:2, color:0x222222, headColor:0x882222, maxHealth:16, behavior:'hostile' },
   creeper:  { h:1.7, hw:0.4, depth:0.4, speed:1.5, aggroRange:16, attackRange:2.0, attackDamage:10,color:0x44aa44, headColor:0x44aa44, maxHealth:20, behavior:'hostile' },
   slime:    { h:1.0, hw:0.5, depth:0.5, speed:1.2, aggroRange:10, attackRange:1.2, attackDamage:2, color:0x60c840, headColor:0x60c840, maxHealth:8, behavior:'hostile' },
@@ -54,14 +67,20 @@ let nextId = 0;
 
 export function getMobs(): MobState[] { return mobs; }
 
-export function spawnMob(type: MobType, x: number, y: number, z: number): MobState {
+function makeMob(id: number, type: MobType, pos: [number, number, number], yaw: number): MobState {
   const spec = MOB_SPECS[type];
-  const mob: MobState = {
-    id: nextId++, type, behavior:spec.behavior, pos:[x,y,z], vel:[0,0,0], yaw:Math.random()*Math.PI*2,
-    health:spec.maxHealth, maxHealth:spec.maxHealth,
-    state:'idle', deathTimer:0, hitFlash:0, attackCooldown:0, patrolTimer:0,
-    patrolDir:[0,0], fleeTimer:0, stepTimer:0, dropEmitted:false,
+  return {
+    id, type, behavior: spec.behavior, pos, vel: [0, 0, 0], yaw,
+    health: spec.maxHealth, maxHealth: spec.maxHealth,
+    state: 'idle', deathTimer: 0, hitFlash: 0, attackCooldown: 0, patrolTimer: 0,
+    patrolDir: [0, 0], fleeTimer: 0, stepTimer: 0, dropEmitted: false,
+    fuse: 0, onGround: false, strafeDir: 1, strafeTimer: 0, stuckTimer: 0,
+    memTimer: 0, target: [pos[0], pos[2]], hopTimer: 0, losTimer: 0, hasLos: false,
   };
+}
+
+export function spawnMob(type: MobType, x: number, y: number, z: number): MobState {
+  const mob = makeMob(nextId++, type, [x, y, z], Math.random() * Math.PI * 2);
   mobs.push(mob);
   return mob;
 }
@@ -78,14 +97,16 @@ export function damageMob(id: number, amount: number, knockback: [number, number
   if (mob.health <= 0) {
     mob.state = 'dead';
     mob.deathTimer = 0.7;
+    mob.fuse = 0;
     playMobSound('death', mob.type, 0.1);
     return mob.type;
   }
   if (mob.behavior === 'passive') {
     mob.state = 'flee';
     mob.fleeTimer = 4;
-  } else if (mob.state === 'idle' || mob.state === 'patrol') {
-    mob.state = 'aggro';
+  } else {
+    mob.memTimer = 8;
+    if (mob.state === 'idle' || mob.state === 'patrol') mob.state = 'aggro';
   }
   return null;
 }
@@ -98,6 +119,7 @@ export function cleanDeadMobs(): void {
 
 export function clearMobs(): void {
   mobs.splice(0, mobs.length);
+  projectiles.splice(0, projectiles.length);
   nextId = 0;
 }
 
@@ -127,6 +149,24 @@ export function getMobDrops(type: MobType): { type: BlockType; count: number }[]
   }
 }
 
+// ---- Projectiles (skeleton arrows) ----
+
+export interface Projectile {
+  pos: [number, number, number];
+  vel: [number, number, number];
+  life: number;
+}
+
+export const MAX_PROJECTILES = 24;
+const projectiles: Projectile[] = [];
+
+export function getProjectiles(): Projectile[] { return projectiles; }
+
+export function spawnArrow(pos: [number, number, number], vel: [number, number, number]): void {
+  if (projectiles.length >= MAX_PROJECTILES) projectiles.shift();
+  projectiles.push({ pos: [...pos], vel: [...vel], life: 4 });
+}
+
 export function raycastMobs(
   ox: number, oy: number, oz: number,
   dx: number, dy: number, dz: number,
@@ -152,11 +192,12 @@ export interface MobSnapshot {
   state: MobState['state'];
   deathTimer: number;
   hitFlash: number;
+  fuse?: number;
 }
 
 export function createMobSnapshot(): MobSnapshot[] {
-  return mobs.map(({ id, type, pos, yaw, health, state, deathTimer, hitFlash }) => ({
-    id, type, pos: [...pos], yaw, health, state, deathTimer, hitFlash,
+  return mobs.map(({ id, type, pos, yaw, health, state, deathTimer, hitFlash, fuse }) => ({
+    id, type, pos: [...pos], yaw, health, state, deathTimer, hitFlash, fuse,
   }));
 }
 
@@ -169,13 +210,12 @@ export function applyMobSnapshot(snapshot: readonly MobSnapshot[]): void {
     incoming.add(data.id);
     let mob = mobs.find(candidate => candidate.id === data.id);
     if (!mob) {
-      const spec = MOB_SPECS[data.type];
-      mob = {
-        id: data.id, type: data.type, behavior: spec.behavior, pos: [...data.pos], vel: [0,0,0],
-        yaw: data.yaw, health: data.health, maxHealth: spec.maxHealth, state: data.state,
-        deathTimer: data.deathTimer, hitFlash: data.hitFlash, attackCooldown: 0,
-        patrolTimer: 0, patrolDir: [0,0], fleeTimer: 0, stepTimer: 0, dropEmitted: false,
-      };
+      mob = makeMob(data.id, data.type, [...data.pos], data.yaw);
+      mob.health = data.health;
+      mob.state = data.state;
+      mob.deathTimer = data.deathTimer;
+      mob.hitFlash = data.hitFlash;
+      mob.fuse = data.fuse ?? 0;
       mobs.push(mob);
       nextId = Math.max(nextId, data.id + 1);
     } else {
@@ -187,6 +227,7 @@ export function applyMobSnapshot(snapshot: readonly MobSnapshot[]): void {
       mob.state = data.state;
       mob.deathTimer = data.deathTimer;
       mob.hitFlash = data.hitFlash;
+      mob.fuse = data.fuse ?? 0;
     }
   }
   for (let i = mobs.length - 1; i >= 0; i--) {

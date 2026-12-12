@@ -3,17 +3,20 @@ import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { BlockType, isSolid } from './blocks';
 import {
-  applyMobSnapshot, cleanDeadMobs, clearMobs, createMobSnapshot, getMobDrops, getMobs,
-  MOB_SPECS, spawnMob, type MobState, type MobType,
+  applyMobSnapshot, cleanDeadMobs, clearMobs, createMobSnapshot, getLivingAnimalCount, getMobDrops,
+  getMobs, getProjectiles, MAX_PROJECTILES, MOB_SPECS, spawnArrow, spawnMob,
+  type MobSpec, type MobState, type MobType,
 } from './mobSystem';
-import { getMobTexture } from './textures';
+import { getMobTexture } from './mobTextures';
+import { MOB_MODELS, mapBoxUV, type Vec3 } from './mobModels';
 import { worldManager, WORLD_MIN_Y } from './worldGen';
 import { playMobSound } from './mobAudio';
 
 const GRAVITY = 18;
+const ARROW_G = 12;
 const MAX_HOSTILES = 20;
 const PASSIVE_COUNT = 12;
-const HIT_FLASH_COLOR = new THREE.Color(0xff3030);
+const ZERO: Vec3 = [0, 0, 0];
 
 function randomUnit(seed: number): number {
   const value = Math.sin(seed * 9301 + 49297) * 233280;
@@ -27,143 +30,161 @@ function findGround(x: number, z: number, startY: number): number | null {
   return null;
 }
 
-function mapCuboidUV(geometry: THREE.BufferGeometry, rect: [number, number, number, number]): void {
-  const uv = geometry.getAttribute('uv');
-  if (!uv) return;
-  const [x, y, width, height] = rect;
-  const left = x / 64;
-  const right = (x + width) / 64;
-  const bottom = 1 - (y + height) / 64;
-  const top = 1 - y / 64;
-  const corners: [number, number][] = [[left, top], [right, top], [left, bottom], [right, bottom]];
-  for (let vertex = 0; vertex < uv.count; vertex++) {
-    const [u, v] = corners[vertex % 4];
-    uv.setXY(vertex, u, v);
-  }
-  uv.needsUpdate = true;
+function turnToward(current: number, target: number, maxStep: number): number {
+  let diff = (target - current) % (Math.PI * 2);
+  if (diff > Math.PI) diff -= Math.PI * 2;
+  else if (diff < -Math.PI) diff += Math.PI * 2;
+  return current + Math.max(-maxStep, Math.min(maxStep, diff));
 }
 
-function MobModel({ mob }: { mob: MobState }) {
+// ---------------------------------------------------------------------------
+// Rendering
+// ---------------------------------------------------------------------------
+
+function MobModel({ mob, playerPos }: { mob: MobState; playerPos: THREE.Vector3 }) {
   const rootRef = useRef<THREE.Group>(null);
-  const headRef = useRef<THREE.Group>(null);
-  const limbsRef = useRef<(THREE.Group | null)[]>([]);
-  const phaseRef = useRef(0);
-  const spec = MOB_SPECS[mob.type];
+  const partRefs = useRef<(THREE.Group | null)[]>([]);
+  const materials = useRef<THREE.MeshLambertMaterial[]>([]);
+  const anim = useRef({ phase: 0, time: 0, speed: 0, lastX: mob.pos[0], lastZ: mob.pos[2], head: 0, flash: -1 });
+  const model = MOB_MODELS[mob.type];
   const texture = getMobTexture(mob.type);
-  const isAnimal = mob.behavior === 'passive';
-  const isSpider = mob.type === 'spider';
-  const isSlime = mob.type === 'slime';
-  const isCreeper = mob.type === 'creeper';
-  const limbCount = isAnimal || isCreeper ? 4 : isSpider ? 8 : 6;
-  const bodyHeight = isAnimal ? spec.h * 0.46 : isSpider ? 0.38 : spec.h * 0.42;
-  const bodyY = isAnimal ? spec.h * 0.52 : isSpider ? 0.4 : spec.h * 0.58;
+  const spec = MOB_SPECS[mob.type];
 
   useFrame((_, delta) => {
     const root = rootRef.current;
     if (!root) return;
+    const a = anim.current;
+    const dt = Math.max(delta, 1e-4);
+    a.time += delta;
+
+    // Model front is -z, movement yaw points along +z -> rotate by PI.
     root.position.set(mob.pos[0], mob.pos[1], mob.pos[2]);
-    root.rotation.y = mob.yaw;
+    root.rotation.y = mob.yaw + Math.PI;
+
     if (mob.state === 'dead') {
       const progress = THREE.MathUtils.clamp(1 - mob.deathTimer / 0.7, 0, 1);
       root.rotation.z = -progress * Math.PI / 2;
       root.scale.setScalar(Math.max(0.5, 1 - progress * 0.22));
     } else {
       root.rotation.z = 0;
-      root.scale.setScalar(1);
+      if (mob.type === 'creeper' && mob.fuse > 0) {
+        const k = Math.min(1, mob.fuse / 1.5);
+        const s = 1 + k * 0.3 + Math.sin(mob.fuse * 35) * 0.03 * k;
+        root.scale.set(s, 1 + k * 0.12, s);
+      } else if (mob.type === 'slime') {
+        const sy = THREE.MathUtils.clamp(1 + mob.vel[1] * 0.035, 0.75, 1.35);
+        const sxz = 1 / Math.sqrt(sy);
+        root.scale.set(sxz, sy, sxz);
+      } else {
+        root.scale.set(1, 1, 1);
+      }
     }
 
-    const speed = Math.hypot(mob.vel[0], mob.vel[2]);
-    if (speed > 0.08 && mob.state !== 'dead') phaseRef.current += delta * (5 + speed * 2);
-    const swing = Math.sin(phaseRef.current) * Math.min(0.65, speed * 0.22);
-    limbsRef.current.forEach((limb, index) => {
-      if (!limb) return;
-      if (isSpider) limb.rotation.z = (index % 2 === 0 ? -1 : 1) * (0.62 + Math.abs(swing) * 0.24);
-      else limb.rotation.x = (index % 2 === 0 ? 1 : -1) * swing;
-    });
-    if (headRef.current) headRef.current.rotation.x = mob.state === 'attack' ? -0.15 : 0;
-    const flash = mob.hitFlash > 0 ? 0.82 : 0;
-    root.traverse(object => {
-      if (!(object instanceof THREE.Mesh)) return;
-      const materials = Array.isArray(object.material) ? object.material : [object.material];
-      for (const material of materials) {
-        if (!('color' in material)) continue;
-        const colored = material as THREE.Material & { color: THREE.Color; userData: Record<string, unknown> };
-        const stored = colored.userData.baseMobColor;
-        if (!(stored instanceof THREE.Color)) colored.userData.baseMobColor = colored.color.clone();
-        const baseColor = colored.userData.baseMobColor as THREE.Color;
-        colored.color.copy(baseColor).lerp(HIT_FLASH_COLOR, flash);
+    // Walk cycle driven by real movement (mob.vel only holds knockback).
+    const moved = Math.hypot(mob.pos[0] - a.lastX, mob.pos[2] - a.lastZ) / dt;
+    a.lastX = mob.pos[0];
+    a.lastZ = mob.pos[2];
+    a.speed += (Math.min(moved, 6) - a.speed) * Math.min(1, delta * 8);
+    if (a.speed > 0.15 && mob.state !== 'dead') a.phase += delta * (4 + a.speed * 3.2);
+    const amp = Math.min(0.85, a.speed * 0.45);
+    const swing = Math.sin(a.phase) * amp;
+
+    // Head tracking
+    const dx = playerPos.x - mob.pos[0];
+    const dz = playerPos.z - mob.pos[2];
+    const dist = Math.hypot(dx, dz);
+    const aiming = mob.state === 'aggro' || mob.state === 'attack';
+    let rel = 0;
+    if (mob.state !== 'dead' && dist > 0.1 && (aiming || dist < 7)) {
+      rel = Math.atan2(dx, dz) - mob.yaw;
+      rel = THREE.MathUtils.clamp(Math.atan2(Math.sin(rel), Math.cos(rel)), -1, 1);
+    }
+    a.head += (rel - a.head) * Math.min(1, delta * 6);
+
+    model.parts.forEach((part, i) => {
+      const group = partRefs.current[i];
+      if (!group) return;
+      const r = part.rot ?? ZERO;
+      let rx = r[0];
+      let ry = r[1];
+      let rz = r[2];
+      const sign = part.sign ?? 1;
+      switch (part.kind) {
+        case 'head':
+          ry += a.head;
+          break;
+        case 'leg':
+          rx += sign * swing;
+          break;
+        case 'arm':
+          if (aiming && mob.type === 'zombie') {
+            rx = 1.5 + (mob.state === 'attack' ? Math.sin(a.time * 14 + sign * 1.5) * 0.3 : Math.sin(a.time * 2 + sign) * 0.05);
+          } else if (aiming && mob.type === 'skeleton') {
+            rx = 1.45;
+          } else {
+            rx += sign * swing;
+          }
+          break;
+        case 'bow':
+          group.visible = aiming;
+          rx = 1.45;
+          break;
+        case 'spider': {
+          const ph = a.phase + (part.idx ?? 0) * 1.9 + (sign < 0 ? Math.PI : 0);
+          ry += sign * Math.sin(ph) * amp * 0.45;
+          rz += sign * Math.max(0, Math.cos(ph)) * Math.min(0.5, amp * 0.5);
+          break;
+        }
+        default:
+          break;
       }
+      group.rotation.set(rx, ry, rz);
     });
+
+    // Hit flash (red) and creeper fuse flash (white) via emissive
+    const hit = mob.hitFlash > 0 ? 1 : 0;
+    const fz = mob.fuse > 0 && Math.floor(mob.fuse * 10) % 2 === 0 ? 1 : 0;
+    const key = hit * 2 + fz;
+    if (key !== a.flash) {
+      a.flash = key;
+      if (materials.current.length === 0) {
+        root.traverse(object => {
+          if (object instanceof THREE.Mesh && object.material instanceof THREE.MeshLambertMaterial) {
+            materials.current.push(object.material);
+          }
+        });
+      }
+      const er = hit * 0.55 + fz * 0.6;
+      const eg = hit * 0.05 + fz * 0.6;
+      const eb = hit * 0.05 + fz * 0.6;
+      for (const material of materials.current) material.emissive.setRGB(er, eg, eb);
+    }
   });
 
-  const legPositions: [number, number, number][] = isSpider
-    ? [[-0.3, 0.22, -0.22], [0.3, 0.22, -0.22], [-0.3, 0.22, -0.08], [0.3, 0.22, -0.08], [-0.3, 0.22, 0.08], [0.3, 0.22, 0.08], [-0.3, 0.22, 0.22], [0.3, 0.22, 0.22]]
-    : isAnimal
-      ? [[-spec.hw * 0.55, spec.h * 0.3, -spec.depth * 0.3], [spec.hw * 0.55, spec.h * 0.3, -spec.depth * 0.3], [-spec.hw * 0.55, spec.h * 0.3, spec.depth * 0.3], [spec.hw * 0.55, spec.h * 0.3, spec.depth * 0.3]]
-      : [[-0.15, 0.85, 0], [0.15, 0.85, 0], [-0.15, 0.85, 0], [0.15, 0.85, 0], [-0.38, 1.4, 0], [0.38, 1.4, 0]];
-  const headUv: [number, number, number, number] = isAnimal ? [0, 0, 8, 8] : isCreeper ? [0, 0, 64, 64] : [8, 8, 8, 8];
-  const bodyUv: [number, number, number, number] = isAnimal ? [28, 8, 12, 10] : isSpider || isCreeper ? [0, 0, 64, 64] : [20, 20, 8, 12];
-  const limbUv: [number, number, number, number] = isAnimal ? [0, 16, 4, 12] : [4, 20, 4, 12];
+  const bodyY = spec.h * 0.55;
 
   return (
     <group ref={rootRef}>
-      {isSlime ? (
-        <mesh castShadow receiveShadow position={[0, 0.45, 0]}>
-          <boxGeometry args={[0.8, 0.8, 0.8]} onUpdate={geometry => mapCuboidUV(geometry, [0, 0, 64, 64])} />
-          <meshLambertMaterial color={spec.color} map={texture} transparent opacity={0.88} />
-        </mesh>
-      ) : (
-        <>
-          <mesh castShadow receiveShadow position={[0, bodyY, 0]}>
-            <boxGeometry
-              args={isSpider ? [0.75, bodyHeight, 0.48] : isAnimal ? [spec.hw * 1.65, bodyHeight, spec.depth * 0.9] : [0.5, bodyHeight, 0.32]}
-              onUpdate={geometry => mapCuboidUV(geometry, bodyUv)}
-            />
-            <meshLambertMaterial color={spec.color} map={texture} />
-          </mesh>
-          {!isSpider && (
-            <group ref={headRef} position={isAnimal ? [0, spec.h * 0.72, -spec.depth * 0.48] : [0, spec.h * 0.87, 0]}>
-              <mesh castShadow receiveShadow>
-                <boxGeometry
-                  args={isAnimal ? [spec.hw * 0.9, spec.h * 0.42, spec.hw * 0.9] : [0.52, 0.52, 0.52]}
-                  onUpdate={geometry => mapCuboidUV(geometry, headUv)}
-                />
-                <meshLambertMaterial color={spec.headColor} map={texture} />
-              </mesh>
-              {!isAnimal && (
-                <>
-                  <mesh position={[-0.13, 0.03, -0.27]}><boxGeometry args={[0.09, 0.07, 0.015]} /><meshLambertMaterial color={mob.type === 'skeleton' ? 0x222222 : 0xff2020} /></mesh>
-                  <mesh position={[0.13, 0.03, -0.27]}><boxGeometry args={[0.09, 0.07, 0.015]} /><meshLambertMaterial color={mob.type === 'skeleton' ? 0x222222 : 0xff2020} /></mesh>
-                </>
-              )}
-            </group>
-          )}
-          {isCreeper && (
-            <mesh position={[0, 1.52, -0.26]}>
-              <boxGeometry args={[0.3, 0.2, 0.02]} />
-              <meshLambertMaterial color={0x172017} />
+      <group scale={model.scale}>
+        {model.parts.map((part, index) => (
+          <group
+            key={index}
+            ref={node => { partRefs.current[index] = node; }}
+            position={part.pivot}
+            rotation={part.rot ?? ZERO}
+          >
+            <mesh
+              castShadow={!part.glass}
+              receiveShadow
+              position={part.off ?? ZERO}
+              renderOrder={part.glass ? 2 : 0}
+            >
+              <boxGeometry args={part.size} onUpdate={geometry => mapBoxUV(geometry, part.uv, part.uvSize ?? part.size)} />
+              <meshLambertMaterial map={texture} transparent={!!part.glass} depthWrite={!part.glass} />
             </mesh>
-          )}
-          {legPositions.slice(0, limbCount).map((position, index) => (
-            <group key={index} ref={node => { limbsRef.current[index] = node; }} position={position}>
-              <mesh
-                castShadow
-                receiveShadow
-                position={[0, isSpider ? -0.08 : isAnimal ? -spec.h * 0.15 : isCreeper ? -0.15 : index < 4 ? -0.42 : -0.28, 0]}
-              >
-                <boxGeometry
-                  args={isSpider ? [0.07, 0.4, 0.07] : isAnimal ? [0.16, spec.h * 0.35, 0.16] : isCreeper ? [0.2, 0.3, 0.2] : index < 4 ? [0.22, 0.8, 0.22] : [0.22, 0.56, 0.22]}
-                  onUpdate={geometry => mapCuboidUV(
-                    geometry,
-                    isSpider || isCreeper ? [0, 0, 64, 64] : isAnimal ? [0, 16, 4, 12] : index < 4 ? limbUv : [44, 20, 4, 12],
-                  )}
-                />
-                <meshLambertMaterial color={spec.color} map={texture} />
-              </mesh>
-            </group>
-          ))}
-        </>
-      )}
+          </group>
+        ))}
+      </group>
       {mob.state === 'dead' && mob.deathTimer < 0.58 && mob.deathTimer > 0 && (
         <group position={[0, bodyY, 0]}>
           {Array.from({ length: 10 }, (_, index) => (
@@ -182,6 +203,413 @@ function MobModel({ mob }: { mob: MobState }) {
   );
 }
 
+function Arrows() {
+  const refs = useRef<(THREE.Group | null)[]>([]);
+  useFrame(() => {
+    const list = getProjectiles();
+    for (let i = 0; i < MAX_PROJECTILES; i++) {
+      const group = refs.current[i];
+      if (!group) continue;
+      const arrow = list[i];
+      group.visible = !!arrow;
+      if (!arrow) continue;
+      group.position.set(arrow.pos[0], arrow.pos[1], arrow.pos[2]);
+      group.lookAt(arrow.pos[0] + arrow.vel[0], arrow.pos[1] + arrow.vel[1], arrow.pos[2] + arrow.vel[2]);
+    }
+  });
+  return (
+    <>
+      {Array.from({ length: MAX_PROJECTILES }, (_, i) => (
+        <group key={i} ref={node => { refs.current[i] = node; }} visible={false}>
+          <mesh position={[0, 0, -0.1]}>
+            <boxGeometry args={[0.04, 0.04, 0.7]} />
+            <meshLambertMaterial color={0x8b6b3d} />
+          </mesh>
+          <mesh position={[0, 0, 0.28]}>
+            <boxGeometry args={[0.07, 0.07, 0.1]} />
+            <meshLambertMaterial color={0x999999} />
+          </mesh>
+          <mesh position={[0, 0, -0.42]}>
+            <boxGeometry args={[0.1, 0.1, 0.06]} />
+            <meshLambertMaterial color={0xeeeeee} />
+          </mesh>
+        </group>
+      ))}
+    </>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// AI
+// ---------------------------------------------------------------------------
+
+interface Ctx {
+  dt: number;
+  player: THREE.Vector3;
+  survival: boolean;
+  night: boolean;
+  mobs: MobState[];
+  damagePlayer: (amount: number) => void;
+  explode: (position: THREE.Vector3, radius: number) => void;
+}
+
+function clearLine(ax: number, ay: number, az: number, bx: number, by: number, bz: number): boolean {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const dz = bz - az;
+  const steps = Math.max(1, Math.ceil(Math.hypot(dx, dy, dz) / 0.6));
+  for (let i = 1; i < steps; i++) {
+    const t = i / steps;
+    if (isSolid(worldManager.getBlock(Math.floor(ax + dx * t), Math.floor(ay + dy * t), Math.floor(az + dz * t)))) return false;
+  }
+  return true;
+}
+
+function canSee(mob: MobState, spec: MobSpec, p: THREE.Vector3): boolean {
+  const ey = mob.pos[1] + spec.h * 0.85;
+  return clearLine(mob.pos[0], ey, mob.pos[2], p.x, p.y + 0.5, p.z) ||
+    clearLine(mob.pos[0], ey, mob.pos[2], p.x, p.y - 0.5, p.z);
+}
+
+function tickTimers(mob: MobState, dt: number): void {
+  mob.hitFlash = Math.max(0, mob.hitFlash - dt);
+  mob.attackCooldown = Math.max(0, mob.attackCooldown - dt);
+  mob.patrolTimer = Math.max(0, mob.patrolTimer - dt);
+  mob.fleeTimer = Math.max(0, mob.fleeTimer - dt);
+  mob.strafeTimer = Math.max(0, mob.strafeTimer - dt);
+  mob.hopTimer = Math.max(0, mob.hopTimer - dt);
+  mob.memTimer = Math.max(0, mob.memTimer - dt);
+}
+
+/** Idle/patrol cycle. Animals drift back towards their herd. Returns [dirX, dirZ, speed]. */
+function wander(mob: MobState, spec: MobSpec, mobs: MobState[] | null): [number, number, number] {
+  if (mob.state !== 'idle' && mob.state !== 'patrol') mob.patrolTimer = 0;
+  if (mob.patrolTimer <= 0) {
+    mob.patrolTimer = 2 + Math.random() * 4;
+    if (Math.random() < 0.4) {
+      mob.state = 'idle';
+      mob.patrolDir = [0, 0];
+    } else {
+      let angle = Math.random() * Math.PI * 2;
+      if (mobs) {
+        let best: MobState | null = null;
+        let bestDist = Infinity;
+        for (const other of mobs) {
+          if (other === mob || other.type !== mob.type || other.state === 'dead') continue;
+          const d = Math.hypot(other.pos[0] - mob.pos[0], other.pos[2] - mob.pos[2]);
+          if (d < bestDist) { bestDist = d; best = other; }
+        }
+        if (best && bestDist > 8 && bestDist < 32 && Math.random() < 0.7) {
+          angle = Math.atan2(best.pos[0] - mob.pos[0], best.pos[2] - mob.pos[2]) + (Math.random() - 0.5);
+        }
+      }
+      mob.patrolDir = [Math.sin(angle), Math.cos(angle)];
+      mob.state = 'patrol';
+    }
+  }
+  if (mob.state === 'idle') return [0, 0, 0];
+  return [mob.patrolDir[0], mob.patrolDir[1], spec.speed * 0.55];
+}
+
+/** Tries to move; returns false if blocked by a wall, a ledge or a too-high step. */
+function moveMob(mob: MobState, dirX: number, dirZ: number, speed: number, dt: number, maxDrop: number): boolean {
+  const nextX = mob.pos[0] + dirX * speed * dt + mob.vel[0] * dt;
+  const nextZ = mob.pos[2] + dirZ * speed * dt + mob.vel[2] * dt;
+  const bx = Math.floor(nextX);
+  const bz = Math.floor(nextZ);
+  const footY = Math.floor(mob.pos[1] + 0.05);
+  const feet = isSolid(worldManager.getBlock(bx, footY, bz));
+  const head = isSolid(worldManager.getBlock(bx, footY + 1, bz));
+  const top = isSolid(worldManager.getBlock(bx, footY + 2, bz));
+  const ground = findGround(nextX, nextZ, mob.pos[1] + 1.5);
+  const nextGround = ground ?? -Infinity;
+  const safe = ground !== null && nextGround >= mob.pos[1] - maxDrop && nextGround <= mob.pos[1] + 1.25;
+  if (!safe || head || (feet && top)) {
+    mob.vel[0] *= 0.2;
+    mob.vel[2] *= 0.2;
+    return false;
+  }
+  if (nextGround > mob.pos[1] + 0.15 && mob.onGround) {
+    mob.vel[1] = 6.5;
+    return true;
+  }
+  mob.pos[0] = nextX;
+  mob.pos[2] = nextZ;
+  return true;
+}
+
+function shootArrow(mob: MobState, spec: MobSpec, player: THREE.Vector3): void {
+  const ex = mob.pos[0];
+  const ey = mob.pos[1] + spec.h * 0.8;
+  const ez = mob.pos[2];
+  const ddx = player.x - ex;
+  const ddz = player.z - ez;
+  const hd = Math.hypot(ddx, ddz) || 1;
+  const speed = 20;
+  const t = hd / speed;
+  // Ballistic aim with a bit of spread so a moving player can dodge.
+  const vy = (player.y + 0.4 - ey + 0.5 * ARROW_G * t * t) / t;
+  spawnArrow([ex, ey, ez], [
+    (ddx / hd) * speed + (Math.random() - 0.5) * 1.2,
+    vy + (Math.random() - 0.5) * 0.6,
+    (ddz / hd) * speed + (Math.random() - 0.5) * 1.2,
+  ]);
+  playMobSound('hit', 'skeleton', 0.05);
+}
+
+function explodeCreeper(mob: MobState, spec: MobSpec, dist: number, dy: number, c: Ctx): void {
+  const reach = 5;
+  const d = Math.hypot(dist, dy * 0.5);
+  if (c.survival && d < reach) c.damagePlayer(Math.max(1, Math.round(spec.attackDamage * (1 - d / reach))));
+  c.explode(new THREE.Vector3(mob.pos[0], mob.pos[1] + 0.8, mob.pos[2]), 3);
+  playMobSound('death', 'creeper', 0.4);
+  mob.health = 0;
+  mob.fuse = 0;
+  mob.state = 'dead';
+  mob.deathTimer = 0;
+  mob.dropEmitted = true;
+}
+
+function updateMob(mob: MobState, c: Ctx): void {
+  const spec = MOB_SPECS[mob.type];
+  const { dt, player } = c;
+  const dx = player.x - mob.pos[0];
+  const dz = player.z - mob.pos[2];
+  const dy = player.y - mob.pos[1];
+  const dist = Math.hypot(dx, dz);
+  const hostile = mob.behavior === 'hostile';
+
+  // Despawn: fell out of the world, too far away, or hostile left over after the night.
+  if (mob.pos[1] < WORLD_MIN_Y - 8 ||
+      (hostile && (dist > 56 || (!c.night && dist > 14 && mob.memTimer <= 0 && Math.random() < dt * 0.25)))) {
+    mob.state = 'dead';
+    mob.deathTimer = 0;
+    mob.dropEmitted = true;
+    return;
+  }
+
+  let dirX = 0;
+  let dirZ = 0;
+  let speed = 0;
+  let faceX = 0;
+  let faceZ = 0;
+  let chasing = false;
+
+  if (hostile) {
+    // Line of sight is re-evaluated a few times per second only.
+    mob.losTimer -= dt;
+    if (mob.losTimer <= 0) {
+      mob.losTimer = 0.2 + Math.random() * 0.1;
+      mob.hasLos = c.survival && dist <= spec.aggroRange * 1.5 && canSee(mob, spec, player);
+    }
+    const engaged = mob.state === 'aggro' || mob.state === 'attack';
+    const range = engaged ? spec.aggroRange * 1.5 : spec.aggroRange;
+    const sees = c.survival && dist <= range && (mob.hasLos || dist < 4);
+    if (c.survival && mob.hitFlash > 0.15) { mob.memTimer = 8; mob.target = [player.x, player.z]; }
+    if (sees) { mob.memTimer = 5; mob.target = [player.x, player.z]; }
+
+    if (sees || (c.survival && mob.memTimer > 0)) {
+      const tx = mob.target[0] - mob.pos[0];
+      const tz = mob.target[1] - mob.pos[2];
+      const td = Math.hypot(tx, tz) || 1e-6;
+      const ux = tx / td;
+      const uz = tz / td;
+      if (!sees && td < 1.2) mob.memTimer = 0;
+      chasing = true;
+      mob.state = 'aggro';
+      dirX = ux;
+      dirZ = uz;
+      faceX = ux;
+      faceZ = uz;
+      speed = spec.speed;
+
+      const melee = () => {
+        if (sees && dist < spec.attackRange && Math.abs(dy) < 2.3) {
+          mob.state = 'attack';
+          speed *= 0.3;
+          if (mob.attackCooldown <= 0) {
+            c.damagePlayer(spec.attackDamage);
+            mob.attackCooldown = 1;
+          }
+        }
+      };
+
+      switch (mob.type) {
+        case 'skeleton': {
+          // Keeps its distance, circles the player and shoots.
+          if (sees) {
+            if (mob.strafeTimer <= 0) {
+              mob.strafeDir = Math.random() < 0.5 ? 1 : -1;
+              mob.strafeTimer = 1.5 + Math.random() * 2;
+            }
+            const sx = -uz * mob.strafeDir;
+            const sz = ux * mob.strafeDir;
+            if (dist < 5) {
+              dirX = -ux * 0.9 + sx * 0.4;
+              dirZ = -uz * 0.9 + sz * 0.4;
+            } else if (dist <= 11) {
+              dirX = sx;
+              dirZ = sz;
+              speed = spec.speed * 0.6;
+            }
+            if (mob.hasLos && dist <= spec.attackRange && mob.attackCooldown <= 0) {
+              shootArrow(mob, spec, player);
+              mob.attackCooldown = 1.6 + Math.random() * 0.8;
+            }
+            mob.state = mob.attackCooldown < 0.5 ? 'attack' : 'aggro';
+          }
+          break;
+        }
+        case 'creeper': {
+          const ignite = sees && dist < 3.2;
+          if (ignite || (mob.fuse > 0 && sees && dist < 6.5)) {
+            if (mob.fuse === 0) playMobSound('hit', 'creeper', 0.12);
+            mob.fuse += dt;
+            speed = ignite ? 0 : spec.speed * 0.5;
+            mob.state = 'attack';
+            if (mob.fuse >= 1.5) {
+              explodeCreeper(mob, spec, dist, dy, c);
+              return;
+            }
+          } else {
+            mob.fuse = Math.max(0, mob.fuse - dt * 1.5);
+          }
+          break;
+        }
+        case 'slime': {
+          // Slimes only move in hops.
+          speed = 0;
+          if (mob.onGround && mob.hopTimer <= 0) {
+            mob.vel[1] = 6.2;
+            mob.vel[0] = ux * 3.4;
+            mob.vel[2] = uz * 3.4;
+            mob.hopTimer = 0.5 + Math.random() * 0.5;
+          }
+          melee();
+          break;
+        }
+        case 'spider': {
+          // Pounces from a few blocks away.
+          if (sees && mob.onGround && mob.hopTimer <= 0 && dist > 2.5 && dist < 6) {
+            mob.vel[0] = ux * 18;
+            mob.vel[2] = uz * 18;
+            mob.vel[1] = 5.5;
+            mob.hopTimer = 2.5 + Math.random() * 1.5;
+          }
+          melee();
+          break;
+        }
+        default:
+          melee();
+          break;
+      }
+
+      // Stuck behind an obstacle: sidestep for a moment.
+      if (mob.strafeTimer > 0 && mob.type !== 'skeleton' && mob.type !== 'slime') {
+        dirX = ux * 0.35 - uz * mob.strafeDir * 0.9;
+        dirZ = uz * 0.35 + ux * mob.strafeDir * 0.9;
+      }
+    } else {
+      if (mob.fuse > 0) mob.fuse = Math.max(0, mob.fuse - dt * 1.5);
+      const w = wander(mob, spec, null);
+      dirX = w[0];
+      dirZ = w[1];
+      speed = w[2];
+      faceX = dirX;
+      faceZ = dirZ;
+      if (mob.type === 'slime') {
+        if (speed > 0 && mob.onGround && mob.hopTimer <= 0) {
+          mob.vel[1] = 6;
+          mob.vel[0] = dirX * 2.6;
+          mob.vel[2] = dirZ * 2.6;
+          mob.hopTimer = 1.5 + Math.random() * 1.5;
+        }
+        speed = 0;
+      }
+    }
+  } else if (mob.fleeTimer > 0) {
+    // Panicking animal: runs away from the player and zigzags.
+    mob.state = 'flee';
+    if (mob.strafeTimer <= 0) {
+      mob.strafeDir = Math.random() < 0.5 ? 1 : -1;
+      mob.strafeTimer = 0.5 + Math.random() * 0.6;
+    }
+    const ax = dist > 0.1 ? -dx / dist : Math.cos(mob.yaw);
+    const az = dist > 0.1 ? -dz / dist : Math.sin(mob.yaw);
+    dirX = ax - az * mob.strafeDir * 0.5;
+    dirZ = az + ax * mob.strafeDir * 0.5;
+    faceX = dirX;
+    faceZ = dirZ;
+    speed = spec.speed * 1.8;
+  } else {
+    const w = wander(mob, spec, c.mobs);
+    dirX = w[0];
+    dirZ = w[1];
+    speed = w[2];
+    faceX = dirX;
+    faceZ = dirZ;
+  }
+
+  // Keep a little distance to other mobs.
+  if (speed > 0) {
+    for (const other of c.mobs) {
+      if (other === mob || other.state === 'dead') continue;
+      const sx = mob.pos[0] - other.pos[0];
+      const sz = mob.pos[2] - other.pos[2];
+      const sd = Math.hypot(sx, sz);
+      if (sd > 0.001 && sd < 0.9) {
+        const push = (0.9 - sd) / 0.9;
+        dirX += (sx / sd) * push * 1.2;
+        dirZ += (sz / sd) * push * 1.2;
+      }
+    }
+    const len = Math.hypot(dirX, dirZ);
+    if (len > 1) { dirX /= len; dirZ /= len; }
+  }
+
+  if (Math.hypot(faceX, faceZ) > 0.01) mob.yaw = turnToward(mob.yaw, Math.atan2(faceX, faceZ), 9 * dt);
+
+  mob.stepTimer -= dt;
+  const distance = Math.hypot(dx, dz);
+  if (speed > 0.25 && distance < 10 && mob.stepTimer <= 0) {
+    playMobSound('step', mob.type, 0.035 * (1 - distance / 12));
+    mob.stepTimer = 0.55 + randomUnit(mob.id + Date.now() * 0.001) * 0.3;
+  }
+
+  if (speed > 0 || Math.abs(mob.vel[0]) + Math.abs(mob.vel[2]) > 0.05) {
+    const moved = moveMob(mob, dirX, dirZ, speed, dt, hostile ? 3.5 : 1.25);
+    if (!moved && chasing && speed > 0) {
+      mob.stuckTimer += dt;
+      if (mob.stuckTimer > 0.45) {
+        mob.strafeDir = Math.random() < 0.5 ? 1 : -1;
+        mob.strafeTimer = 1;
+        mob.stuckTimer = 0;
+      }
+    } else {
+      mob.stuckTimer = Math.max(0, mob.stuckTimer - dt * 2);
+    }
+    if (!moved && mob.state === 'patrol') mob.patrolTimer = 0;
+  }
+
+  // Gravity / ground
+  mob.vel[1] = Math.max(-30, mob.vel[1] - GRAVITY * dt);
+  mob.pos[1] += mob.vel[1] * dt;
+  const ground = findGround(mob.pos[0], mob.pos[2], mob.pos[1] + 1);
+  mob.onGround = false;
+  if (ground !== null && mob.pos[1] <= ground) {
+    mob.pos[1] = ground;
+    mob.vel[1] = 0;
+    mob.onGround = true;
+  }
+  const friction = mob.type === 'slime' ? (mob.onGround ? 20 : 0) : 5;
+  mob.vel[0] *= Math.max(0, 1 - dt * friction);
+  mob.vel[2] *= Math.max(0, 1 - dt * friction);
+}
+
+// ---------------------------------------------------------------------------
+// Engine
+// ---------------------------------------------------------------------------
+
 interface Props {
   playerPos: THREE.Vector3;
   playerMode: 'CREATIVE' | 'SURVIVAL';
@@ -190,12 +618,15 @@ interface Props {
   onPlayerDamage: (amount: number) => void;
   onDrop: (type: BlockType, position: THREE.Vector3, count: number) => void;
   onSync?: () => void;
+  /** Optional: called when a creeper explodes, e.g. to remove blocks or play an effect. */
+  onExplosion?: (position: THREE.Vector3, radius: number) => void;
 }
 
 export default function MobEngine({
-  playerPos, playerMode, dayTimeRef, authoritative, onPlayerDamage, onDrop, onSync,
+  playerPos, playerMode, dayTimeRef, authoritative, onPlayerDamage, onDrop, onSync, onExplosion,
 }: Props) {
   const spawnTimer = useRef(2);
+  const animalTimer = useRef(20);
   const syncTimer = useRef(0);
   const initialized = useRef(false);
   const mobIds = useRef('');
@@ -229,27 +660,79 @@ export default function MobEngine({
     }
 
     const night = dayTimeRef.current < 0.22 || dayTimeRef.current > 0.78;
+
+    // Hostile spawns at night; zombies sometimes come in small packs.
     spawnTimer.current -= dt;
     const hostiles = mobs.filter(mob => mob.behavior === 'hostile' && mob.state !== 'dead').length;
     if (night && spawnTimer.current <= 0 && hostiles < MAX_HOSTILES) {
-      spawnTimer.current = 5 + randomUnit(Date.now()) * 4;
-      const angle = randomUnit(Date.now() * 0.7) * Math.PI * 2;
-      const distance = 14 + randomUnit(Date.now() * 0.9) * 8;
+      spawnTimer.current = 4 + Math.random() * 4;
+      const angle = Math.random() * Math.PI * 2;
+      const distance = 16 + Math.random() * 10;
       const x = playerPos.x + Math.cos(angle) * distance;
       const z = playerPos.z + Math.sin(angle) * distance;
-      const ground = findGround(x, z, playerPos.y + 8);
-      if (ground !== null) {
-        const types: MobType[] = ['zombie', 'zombie', 'skeleton', 'creeper', 'spider', 'slime'];
-        spawnMob(types[Math.floor(randomUnit(Date.now() * 1.1) * types.length)], x, ground, z);
+      const types: MobType[] = ['zombie', 'zombie', 'skeleton', 'creeper', 'spider', 'slime'];
+      const type = types[Math.floor(Math.random() * types.length)];
+      const count = type === 'zombie' && Math.random() < 0.5 ? 2 + Math.floor(Math.random() * 2) : 1;
+      for (let i = 0; i < count; i++) {
+        const sx = x + (Math.random() - 0.5) * 3;
+        const sz = z + (Math.random() - 0.5) * 3;
+        const ground = findGround(sx, sz, playerPos.y + 8);
+        if (ground !== null) spawnMob(type, sx, ground, sz);
       }
     }
 
+    // Replenish animals slowly.
+    animalTimer.current -= dt;
+    if (animalTimer.current <= 0) {
+      animalTimer.current = 20;
+      if (getLivingAnimalCount() < PASSIVE_COUNT) {
+        const angle = Math.random() * Math.PI * 2;
+        const distance = 22 + Math.random() * 12;
+        const x = playerPos.x + Math.cos(angle) * distance;
+        const z = playerPos.z + Math.sin(angle) * distance;
+        const ground = findGround(x, z, playerPos.y + 8);
+        if (ground !== null) spawnMob((['cow', 'pig', 'sheep'] as const)[Math.floor(Math.random() * 3)], x, ground, z);
+      }
+    }
+
+    const survival = playerMode === 'SURVIVAL';
+
+    // Arrows
+    const arrows = getProjectiles();
+    for (let i = arrows.length - 1; i >= 0; i--) {
+      const arrow = arrows[i];
+      let remove = false;
+      for (let s = 0; s < 2 && !remove; s++) {
+        const h = dt / 2;
+        arrow.vel[1] -= ARROW_G * h;
+        arrow.pos[0] += arrow.vel[0] * h;
+        arrow.pos[1] += arrow.vel[1] * h;
+        arrow.pos[2] += arrow.vel[2] * h;
+        if (isSolid(worldManager.getBlock(Math.floor(arrow.pos[0]), Math.floor(arrow.pos[1]), Math.floor(arrow.pos[2])))) {
+          remove = true;
+        } else if (survival &&
+          Math.hypot(arrow.pos[0] - playerPos.x, arrow.pos[2] - playerPos.z) < 0.6 &&
+          Math.abs(arrow.pos[1] - playerPos.y) < 1.5) {
+          onPlayerDamage(MOB_SPECS.skeleton.attackDamage);
+          remove = true;
+        }
+      }
+      arrow.life -= dt;
+      if (remove || arrow.life <= 0) arrows.splice(i, 1);
+    }
+
+    const ctx: Ctx = {
+      dt,
+      player: playerPos,
+      survival,
+      night,
+      mobs,
+      damagePlayer: onPlayerDamage,
+      explode: (position, radius) => onExplosion?.(position, radius),
+    };
+
     for (const mob of mobs) {
-      const spec = MOB_SPECS[mob.type];
-      mob.hitFlash = Math.max(0, mob.hitFlash - dt);
-      mob.attackCooldown = Math.max(0, mob.attackCooldown - dt);
-      mob.patrolTimer = Math.max(0, mob.patrolTimer - dt);
-      mob.fleeTimer = Math.max(0, mob.fleeTimer - dt);
+      tickTimers(mob, dt);
       if (mob.state === 'dead') {
         mob.deathTimer = Math.max(0, mob.deathTimer - dt);
         if (mob.deathTimer === 0 && !mob.dropEmitted) {
@@ -260,82 +743,7 @@ export default function MobEngine({
         }
         continue;
       }
-
-      const dx = playerPos.x - mob.pos[0];
-      const dz = playerPos.z - mob.pos[2];
-      const distance = Math.hypot(dx, dz);
-      mob.stepTimer -= dt;
-      let directionX = 0;
-      let directionZ = 0;
-      let speed = 0;
-      if (mob.behavior === 'hostile' && playerMode === 'SURVIVAL' && distance <= spec.aggroRange) {
-        mob.state = distance < spec.attackRange ? 'attack' : 'aggro';
-        directionX = distance > 0 ? dx / distance : 0;
-        directionZ = distance > 0 ? dz / distance : 0;
-        speed = spec.speed;
-        if (distance < spec.attackRange && mob.attackCooldown <= 0) {
-          onPlayerDamage(spec.attackDamage);
-          mob.attackCooldown = mob.type === 'creeper' ? 2.5 : mob.type === 'skeleton' ? 1.5 : 1;
-        }
-      } else if (mob.behavior === 'passive' && mob.fleeTimer > 0) {
-        mob.state = 'flee';
-        directionX = distance > 0 ? -dx / distance : Math.cos(mob.yaw);
-        directionZ = distance > 0 ? -dz / distance : Math.sin(mob.yaw);
-        speed = spec.speed * 1.8;
-      } else {
-        if (mob.state === 'aggro' || mob.state === 'attack' || mob.state === 'flee') mob.state = 'idle';
-        if (mob.patrolTimer <= 0) {
-          mob.yaw = randomUnit(Date.now() + mob.id * 31) * Math.PI * 2;
-          mob.patrolDir = [Math.sin(mob.yaw), Math.cos(mob.yaw)];
-          mob.patrolTimer = 2 + randomUnit(mob.id + Date.now() * 0.003) * 4;
-        }
-        directionX = mob.patrolDir[0];
-        directionZ = mob.patrolDir[1];
-        speed = spec.speed * 0.55;
-        mob.state = 'patrol';
-      }
-
-      if (Math.hypot(directionX, directionZ) > 0.01) mob.yaw = Math.atan2(directionX, directionZ);
-      if (speed > 0.25 && distance < 10 && mob.stepTimer <= 0) {
-        playMobSound('step', mob.type, 0.035 * (1 - distance / 12));
-        mob.stepTimer = 0.55 + randomUnit(mob.id + Date.now() * 0.001) * 0.3;
-      }
-      const nextX = mob.pos[0] + directionX * speed * dt + mob.vel[0] * dt;
-      const nextZ = mob.pos[2] + directionZ * speed * dt + mob.vel[2] * dt;
-      const footY = Math.floor(mob.pos[1] + 0.05);
-      const nextGround = findGround(nextX, nextZ, mob.pos[1] + 1.5);
-      const blocked = isSolid(worldManager.getBlock(Math.floor(nextX), footY, Math.floor(nextZ))) ||
-        isSolid(worldManager.getBlock(Math.floor(nextX), footY + 1, Math.floor(nextZ)));
-      const canStep = isSolid(worldManager.getBlock(Math.floor(nextX), footY, Math.floor(nextZ))) &&
-        !isSolid(worldManager.getBlock(Math.floor(nextX), footY + 1, Math.floor(nextZ))) &&
-        !isSolid(worldManager.getBlock(Math.floor(nextX), footY + 2, Math.floor(nextZ)));
-      const safeGround = nextGround !== null && nextGround >= mob.pos[1] - 1.25 && nextGround <= mob.pos[1] + 1.25;
-      if (!safeGround && mob.behavior === 'passive') {
-        mob.patrolTimer = 0;
-        mob.vel[0] *= 0.2;
-        mob.vel[2] *= 0.2;
-      } else if (blocked && !canStep) {
-        mob.patrolTimer = 0;
-        if (mob.vel[1] === 0 && !isSolid(worldManager.getBlock(Math.floor(nextX), footY + 2, Math.floor(nextZ)))) {
-          mob.vel[1] = 6.5;
-        }
-      } else if (safeGround) {
-        if (nextGround > mob.pos[1] + 0.15 && mob.vel[1] === 0) mob.vel[1] = 6.5;
-        else {
-          mob.pos[0] = nextX;
-          mob.pos[2] = nextZ;
-        }
-      }
-
-      mob.vel[1] = Math.max(-30, mob.vel[1] - GRAVITY * dt);
-      mob.pos[1] += mob.vel[1] * dt;
-      const ground = findGround(mob.pos[0], mob.pos[2], mob.pos[1] + 1);
-      if (ground !== null && mob.pos[1] <= ground) {
-        mob.pos[1] = ground;
-        mob.vel[1] = mob.type === 'slime' && mob.behavior === 'hostile' ? 3.5 : 0;
-      }
-      mob.vel[0] *= Math.max(0, 1 - dt * 5);
-      mob.vel[2] *= Math.max(0, 1 - dt * 5);
+      updateMob(mob, ctx);
     }
 
     cleanDeadMobs();
@@ -349,7 +757,8 @@ export default function MobEngine({
   const visibleMobs = getMobs().filter(mob => renderedIds.includes(mob.id));
   return (
     <>
-      {visibleMobs.map(mob => <MobModel key={mob.id} mob={mob} />)}
+      {visibleMobs.map(mob => <MobModel key={mob.id} mob={mob} playerPos={playerPos} />)}
+      <Arrows />
     </>
   );
 }
