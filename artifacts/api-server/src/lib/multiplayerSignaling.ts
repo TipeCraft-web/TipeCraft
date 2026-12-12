@@ -323,8 +323,125 @@ function broadcastDedicated(
   }
 }
 
+function getOnlinePlayers(room: Room): Array<{
+  peerId: string;
+  username: string;
+  isAdmin: boolean;
+  isHost: boolean;
+}> {
+  return [...room.peers.values()]
+    .filter((peer) => peer.accountId && peer.socket?.readyState === WebSocket.OPEN)
+    .map((peer) => ({
+      peerId: peer.id,
+      username: peer.username,
+      isAdmin: peer.isAdmin,
+      isHost: !room.isDedicated && peer.id === room.host.id,
+    }));
+}
+
+function sendPlayersList(room: Room, socket?: WebSocket): void {
+  const packet = { type: "players-list", players: getOnlinePlayers(room) };
+  if (socket) {
+    sendJson(socket, packet);
+    return;
+  }
+  for (const peer of room.peers.values()) {
+    if (peer.socket?.readyState === WebSocket.OPEN) sendJson(peer.socket, packet);
+  }
+}
+
+function handleChatUtilityCommand(room: Room, peer: RoomPeer, text: string): boolean {
+  if (/^\/players(?:\s|$)/i.test(text)) {
+    sendPlayersList(room, peer.socket ?? undefined);
+    return true;
+  }
+  if (!/^\/(?:msg|tell|w)(?:\s|$)/i.test(text)) return false;
+
+  const match = text.match(/^\/(?:msg|tell|w)\s+(\S+)\s+(.+)$/i);
+  const peerSocket = peer.socket;
+  if (!peerSocket) return true;
+  if (!match) {
+    sendJson(peerSocket, {
+      type: "game-data",
+      fromId: room.host.id,
+      data: {
+        type: "chat",
+        text: "Nutzung: /msg <Spieler> <Nachricht>",
+        sender: "Server",
+        timestamp: Date.now(),
+      },
+    });
+    return true;
+  }
+
+  const targetName = match[1];
+  const target = [...room.peers.values()].find((candidate) =>
+    candidate.accountId &&
+    candidate.socket?.readyState === WebSocket.OPEN &&
+    candidate.username.toLocaleLowerCase("de") === targetName.toLocaleLowerCase("de")
+  );
+  if (!target) {
+    sendJson(peerSocket, {
+      type: "game-data",
+      fromId: room.host.id,
+      data: {
+        type: "chat",
+        text: `Spieler '${targetName}' ist nicht online.`,
+        sender: "Server",
+        timestamp: Date.now(),
+      },
+    });
+    return true;
+  }
+
+  const timestamp = Date.now();
+  const content = match[2].trim();
+  const targetSocket = target.socket;
+  if (!targetSocket) {
+    sendJson(peerSocket, {
+      type: "game-data",
+      fromId: room.host.id,
+      data: {
+        type: "chat",
+        text: `Spieler '${targetName}' ist nicht online.`,
+        sender: "Server",
+        timestamp,
+      },
+    });
+    return true;
+  }
+  sendJson(peerSocket, {
+    type: "game-data",
+    fromId: room.host.id,
+    data: {
+      type: "chat",
+      text: content,
+      sender: peer.username,
+      playerId: peer.id,
+      timestamp,
+      privateMessage: "sent",
+      recipient: target.username,
+    },
+  });
+  sendJson(targetSocket, {
+    type: "game-data",
+    fromId: room.host.id,
+    data: {
+      type: "chat",
+      text: content,
+      sender: peer.username,
+      playerId: peer.id,
+      timestamp,
+      privateMessage: "received",
+      recipient: target.username,
+    },
+  });
+  return true;
+}
+
 function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
   room.peers.set(peer.id, peer);
+  sendPlayersList(room);
 
   socket.on("message", async (data, isBinary) => {
     const payload = Array.isArray(data)
@@ -354,6 +471,17 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
     if (packet.type === "heartbeat") {
       sendJson(socket, { type: "heartbeat" });
       return;
+    }
+
+    if (
+      packet.type === "game-data" &&
+      packet.data &&
+      typeof packet.data === "object" &&
+      (packet.data as Record<string, unknown>).type === "chat" &&
+      typeof (packet.data as Record<string, unknown>).text === "string"
+    ) {
+      const cleanText = ((packet.data as Record<string, unknown>).text as string).trim().slice(0, 300);
+      if (handleChatUtilityCommand(room, peer, cleanText)) return;
     }
 
     if (!room.isDedicated && packet.type === "game-data" && packet.data && typeof packet.data === "object") {
@@ -741,6 +869,7 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
       room.expiresAt = Date.now() + ROOM_TTL_MS;
       sendJson(room.host.socket, { type: "peer-left", peerId: peer.id });
     }
+    sendPlayersList(room);
   });
 
   socket.on("error", (error) => {
