@@ -296,6 +296,9 @@ export default function World({
     dirtyQueueRef.current.clear();
     lastLoadProgressRef.current = -1;
     readyWorldRevisionRef.current = -1;
+    needsScanRef.current = true;
+  }, [worldRevision]);
+
   }, [worldRevision]);
 
   useEffect(() => {
