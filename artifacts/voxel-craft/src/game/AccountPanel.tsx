@@ -12,11 +12,23 @@ interface AccountRow {
   total_playtime_seconds: number;
 }
 
+interface SupportTicket {
+  id: number;
+  username: string;
+  category: string;
+  message: string;
+  admin_reply: string | null;
+  status: 'open' | 'closed';
+  created_at: string;
+}
+
 interface ApiResponse {
   account?: AuthAccount;
   token?: string;
   error?: string;
   accounts?: AccountRow[];
+  tickets?: SupportTicket[];
+  openCount?: number;
 }
 
 interface Props {
@@ -26,7 +38,7 @@ interface Props {
   onLogout: () => void;
 }
 
-type Panel = 'closed' | 'auth' | 'accounts';
+type Panel = 'closed' | 'auth' | 'accounts' | 'support';
 
 function formatPlaytime(seconds: number): string {
   const totalMinutes = Math.floor(seconds / 60);
@@ -42,6 +54,9 @@ export default function AccountPanel({ account, token, onAuthenticated, onLogout
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [accounts, setAccounts] = useState<AccountRow[]>([]);
+  const [supportTickets, setSupportTickets] = useState<SupportTicket[]>([]);
+  const [openTicketCount, setOpenTicketCount] = useState(0);
+  const [replyDrafts, setReplyDrafts] = useState<Record<number, string>>({});
   const formRef = useRef<HTMLFormElement>(null);
 
   useEffect(() => {
@@ -66,6 +81,53 @@ export default function AccountPanel({ account, token, onAuthenticated, onLogout
       });
     return () => { active = false; };
   }, [panel, token]);
+
+  useEffect(() => {
+    if (!account?.isAdmin || !token) {
+      setOpenTicketCount(0);
+      return;
+    }
+    let active = true;
+    void fetch('/api/support-tickets/admin/count', {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then(async response => {
+        const data = await response.json() as ApiResponse;
+        if (!response.ok) throw new Error(data.error || 'Die Anzahl offener Anfragen konnte nicht geladen werden.');
+        return data.openCount ?? 0;
+      })
+      .then(count => { if (active) setOpenTicketCount(count); })
+      .catch(error => {
+        if (active) setMessage(error instanceof Error ? error.message : 'Die Anzahl offener Anfragen konnte nicht geladen werden.');
+      });
+    return () => { active = false; };
+  }, [account?.isAdmin, token]);
+
+  useEffect(() => {
+    if (panel !== 'support' || !token || !account?.isAdmin) return;
+    let active = true;
+    setBusy(true);
+    setMessage('');
+    void fetch('/api/support-tickets/admin', {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then(async response => {
+        const data = await response.json() as ApiResponse;
+        if (!response.ok) throw new Error(data.error || 'Die Support-Anfragen konnten nicht geladen werden.');
+        return data.tickets ?? [];
+      })
+      .then(tickets => {
+        if (!active) return;
+        setSupportTickets(tickets);
+        setOpenTicketCount(tickets.filter(ticket => ticket.status === 'open').length);
+        setReplyDrafts(Object.fromEntries(tickets.map(ticket => [ticket.id, ticket.admin_reply ?? ''])));
+      })
+      .catch(error => {
+        if (active) setMessage(error instanceof Error ? error.message : 'Die Support-Anfragen konnten nicht geladen werden.');
+      })
+      .finally(() => { if (active) setBusy(false); });
+    return () => { active = false; };
+  }, [panel, token, account?.isAdmin]);
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -113,6 +175,58 @@ export default function AccountPanel({ account, token, onAuthenticated, onLogout
       })
       .catch(error => setMessage(error instanceof Error ? error.message : 'Die Account-Liste konnte nicht geladen werden.'))
       .finally(() => setBusy(false));
+  };
+
+  const refreshSupportTickets = async () => {
+    if (!token) return;
+    const response = await fetch('/api/support-tickets/admin', {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const data = await response.json() as ApiResponse;
+    if (!response.ok) throw new Error(data.error || 'Die Support-Anfragen konnten nicht geladen werden.');
+    const tickets = data.tickets ?? [];
+    setSupportTickets(tickets);
+    setOpenTicketCount(tickets.filter(ticket => ticket.status === 'open').length);
+    setReplyDrafts(Object.fromEntries(tickets.map(ticket => [ticket.id, ticket.admin_reply ?? ''])));
+  };
+
+  const updateTicket = async (id: number, updates: { adminReply?: string; status?: 'open' | 'closed' }) => {
+    if (!token) return;
+    setBusy(true);
+    setMessage('');
+    try {
+      const response = await fetch(`/api/support-tickets/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify(updates),
+      });
+      const data = await response.json() as ApiResponse;
+      if (!response.ok) throw new Error(data.error || 'Die Support-Anfrage konnte nicht aktualisiert werden.');
+      await refreshSupportTickets();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Die Support-Anfrage konnte nicht aktualisiert werden.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const removeTicket = async (ticket: SupportTicket) => {
+    if (!token || !window.confirm(`Support-Anfrage von ${ticket.username} wirklich löschen?`)) return;
+    setBusy(true);
+    setMessage('');
+    try {
+      const response = await fetch(`/api/support-tickets/${ticket.id}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await response.json() as ApiResponse;
+      if (!response.ok) throw new Error(data.error || 'Die Support-Anfrage konnte nicht gelöscht werden.');
+      await refreshSupportTickets();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Die Support-Anfrage konnte nicht gelöscht werden.');
+    } finally {
+      setBusy(false);
+    }
   };
 
   const banAccount = (row: AccountRow) => {
@@ -187,13 +301,22 @@ export default function AccountPanel({ account, token, onAuthenticated, onLogout
               overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
             }}>{account.username.toLocaleUpperCase()}</span>
             {account.isAdmin && (
-              <Btn
-                size="sm"
-                variant="info"
-                label="ADMIN: ACCOUNTS"
-                onAction={() => { setMessage(''); setPanel('accounts'); }}
-                style={{ padding: '11px 13px', letterSpacing: 1 }}
-              />
+              <>
+                <Btn
+                  size="sm"
+                  variant="info"
+                  label="ADMIN: ACCOUNTS"
+                  onAction={() => { setMessage(''); setPanel('accounts'); }}
+                  style={{ padding: '11px 13px', letterSpacing: 1 }}
+                />
+                <Btn
+                  size="sm"
+                  variant="info"
+                  label={`SUPPORT-ANFRAGEN (${openTicketCount})`}
+                  onAction={() => { setMessage(''); setPanel('support'); }}
+                  style={{ padding: '11px 13px', letterSpacing: 1 }}
+                />
+              </>
             )}
             <Btn size="sm" variant="plain" label="ABMELDEN" onAction={onLogout} style={{ padding: '11px 13px' }} />
           </>
@@ -213,7 +336,7 @@ export default function AccountPanel({ account, token, onAuthenticated, onLogout
           data-no-look="1"
           role="dialog"
           aria-modal="true"
-          aria-label={panel === 'accounts' ? 'Account-Liste' : 'Anmelden oder Registrieren'}
+          aria-label={panel === 'accounts' ? 'Account-Liste' : panel === 'support' ? 'Support-Anfragen' : 'Anmelden oder Registrieren'}
           style={{
             position: 'absolute', inset: 0, zIndex: 130,
             display: 'flex', alignItems: 'center', justifyContent: 'center',
@@ -223,7 +346,11 @@ export default function AccountPanel({ account, token, onAuthenticated, onLogout
         >
           <Panel
             width={560}
-            title={panel === 'accounts' ? 'REGISTRIERTE ACCOUNTS' : mode === 'login' ? 'ANMELDEN' : 'ACCOUNT ERSTELLEN'}
+            title={panel === 'accounts'
+              ? 'REGISTRIERTE ACCOUNTS'
+              : panel === 'support'
+                ? `SUPPORT-ANFRAGEN (${openTicketCount} OFFEN)`
+                : mode === 'login' ? 'ANMELDEN' : 'ACCOUNT ERSTELLEN'}
             onClose={() => setPanel('closed')}
             style={{ background: 'rgba(30,30,30,0.97)', border: '2px solid #efffdc', boxShadow: '0 5px 0 rgba(0,0,0,0.78)' }}
           >
@@ -271,6 +398,65 @@ export default function AccountPanel({ account, token, onAuthenticated, onLogout
                   </div>
                 )}
               </>
+            ) : panel === 'support' ? (
+              <>
+                {busy && <p>Support-Anfragen werden geladen …</p>}
+                {!busy && supportTickets.length === 0 && !message && (
+                  <p style={{ color: '#ccc', textAlign: 'center', fontSize: 13 }}>Es gibt noch keine Support-Anfragen.</p>
+                )}
+                {!busy && supportTickets.length > 0 && (
+                  <div className="tc-scroll" style={{ display: 'grid', gap: 12, maxHeight: '60dvh', overflowY: 'auto', paddingRight: 4 }}>
+                    {supportTickets.map(ticket => (
+                      <article key={ticket.id} style={{
+                        padding: 13, background: 'rgba(0,0,0,0.42)',
+                        border: `2px solid ${ticket.status === 'open' ? '#d9bc65' : '#78946a'}`,
+                        boxShadow: '0 3px 0 rgba(0,0,0,0.65)',
+                      }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6, fontSize: 11, color: '#ddd' }}>
+                          <strong>{ticket.username} · {ticket.category}</strong>
+                          <span>{new Date(ticket.created_at).toLocaleString('de-DE')} · {ticket.status === 'open' ? 'OFFEN' : 'ERLEDIGT'}</span>
+                        </div>
+                        <p style={{ margin: '10px 0', fontSize: 13, lineHeight: 1.55, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                          {ticket.message}
+                        </p>
+                        <label style={{ display: 'grid', gap: 6, fontSize: 11, letterSpacing: 1 }}>
+                          ANTWORT
+                          <textarea
+                            value={replyDrafts[ticket.id] ?? ''}
+                            onChange={event => setReplyDrafts(previous => ({ ...previous, [ticket.id]: event.target.value }))}
+                            maxLength={1000}
+                            rows={3}
+                            style={{ ...accountInputStyle, resize: 'vertical', fontSize: 12, letterSpacing: 0 }}
+                          />
+                        </label>
+                        <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap', marginTop: 10 }}>
+                          <Btn
+                            size="sm"
+                            variant="primary"
+                            label="ANTWORT SPEICHERN"
+                            disabled={busy || (replyDrafts[ticket.id] ?? '').length > 1000}
+                            onAction={() => { void updateTicket(ticket.id, { adminReply: replyDrafts[ticket.id] ?? '' }); }}
+                          />
+                          <Btn
+                            size="sm"
+                            variant={ticket.status === 'open' ? 'selected' : 'info'}
+                            label={ticket.status === 'open' ? 'ALS ERLEDIGT MARKIEREN' : 'WIEDER ÖFFNEN'}
+                            disabled={busy}
+                            onAction={() => { void updateTicket(ticket.id, { status: ticket.status === 'open' ? 'closed' : 'open' }); }}
+                          />
+                          <Btn
+                            size="sm"
+                            variant="danger"
+                            label="LÖSCHEN"
+                            disabled={busy}
+                            onAction={() => { void removeTicket(ticket); }}
+                          />
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                )}
+              </>
             ) : (
               <form ref={formRef} onSubmit={event => { void submit(event); }} style={{ display: 'grid', gap: 15 }}>
                 <label style={{ display: 'grid', gap: 7, fontSize: 13, letterSpacing: 1 }}>
@@ -284,6 +470,11 @@ export default function AccountPanel({ account, token, onAuthenticated, onLogout
                     required
                     maxLength={16}
                   />
+                  {mode === 'register' && (
+                    <span style={{ fontSize: 11, lineHeight: 1.45, letterSpacing: 0, color: '#ddd' }}>
+                      Bitte verwende keinen echten Namen als Benutzernamen.
+                    </span>
+                  )}
                 </label>
                 <label style={{ display: 'grid', gap: 7, fontSize: 13, letterSpacing: 1 }}>
                   Passwort

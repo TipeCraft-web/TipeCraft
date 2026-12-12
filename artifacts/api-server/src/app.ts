@@ -6,6 +6,7 @@ import { logger } from "./lib/logger";
 import path from "path";
 
 const app: Express = express();
+app.set("trust proxy", 1);
 
 app.get("/sitemap.xml", (_req, res) => {
   res.header("Content-Type", "application/xml");

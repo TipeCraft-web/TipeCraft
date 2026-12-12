@@ -6,6 +6,7 @@ import { Btn, BtnRow, MENU_FONT, MenuStyles, Notice, Panel, SectionLabel, TextIn
 import { formatLastPlayed, suggestWorldName, type SavedWorldMeta } from './worldStorage';
 import type { MultiplayerRole } from './multiplayer';
 import AccountPanel from './AccountPanel';
+import SupportPanel from './SupportPanel';
 import type { AuthAccount } from './account';
 import type { WorldType } from './worldGen';
 
@@ -110,6 +111,7 @@ export default function StartMenu(props: StartMenuProps) {
   const [panelMode, setPanelMode] = useState<'list' | 'rename' | 'delete'>('list');
   const [renameValue, setRenameValue] = useState('');
   const [form, setForm] = useState<CreateWorldOptions>({ name: '', seedText: '', mode: 'CREATIVE', worldType: 'normal' });
+  const [supportOpen, setSupportOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const selected = worlds.find(world => world.id === selectedWorldId) ?? null;
@@ -395,12 +397,28 @@ export default function StartMenu(props: StartMenuProps) {
         : (
           <GameOptionsPanel {...options} onBack={go('title')} />
         )}
+      {!loading && screen === 'title' && (
+        <Btn
+          size="sm"
+          variant="plain"
+          label="DATENSCHUTZ & SUPPORT"
+          onAction={() => setSupportOpen(true)}
+          style={{ position: 'absolute', left: 16, bottom: 14, padding: '11px 13px', zIndex: 110 }}
+        />
+      )}
       <AccountPanel
         account={account}
         token={accountToken}
         onAuthenticated={onAuthenticated}
         onLogout={onLogout}
       />
+      {supportOpen && (
+        <SupportPanel
+          account={account}
+          token={accountToken}
+          onClose={() => setSupportOpen(false)}
+        />
+      )}
     </div>
   );
 }
