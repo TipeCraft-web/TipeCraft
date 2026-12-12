@@ -45,6 +45,7 @@ export interface ChatMessage {
   timestamp?: number;
   privateMessage?: 'sent' | 'received';
   recipient?: string;
+  systemMessage?: boolean;
 }
 
 export interface OnlinePlayer {
@@ -134,7 +135,8 @@ function isGameMessage(value: unknown): value is MultiplayerGameMessage {
   if (value.type === 'chat') {
     return typeof value.text === 'string' && value.text.length > 0 && value.text.length <= 300 &&
       (value.privateMessage === undefined || value.privateMessage === 'sent' || value.privateMessage === 'received') &&
-      (value.recipient === undefined || typeof value.recipient === 'string');
+      (value.recipient === undefined || typeof value.recipient === 'string') &&
+      (value.systemMessage === undefined || typeof value.systemMessage === 'boolean');
   }
   if (value.type === 'time-sync') {
     return Number.isFinite(value.dayTime) &&
