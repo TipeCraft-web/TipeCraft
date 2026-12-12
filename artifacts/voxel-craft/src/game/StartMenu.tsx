@@ -657,7 +657,7 @@ export default function StartMenu(props: StartMenuProps) {
         target="_blank"
         rel="noopener noreferrer"
         style={{ display: 'inline-block', marginBottom: 18, color: '#c8f3b8', fontSize: 14, lineHeight: 1.5, overflowWrap: 'anywhere', textDecoration: 'underline', textUnderlineOffset: 3 }}
-      >https://github.com</a>
+      >https://github.com/TipeCraft-web/TipeCraft</a>
       <Btn label="ZURÜCK" onAction={go('title')} style={{ width: '100%' }} />
     </Panel>
   );
