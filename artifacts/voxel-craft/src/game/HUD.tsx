@@ -2,6 +2,7 @@ import { BlockType, BLOCK_COLORS, isItemOnly } from './blocks';
 import { blockTextureUrl } from './textures';
 import { getToolIconStyle } from './itemIcons';
 import { usePlayerBlockPos } from './playerPosStore';
+import { HUD_PILL_STYLE } from './hudStyle';
 
 // Eigene kleine Komponente: nur sie rendert neu, wenn sich die Blockposition ändert
 function Coordinates() {
@@ -127,13 +128,9 @@ export default function HUD({
         onTouchStart={event => { event.stopPropagation(); event.preventDefault(); onToggleThirdPerson(); }}
         onClick={onToggleThirdPerson}
         style={{
-          position:'absolute', top:40, left:10, pointerEvents:'auto',
-          padding:'5px 8px', borderRadius:5,
-          border:'1px solid rgba(210,240,210,0.8)',
-          background:thirdPerson ? 'rgba(54,132,62,0.92)' : 'rgba(20,25,24,0.78)',
-          color:'#fff', font:'bold 10px "Courier New", monospace',
-          letterSpacing:0.5, cursor:'pointer', touchAction:'manipulation',
-          boxShadow:'0 2px 5px rgba(0,0,0,0.5)',
+          ...HUD_PILL_STYLE,
+          position: 'absolute', top: 14, left: 10,
+          pointerEvents: 'auto', cursor: 'pointer',
         }}
       >{thirdPerson ? '3RD PERSON' : '1ST PERSON'}</button>
 
@@ -167,12 +164,9 @@ export default function HUD({
 
       {/* Top-right: mode badge */}
       <div style={{
+        ...HUD_PILL_STYLE,
         position: 'absolute', top: 10, right: 10,
-        background: mode === 'CREATIVE' ? 'rgba(0,100,220,0.75)' : 'rgba(180,40,40,0.75)',
-        color: '#fff', fontSize: 11, fontWeight: 'bold',
-        padding: '4px 10px', borderRadius: 4, letterSpacing: 1,
-        boxShadow: '0 2px 6px rgba(0,0,0,0.4)',
-        pointerEvents: 'none',
+        pointerEvents: 'none', cursor: 'default',
       }}>
         {mode}
       </div>

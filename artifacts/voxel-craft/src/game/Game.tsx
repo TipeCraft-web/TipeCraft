@@ -41,6 +41,7 @@ import {
 import RemotePlayerAvatar, { type RemotePlayerSnapshot } from './RemotePlayerAvatar';
 import StartupSplash from './StartupSplash';
 import { ACCOUNT_TOKEN_STORAGE_KEY, type AuthAccount } from './account';
+import { HUD_PILL_STYLE } from './hudStyle';
 
 export enum Controls {
   forward = 'forward',
@@ -1315,19 +1316,17 @@ export default function Game() {
         <div
           data-no-look="1"
           style={{
-            position:'absolute', top:56, right:10, zIndex:32,
-            padding:'7px 9px', borderRadius:6,
-            background:'rgba(10,35,20,0.88)', border:'1px solid rgba(135,210,140,0.75)',
-            color:'#e8ffe8', fontFamily:'"Courier New", monospace',
-            boxShadow:'0 2px 7px rgba(0,0,0,0.45)', textAlign:'center',
+            position: 'absolute', top: 56, right: 10, zIndex: 32,
+            display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4,
+            pointerEvents: 'none',
           }}
         >
-          <div style={{ fontSize:10, fontWeight:700, letterSpacing:1 }}>
+          <div style={{ ...HUD_PILL_STYLE, pointerEvents: 'none' }}>
             WEB-WELT · {connectedPlayerCount} SPIELER
           </div>
           {multiplayerRole === 'host' && multiplayerCode && (
-            <div style={{ display:'flex', alignItems:'center', justifyContent:'center', gap:7, marginTop:4 }}>
-              <span style={{ fontSize:18, fontWeight:700, letterSpacing:4 }}>{multiplayerCode}</span>
+            <div style={{ ...HUD_PILL_STYLE, gap: 8, pointerEvents: 'auto' }}>
+              <span>{multiplayerCode}</span>
               <button
                 type="button"
                 data-touch-btn="1"
@@ -1343,9 +1342,8 @@ export default function Game() {
                   }
                 }}
                 style={{
-                  padding:'4px 6px', border:'1px solid #bce6bc', borderRadius:4,
-                  background:'rgba(55,105,58,0.9)', color:'#fff', fontSize:10,
-                  cursor:'pointer', touchAction:'manipulation',
+                  ...HUD_PILL_STYLE,
+                  cursor: 'pointer',
                 }}
               >KOPIEREN</button>
             </div>
@@ -1356,15 +1354,21 @@ export default function Game() {
       {/* ── Top toolbar (mobile) ─────────────────────────────── */}
       {started && !dead && (
         <div style={{
-          position:'absolute', top:14, left:0, right:0, height:36,
-          zIndex:30, pointerEvents:'none', filter:'grayscale(1)',
+          position: 'absolute', top: 14, left: 0, right: 0, height: 36,
+          zIndex: 30, pointerEvents: 'none',
         }}>
-          <div
+          <button
+            type="button"
+            aria-label="Inventar öffnen"
             data-touch-btn="1"
             onTouchStart={e => { e.stopPropagation(); e.preventDefault(); handleInventoryToggle(); }}
             onClick={handleInventoryToggle}
-            style={{ position:'absolute', top:0, right:'calc(50% + 50px)', padding:'6px 14px', borderRadius:16, background:'rgba(30,60,80,0.8)', border:'1px solid rgba(68,136,204,0.6)', color:'#7ac', fontSize:11, fontWeight:700, cursor:'pointer', userSelect:'none', pointerEvents:'auto' }}
-          >📦 Bag</div>
+            style={{
+              ...HUD_PILL_STYLE,
+              position: 'absolute', top: 0, right: 'calc(50% + 50px)',
+              pointerEvents: 'auto', cursor: 'pointer',
+            }}
+          >📦 Bag</button>
           {!gamePaused && (
             <>
               <button
@@ -1375,12 +1379,9 @@ export default function Game() {
                 onClick={handlePauseGame}
                 onTouchStart={event => { event.stopPropagation(); event.preventDefault(); handlePauseGame(); }}
                 style={{
-                  position:'absolute', top:0, left:'50%', transform:'translateX(-50%)',
-                  padding:'7px 11px', borderRadius:8,
-                  background:'rgba(30,30,30,0.88)', border:'1px solid rgba(220,220,220,0.72)',
-                  boxShadow:'0 2px 5px rgba(0,0,0,0.55)',
-                  color:'#fff', fontSize:12, fontWeight:700, cursor:'pointer',
-                  fontFamily:'"Courier New", monospace', touchAction:'manipulation', pointerEvents:'auto',
+                  ...HUD_PILL_STYLE,
+                  position: 'absolute', top: 0, left: '50%', transform: 'translateX(-50%)',
+                  cursor: 'pointer', pointerEvents: 'auto',
                 }}
               >Ⅱ MENU</button>
               <button
@@ -1392,12 +1393,9 @@ export default function Game() {
                 onClick={() => setChatOpen(open => !open)}
                 onTouchStart={event => { event.stopPropagation(); event.preventDefault(); setChatOpen(open => !open); }}
                 style={{
-                  position:'absolute', top:0, left:'calc(50% + 50px)',
-                  padding:'7px 11px', borderRadius:8,
-                  background:'rgba(30,30,30,0.88)', border:'1px solid rgba(220,220,220,0.72)',
-                  boxShadow:'0 2px 5px rgba(0,0,0,0.55)',
-                  color:'#fff', fontSize:12, fontWeight:700, cursor:'pointer',
-                  fontFamily:'"Courier New", monospace', touchAction:'manipulation', pointerEvents:'auto',
+                  ...HUD_PILL_STYLE,
+                  position: 'absolute', top: 0, left: 'calc(50% + 50px)',
+                  cursor: 'pointer', pointerEvents: 'auto',
                 }}
               >💬 CHAT</button>
             </>

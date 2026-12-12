@@ -299,6 +299,10 @@ export default function Chat({
   const visible = open ? messages : messages.filter(m => now - m.ts < 7000);
 
   return (
+    <>
+    <style>{`
+      .tc-chat-input::placeholder { color: #555; opacity: 1; }
+    `}</style>
     <div data-no-look="1" style={{
       position: 'absolute', bottom: 76, left: 10, zIndex: 20,
       display: 'flex', flexDirection: 'column', gap: 4,
@@ -358,9 +362,10 @@ export default function Chat({
               if (e.key === 'Escape') { onOpenChange(false); setInput(''); }
             }}
             placeholder="Nachricht oder Befehl... (/help)"
+            className="tc-chat-input"
             style={{
-              flex: 1, background: 'rgba(0,0,0,0.75)', border: '1px solid rgba(92,184,92,0.6)',
-              color: '#fff', borderRadius: 4, padding: '6px 10px', fontSize: 12,
+              flex: 1, background: '#FFFFFF', border: '1px solid #bbb',
+              color: '#111', borderRadius: 4, padding: '6px 10px', fontSize: 12,
               fontFamily: '"Courier New", monospace', outline: 'none',
             }}
           />
@@ -457,5 +462,6 @@ export default function Chat({
         </div>
       )}
     </div>
+    </>
   );
 }
