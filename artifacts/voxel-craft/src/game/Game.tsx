@@ -134,7 +134,6 @@ export default function Game() {
   const [multiplayerStatus, setMultiplayerStatus] = useState('');
   const [multiplayerRole, setMultiplayerRole] = useState<MultiplayerRole | null>(null);
   const [multiplayerCode, setMultiplayerCode] = useState('');
-  const [connectedPlayerCount, setConnectedPlayerCount] = useState(0);
   const [onlinePlayers, setOnlinePlayers] = useState<OnlinePlayer[]>([]);
   const onlinePlayersRef = useRef<OnlinePlayer[]>([]);
   const [remotePlayers, setRemotePlayers] = useState<RemotePlayerSnapshot[]>([]);
@@ -233,7 +232,6 @@ export default function Game() {
     multiplayerRoleRef.current = null;
     setMultiplayerRole(null);
     setMultiplayerCode('');
-    setConnectedPlayerCount(0);
     setRemotePlayers([]);
     window.localStorage.removeItem(ACCOUNT_TOKEN_STORAGE_KEY);
     setAccount(null);
@@ -398,7 +396,6 @@ export default function Game() {
     },
     onJoined: () => setMultiplayerStatus('Verbunden. Warte auf die Welt des Hosts …'),
     onPeerConnected: peerId => {
-      setConnectedPlayerCount(count => multiplayerRoleRef.current === 'guest' ? 2 : count + 1);
       setMultiplayerStatus('Verbindung hergestellt.');
       if (multiplayerRoleRef.current !== 'host') return;
 
@@ -427,7 +424,6 @@ export default function Game() {
       }
     },
     onPeerDisconnected: peerId => {
-      setConnectedPlayerCount(count => Math.max(multiplayerRoleRef.current === 'host' ? 1 : 0, count - 1));
       setRemotePlayers(previous => multiplayerRoleRef.current === 'guest'
         ? []
         : previous.filter(player => player.playerId !== peerId));
@@ -457,7 +453,6 @@ export default function Game() {
       multiplayerRoleRef.current = null;
       setMultiplayerRole(null);
       setMultiplayerCode('');
-      setConnectedPlayerCount(0);
       setRemotePlayers([]);
       onlinePlayersRef.current = [];
       setOnlinePlayers([]);
@@ -605,7 +600,6 @@ export default function Game() {
     blockHistoryRef.current.clear();
     setMultiplayerRole(null);
     setMultiplayerCode('');
-    setConnectedPlayerCount(0);
     setRemotePlayers([]);
     onlinePlayersRef.current = [];
     setOnlinePlayers([]);
@@ -956,7 +950,6 @@ export default function Game() {
     }
     setMultiplayerStatus('Erstelle Web-Welt …');
     setMultiplayerCode('');
-    setConnectedPlayerCount(1);
     setRemotePlayers([]);
     blockHistoryRef.current.clear();
     multiplayerRoleRef.current = 'host';
@@ -973,7 +966,6 @@ export default function Game() {
       multiplayerSessionRef.current = null;
       multiplayerRoleRef.current = null;
       setMultiplayerRole(null);
-      setConnectedPlayerCount(0);
       setWorldLoading(false);
       setMultiplayerStatus(error instanceof Error ? error.message : 'Web-Welt konnte nicht gestartet werden.');
     }
@@ -1021,7 +1013,6 @@ export default function Game() {
     setWorldLoadProgress(1);
     setWorldLoading(true);
     setStarted(false);
-    setConnectedPlayerCount(1);
     setRemotePlayers([]);
 
     const session = createMultiplayerSession();
@@ -1037,7 +1028,6 @@ export default function Game() {
       setAwaitingHostWorld(false);
       setMultiplayerRole(null);
       setWorldLoading(false);
-      setConnectedPlayerCount(0);
       setMultiplayerStatus(error instanceof Error ? error.message : 'Beitritt zur Web-Welt fehlgeschlagen.');
       setMenuScreen('multiplayer');
     }
@@ -1388,11 +1378,6 @@ export default function Game() {
               onTouchCancel={event => { event.stopPropagation(); touchRef.current.toggleMode = false; }}
               style={{ ...HUD_PILL_STYLE, pointerEvents: 'auto', cursor: 'pointer' }}
             >⚙ MODE</div>
-          )}
-          {!gamePaused && multiplayerRole && (
-            <div role="status" style={{ ...HUD_PILL_STYLE, pointerEvents: 'none' }}>
-              WEB-WELT · {connectedPlayerCount} SPIELER
-            </div>
           )}
           {!gamePaused && multiplayerRole === 'host' && multiplayerCode && (
             <div style={{ ...HUD_PILL_STYLE, gap: 8, pointerEvents: 'auto' }}>
