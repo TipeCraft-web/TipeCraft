@@ -144,6 +144,10 @@ export default function Game() {
   const [fogEnabled,     setFogEnabled     ] = useState(() => getSettings().fogEnabled);
   const [worldBorderEnabled, setWorldBorderEnabled] = useState(() => getSettings().worldBorderEnabled);
   const [thirdPerson, setThirdPerson] = useState(false);
+  const [supportsTouchControls, setSupportsTouchControls] = useState(() =>
+    typeof window !== 'undefined' &&
+    (navigator.maxTouchPoints > 0 || window.matchMedia('(pointer: coarse)').matches),
+  );
   const [started,        setStarted        ] = useState(false);
   const [worldLoading, setWorldLoading] = useState(false);
   const [awaitingHostWorld, setAwaitingHostWorld] = useState(false);
@@ -159,6 +163,16 @@ export default function Game() {
   const [openFurnace, setOpenFurnace] = useState<{ x: number; y: number; z: number } | null>(null);
   const [archiveMessage, setArchiveMessage] = useState('');
   const [drops,          setDrops]          = useState<DroppedItem[]>([]);
+
+  useEffect(() => {
+    const coarsePointer = window.matchMedia('(pointer: coarse)');
+    const updateTouchSupport = () => {
+      setSupportsTouchControls(navigator.maxTouchPoints > 0 || coarsePointer.matches);
+    };
+    updateTouchSupport();
+    coarsePointer.addEventListener('change', updateTouchSupport);
+    return () => coarsePointer.removeEventListener('change', updateTouchSupport);
+  }, []);
 
   useEffect(() => {
     const storedToken = window.localStorage.getItem(ACCOUNT_TOKEN_STORAGE_KEY);
@@ -1278,8 +1292,6 @@ export default function Game() {
           hotbar={hotbar} counts={counts}
           selectedSlot={selectedSlot}
           onSlotSelect={handleSlotSelect}
-          thirdPerson={thirdPerson}
-          onToggleThirdPerson={() => setThirdPerson(value => !value)}
         />
       )}
 
@@ -1312,20 +1324,51 @@ export default function Game() {
         >⚠ WELTGRENZE DEAKTIVIERT — Teleportieren und Reisen über die Grenze möglich</div>
       )}
 
-      {/* ── Top toolbar (mobile) ─────────────────────────────── */}
+      {/* ── Top HUD status and controls ───────────────────────── */}
       {started && !dead && (
-        <div
-          data-no-look="1"
-          style={{
-            position: 'absolute', top: 14, left: '50%', transform: 'translateX(-50%)',
-            zIndex: 32, width: 'max-content', maxWidth: 'calc(100% - 24px)',
-            display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'center',
-            gap: 6, pointerEvents: 'none',
-          }}
-        >
-          <div role="status" style={{ ...HUD_PILL_STYLE, pointerEvents: 'none' }}>
+        <>
+          <div
+            role="status"
+            style={{
+              position: 'absolute', top: 14, left: 10, zIndex: 32,
+              padding: '6px 10px', borderRadius: 4,
+              background: 'rgba(0,0,0,0.78)', color: '#fff',
+              font: '12px/16px "Courier New", monospace',
+              pointerEvents: 'none', userSelect: 'none',
+            }}
+          >
             <Coordinates />
           </div>
+          <div
+            role="status"
+            style={{
+              position: 'absolute', top: 14, right: 10, zIndex: 32,
+              padding: '6px 10px', borderRadius: 4,
+              background: 'rgba(0,0,0,0.78)', color: '#fff',
+              font: '12px/16px "Courier New", monospace',
+              pointerEvents: 'none', userSelect: 'none',
+            }}
+          >
+            {mode === 'CREATIVE' ? 'CREATIVE MODE' : 'SURVIVAL MODE'}
+          </div>
+          <div
+            data-no-look="1"
+            style={{
+              position: 'absolute', top: 14, left: '50%', transform: 'translateX(-50%)',
+              zIndex: 32, width: 'max-content', maxWidth: 'calc(100% - 24px)',
+              display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'center',
+              gap: 6, pointerEvents: 'none',
+            }}
+          >
+          <button
+            type="button"
+            aria-label={thirdPerson ? 'Zur Ego-Perspektive wechseln' : 'Zur Third-Person-Perspektive wechseln'}
+            aria-pressed={thirdPerson}
+            data-touch-btn="1"
+            onTouchStart={event => { event.stopPropagation(); event.preventDefault(); setThirdPerson(value => !value); }}
+            onClick={() => setThirdPerson(value => !value)}
+            style={{ ...HUD_PILL_STYLE, cursor: 'pointer', pointerEvents: 'auto' }}
+          >{thirdPerson ? '3RD PERSON' : '1ST PERSON'}</button>
           <button
             type="button"
             aria-label="Inventar öffnen"
@@ -1337,9 +1380,6 @@ export default function Game() {
               pointerEvents: 'auto', cursor: 'pointer',
             }}
           >📦 Bag</button>
-          <div role="status" style={{ ...HUD_PILL_STYLE, pointerEvents: 'none' }}>
-            {mode === 'CREATIVE' ? 'CREATIVE MODE' : 'SURVIVAL MODE'}
-          </div>
           {!gamePaused && !survivalRulesLocked && (
             <div
               data-touch-btn="1"
@@ -1404,7 +1444,8 @@ export default function Game() {
               >💬 CHAT</button>
             </>
           )}
-        </div>
+          </div>
+        </>
       )}
 
       {/* ── Modals ───────────────────────────────────────────── */}
@@ -1444,7 +1485,7 @@ export default function Game() {
       )}
 
       {/* ── Touch controls ───────────────────────────────────── */}
-      {started && !gamePaused && (
+      {started && !gamePaused && supportsTouchControls && (
         <TouchControls
           stateRef={touchRef}
           creativeMode={mode === 'CREATIVE'}

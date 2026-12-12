@@ -2,12 +2,10 @@ import { BlockType, BLOCK_COLORS, isItemOnly } from './blocks';
 import { blockTextureUrl } from './textures';
 import { getToolIconStyle } from './itemIcons';
 import { usePlayerBlockPos } from './playerPosStore';
-import { HUD_PILL_STYLE } from './hudStyle';
 
-// Eigene kleine Komponente: nur sie rendert neu, wenn sich die Blockposition ändert
 export function Coordinates() {
   const pos = usePlayerBlockPos();
-  return <>X:{pos.x} Y:{pos.y} Z:{pos.z}</>;
+  return <>XYZ: {pos.x} / {pos.y} / {pos.z}</>;
 }
 
 interface HUDProps {
@@ -17,9 +15,7 @@ interface HUDProps {
   hotbar: BlockType[];
   counts: Record<number, number>;
   selectedSlot: number;
-  thirdPerson: boolean;
   onSlotSelect: (i: number) => void;
-  onToggleThirdPerson: () => void;
 }
 
 function colorStyle(type: BlockType): string {
@@ -89,7 +85,7 @@ function StatusIcons({ val, max, kind }: { val: number; max: number; kind: 'heal
 
 export default function HUD({
   mode, health, hunger, hotbar, counts, selectedSlot,
-  thirdPerson, onSlotSelect, onToggleThirdPerson,
+  onSlotSelect,
 }: HUDProps) {
   return (
     <div style={{
@@ -106,20 +102,6 @@ export default function HUD({
         <div style={{ position:'absolute', top:'50%', left:0, right:0, height:2, background:'rgba(255,255,255,0.85)', marginTop:-1, boxShadow:'0 0 2px #000' }} />
         <div style={{ position:'absolute', left:'50%', top:0, bottom:0, width:2, background:'rgba(255,255,255,0.85)', marginLeft:-1, boxShadow:'0 0 2px #000' }} />
       </div>
-
-      <button
-        type="button"
-        data-touch-btn="1"
-        aria-label={thirdPerson ? 'Zur Ego-Perspektive wechseln' : 'Zur Third-Person-Perspektive wechseln'}
-        aria-pressed={thirdPerson}
-        onTouchStart={event => { event.stopPropagation(); event.preventDefault(); onToggleThirdPerson(); }}
-        onClick={onToggleThirdPerson}
-        style={{
-          ...HUD_PILL_STYLE,
-          position: 'absolute', top: 14, left: 10,
-          pointerEvents: 'auto', cursor: 'pointer',
-        }}
-      >{thirdPerson ? '3RD PERSON' : '1ST PERSON'}</button>
 
       {/* Minecraft-style status row above the experience bar */}
       {mode === 'SURVIVAL' && (
