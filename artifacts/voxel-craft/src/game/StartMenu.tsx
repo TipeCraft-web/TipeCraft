@@ -689,16 +689,7 @@ export default function StartMenu(props: StartMenuProps) {
         position: 'absolute', inset: 0, zIndex: 100,
         backgroundImage: `linear-gradient(180deg, rgba(8,16,28,0.1) 0%, rgba(8,12,20,0.58) 100%), url(${startBackgroundUrl})`,
         backgroundSize: 'cover', backgroundPosition: 'center',
-        display: 'flex', alignItems: 'center', justifyContent: 'center',
-
-  return (
-    <div
-      data-no-look="1"
-      style={{
-        position: 'absolute', inset: 0, zIndex: 100,
-        backgroundImage: `linear-gradient(180deg, rgba(8,16,28,0.1) 0%, rgba(8,12,20,0.58) 100%), url(${startBackgroundUrl})`,
-        backgroundSize: 'cover', backgroundPosition: 'center',
-        display: 'flex', alignItems: 'center', justifyContent: 'center',
+        display: 'flex', alignItems: 'center', justifyContent: 'center',  
         flexDirection: 'column', color: '#fff', cursor: 'default',
         fontFamily: MENU_FONT, padding: 24, boxSizing: 'border-box',
       }}
