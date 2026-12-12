@@ -933,12 +933,21 @@ export default function Game() {
     updateSettings({ worldBorderEnabled: enabled });
   }, []);
 
-   const handleJoinWebWorld = useCallback(async (directCode?: string) => {
+     const handleJoinWebWorld = useCallback(async (directCode?: string) => {
     const code = (directCode ?? joiningCode).trim();
     if (!/^\d{6}$/.test(code)) {
       setMultiplayerStatus('Bitte gib einen sechsstelligen Code ein.');
       return;
     }
+
+    const validUser = await fetchCurrentUser();
+    if (!validUser || validUser.isBanned) {
+      setCurrentUser(null);
+      setMultiplayerStatus('Bitte melde dich zuerst mit deinem Account an.');
+      setMenuScreen('auth');
+      return;
+    }
+    setCurrentUser(validUser);
 
     setMultiplayerStatus('Verbinde mit der Web-Welt …');
     setMultiplayerRole('guest');
@@ -954,9 +963,26 @@ export default function Game() {
     const session = createMultiplayerSession();
     multiplayerSessionRef.current?.close();
     multiplayerSessionRef.current = session;
+
+    const failTimeout = window.setTimeout(() => {
+      if (awaitingHostWorldRef.current && multiplayerSessionRef.current === session) {
+        session.close();
+        multiplayerSessionRef.current = null;
+        multiplayerRoleRef.current = null;
+        awaitingHostWorldRef.current = false;
+        setAwaitingHostWorld(false);
+        setMultiplayerRole(null);
+        setWorldLoading(false);
+        setConnectedPlayerCount(0);
+        setMultiplayerStatus('Zeitüberschreitung beim Laden der Welt. Bitte erneut versuchen.');
+        setMenuScreen('multiplayer');
+      }
+    }, 12_000);
+
     try {
       await session.joinRoom(code);
     } catch (error) {
+      window.clearTimeout(failTimeout);
       session.close();
       multiplayerSessionRef.current = null;
       multiplayerRoleRef.current = null;
@@ -969,6 +995,7 @@ export default function Game() {
       setMenuScreen('multiplayer');
     }
   }, [createMultiplayerSession, joiningCode]);
+
 
   const canPlace    = useCallback((type: BlockType) => (countsRef.current[type] || 0) > 0, []);
 
