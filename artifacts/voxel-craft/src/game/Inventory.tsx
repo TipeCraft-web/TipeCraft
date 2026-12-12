@@ -293,15 +293,13 @@ export default function Inventory({
     }
   };
 
+  // FIX: heldItem wird jetzt in beiden Modi gesetzt (zweiter Klick hebt auf)
   const handleInventoryBlockInteract = (type: BlockType) => {
     if (mode === 'CREATIVE') {
       const added = addItems(inventorySlots, type, getMaxStackSize(type));
       updatePlayerInventory(added.slots);
-      setHeldItem(type);
-    } else {
-      const slot = inventorySlots.findIndex(stack => stack?.type === type);
-      if (slot >= 0) interactPlayerSlot(slot);
     }
+    setHeldItem(prev => (prev === type ? null : type));
   };
 
   const craftOutput = getCraftOutput(craftGrid);
@@ -395,6 +393,14 @@ export default function Inventory({
           return next;
         });
       }
+      return;
+    }
+
+    // FIX: Items aus den Inventar-Slots ins Crafting-Feld ziehen
+    const rawInv = event.dataTransfer.getData('application/x-inventory-slot');
+    if (rawInv !== '') {
+      const stackType = inventorySlots[Number(rawInv)]?.type;
+      if (stackType) placeInCraftSlot(stackType, slot);
       return;
     }
 
@@ -584,7 +590,8 @@ export default function Inventory({
 
                   e.preventDefault();
                   e.stopPropagation();
-                  e.dataTransfer.dropEffect = 'copy';
+                  // FIX: dropEffect muss zum effectAllowed der Quelle passen
+                  e.dataTransfer.dropEffect = e.dataTransfer.effectAllowed === 'move' ? 'move' : 'copy';
                 }}
                 onDrop={e => handleDropOnCraftSlot(e, index)}
                 onClick={isTouch ? undefined : () => handleCraftSlotInteract(index)}
