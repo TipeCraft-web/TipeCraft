@@ -187,9 +187,10 @@ interface TextInputProps {
   autoFocus?: boolean;
   centered?: boolean;
   big?: boolean;
+  disabled?: boolean;
 }
 
-export function TextInput({ label, value, onChange, placeholder, maxLength, inputMode = 'text', onEnter, autoFocus, centered, big }: TextInputProps) {
+export function TextInput({ label, value, onChange, placeholder, maxLength, inputMode = 'text', onEnter, autoFocus, centered, big, disabled }: TextInputProps) {
   return (
     <input
       aria-label={label}
@@ -199,6 +200,7 @@ export function TextInput({ label, value, onChange, placeholder, maxLength, inpu
       autoCorrect="off"
       spellCheck={false}
       autoFocus={autoFocus}
+      disabled={disabled}
       inputMode={inputMode}
       maxLength={maxLength}
       placeholder={placeholder}

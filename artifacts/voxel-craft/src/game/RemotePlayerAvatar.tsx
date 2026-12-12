@@ -1,10 +1,12 @@
 import { useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
+import { Html } from '@react-three/drei';
 import * as THREE from 'three';
 import PlayerAvatar from './PlayerAvatar';
 
 export interface RemotePlayerSnapshot {
   playerId: string;
+  username: string;
   x: number;
   y: number;
   z: number;
@@ -46,6 +48,15 @@ export default function RemotePlayerAvatar({ player }: { player: RemotePlayerSna
   return (
     <group ref={groupRef} position={initialPosition}>
       <PlayerAvatar visible />
+      <Html position={[0, 2.2, 0]} center distanceFactor={12} style={{ pointerEvents: 'none' }}>
+        <span style={{
+          display: 'block', padding: '3px 7px', borderRadius: 4,
+          color: '#fff', background: 'rgba(0,0,0,0.72)',
+          border: '1px solid rgba(255,255,255,0.55)',
+          font: 'bold 12px "Courier New", monospace', whiteSpace: 'nowrap',
+          textShadow: '1px 1px 2px #000',
+        }}>{player.username}</span>
+      </Html>
     </group>
   );
 }

@@ -164,6 +164,10 @@ Das Projekt ist plattformübergreifend optimiert und läuft flüssig im Webbrows
 - [ ] Transparenz-Hinweis im Shop einbauen (*„Mindestens 25 %* der Einnahmen fliessen in Instandhaltung & Weiterentwicklung“* inkl. Schätzungs-Fussnote)
 - [ ] Lizenz ändern
 
+### Backend-Konfiguration für Accounts
+
+Für den API-Server müssen in Render `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`, `ADMIN_ACCOUNT_PASSWORD` und `JWT_SECRET` gesetzt sein. `ADMIN_ACCOUNT_PASSWORD` muss 12–72 Bytes lang sein; `JWT_SECRET` muss mindestens 32 Bytes lang und zufällig sein. Beim Start wird der Admin-Account `TipeCraft` angelegt bzw. aktualisiert. Multiplayer-Verbindungen und Admin-Commands werden serverseitig anhand der angemeldeten Account-Session autorisiert.
+
  
 ### 📄 Lizenz & Open Source Richtlinien
 Dieses Projekt ist **Open Source** unter der **Creative Commons Attribution-NonCommercial-ShareAlike (CC BY-NC-SA)** Lizenz. Das Spiel ist und bleibt zu 100% kostenlos und komplett werbefrei! Jede kommerzielle Nutzung ist verboten.

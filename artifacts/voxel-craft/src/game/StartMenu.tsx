@@ -5,6 +5,8 @@ import GameOptionsPanel from './GameOptionsPanel';
 import { Btn, BtnRow, MENU_FONT, MenuStyles, Notice, Panel, SectionLabel, TextInput, tapProps } from './MenuUI';
 import { formatLastPlayed, suggestWorldName, type SavedWorldMeta } from './worldStorage';
 import type { MultiplayerRole } from './multiplayer';
+import AccountPanel from './AccountPanel';
+import type { AuthAccount } from './account';
 import type { WorldType } from './worldGen';
 
 export type MenuScreen = 'title' | 'worlds' | 'create' | 'multiplayer' | 'options' | 'links';
@@ -51,6 +53,11 @@ interface StartMenuProps {
   multiplayerRole: MultiplayerRole | null;
   multiplayerCode: string;
 
+  account: AuthAccount | null;
+  accountToken: string | null;
+  onAuthenticated: (account: AuthAccount, token: string) => void;
+  onLogout: () => void;
+
   options: OptionsProps;
 }
 
@@ -96,6 +103,7 @@ export default function StartMenu(props: StartMenuProps) {
     worlds, worldListState, selectedWorldId, onSelectWorld, onPlayWorld, onHostWorld,
     onCreateWorld, onRenameWorld, onDeleteWorld, onExportWorld, onImportFile, worldMessage,
     joiningCode, onJoiningCodeChange, onJoin, multiplayerStatus, multiplayerRole, multiplayerCode,
+    account, accountToken, onAuthenticated, onLogout,
     options,
   } = props;
 
@@ -151,11 +159,12 @@ export default function StartMenu(props: StartMenuProps) {
     <>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10, width: 'min(270px, 84vw)' }}>
         <Btn size="lg" variant="plain" label="SINGLEPLAYER" onAction={go('worlds')} />
-        <Btn size="lg" variant="primary" label="24/7 SERVER" onAction={joinOfficialServer} />
-        <Btn size="lg" variant="plain" label="MULTIPLAYER" onAction={go('multiplayer')} />
+        <Btn size="lg" variant="primary" label="24/7 SERVER" disabled={!account} onAction={joinOfficialServer} />
+        <Btn size="lg" variant="plain" label="MULTIPLAYER" disabled={!account} onAction={go('multiplayer')} />
         <Btn size="lg" variant="plain" label="OPTIONS" onAction={go('options')} style={{ borderColor: '#d7d7d7' }} />
         <Btn size="lg" variant="plain" label="VERLINKUNGEN" onAction={go('links')} style={{ borderColor: '#d7d7d7' }} />
       </div>
+      {!account && <div role="status" style={{ marginTop: 10, fontSize: 11, color: '#ffe0a6', textShadow: '1px 1px 0 #000' }}>Bitte anmelden für Multiplayer.</div>}
       <div style={{ marginTop: 30, fontSize: 11, color: 'rgba(255,255,255,0.84)', textShadow: '1px 1px 0 #000', lineHeight: 2, textAlign: 'center' }}>
         WASD — Bewegen &nbsp;|&nbsp; SPACE — Springen &nbsp;|&nbsp; SHIFT — Runter fliegen<br />
         LMB — Abbauen &nbsp;|&nbsp; RMB — Platzieren / Truhe öffnen &nbsp;|&nbsp; 1–9 — Hotbar
@@ -228,7 +237,7 @@ export default function StartMenu(props: StartMenuProps) {
           <BtnRow>
             <Btn label="SPIELEN" variant="primary" disabled={!selected} onAction={() => selected && onPlayWorld(selected.id)} />
             <Btn label="NEUE WELT" onAction={go('create')} />
-            <Btn label="ALS WEB-WELT HOSTEN" variant="info" size="sm" disabled={!selected} onAction={() => selected && onHostWorld(selected.id)} />
+            <Btn label="ALS WEB-WELT HOSTEN" variant="info" size="sm" disabled={!selected || !account} onAction={() => selected && account && onHostWorld(selected.id)} />
             <Btn label="UMBENENNEN" size="sm" disabled={!selected} onAction={() => { if (selected) { setRenameValue(selected.name); setPanelMode('rename'); } }} />
             <Btn label="EXPORTIEREN" size="sm" disabled={!selected} onAction={() => selected && onExportWorld(selected.id)} />
             <Btn label="LÖSCHEN" size="sm" variant="danger" disabled={!selected} onAction={() => setPanelMode('delete')} />
@@ -298,7 +307,7 @@ export default function StartMenu(props: StartMenuProps) {
         <Btn label="ZURÜCK" onAction={go('worlds')} />
         <Btn label="WELT ERSTELLEN" variant="primary" onAction={() => onCreateWorld(form, false)} />
       </BtnRow>
-      <Btn label="ALS WEB-WELT ERSTELLEN" variant="info" onAction={() => onCreateWorld(form, true)} style={{ width: '100%', marginTop: 10 }} />
+      <Btn label="ALS WEB-WELT ERSTELLEN" variant="info" disabled={!account} onAction={() => account && onCreateWorld(form, true)} style={{ width: '100%', marginTop: 10 }} />
       <div style={{ marginTop: 5, color: '#d5e8cd', fontSize: 10, lineHeight: 1.4, textAlign: 'center' }}>
         Weltberechnung auf deinem PC · 6-stelliger Beitrittscode
       </div>
@@ -314,19 +323,21 @@ export default function StartMenu(props: StartMenuProps) {
       <Btn
         label="24/7 SERVER BEITRETEN"
         variant="primary"
+        disabled={!account}
         onAction={joinOfficialServer}
         style={{ width: '100%', marginBottom: 14 }}
       />
       <div style={{ fontSize: 12, lineHeight: 1.5, color: '#ddd', textAlign: 'center', marginBottom: 12 }}>
         Oder gib den sechsstelligen Code einer privaten Web-Welt ein:
       </div>
-      <TextInput label="Sechsstelliger Web-Welt-Code" value={joiningCode} inputMode="numeric" centered big
+      <TextInput label="Sechsstelliger Web-Welt-Code" value={joiningCode} inputMode="numeric" centered big disabled={!account}
         onChange={value => onJoiningCodeChange(value.replace(/\D/g, '').slice(0, 6))}
-        onEnter={() => { if (joiningCode.length === 6) onJoin(); }} />
+        onEnter={() => { if (account && joiningCode.length === 6) onJoin(); }} />
       <BtnRow style={{ marginTop: 14 }}>
         <Btn label="ZURÜCK" onAction={go('title')} />
-        <Btn label="BEITRETEN" variant="primary" disabled={joiningCode.length !== 6} onAction={() => onJoin()} />
+        <Btn label="BEITRETEN" variant="primary" disabled={!account || joiningCode.length !== 6} onAction={() => account && onJoin()} />
       </BtnRow>
+      {!account && <Notice tone="warn" style={{ marginTop: 12, textAlign: 'center' }}>Bitte anmelden für Multiplayer.</Notice>}
       <div style={{ marginTop: 14, fontSize: 11, lineHeight: 1.5, color: '#bbb', textAlign: 'center' }}>
         Eigene Welt hosten: Singleplayer → Welt wählen → „Als Web-Welt hosten“.
       </div>
@@ -384,6 +395,12 @@ export default function StartMenu(props: StartMenuProps) {
         : (
           <GameOptionsPanel {...options} onBack={go('title')} />
         )}
+      <AccountPanel
+        account={account}
+        token={accountToken}
+        onAuthenticated={onAuthenticated}
+        onLogout={onLogout}
+      />
     </div>
   );
 }
