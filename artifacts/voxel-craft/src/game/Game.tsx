@@ -1420,7 +1420,7 @@ onAuthChange={setCurrentUser}
       {/* ── 3D Canvas ────────────────────────────────────────── */}
       <KeyboardControls map={KEY_MAP}>
         <Canvas
-          frameloop={gamePaused || (!started && !worldLoading) ? 'never' : 'always'}
+          frameloop={gamePaused ? 'never' : 'always'}
           shadows={settings.shadows}
           dpr={renderRatio}
           camera={{ fov: settings.fov, near: 0.05, far: Math.max(220, viewDistance * 16 + 64) }}
