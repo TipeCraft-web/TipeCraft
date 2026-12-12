@@ -116,6 +116,13 @@ interface UIState {
   counts:       Record<number, number>;
 }
 
+export interface DebugTargetBlock {
+  x: number;
+  y: number;
+  z: number;
+  blockType: BlockType;
+}
+
 export default function Game() {
   const [optionsOpen,    setOptionsOpen    ] = useState(false);
   const settings = useSettings();
@@ -175,14 +182,20 @@ export default function Game() {
 
   useEffect(() => {
     const onDebugToggle = (event: KeyboardEvent) => {
-      if (event.code !== 'F3' || event.repeat || !started || dead) return;
+      if ((event.code !== 'F3' && event.code !== 'KeyD') || event.repeat || !started || dead) return;
+      const activeElement = document.activeElement;
+      const isTyping = activeElement instanceof HTMLElement && (
+        activeElement.isContentEditable ||
+        ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeElement.tagName)
+      );
+      if (isTyping || (event.code === 'KeyD' && chatOpen)) return;
       event.preventDefault();
       event.stopPropagation();
       updateSettings({ showStats: !getSettings().showStats });
     };
-    window.addEventListener('keydown', onDebugToggle);
-    return () => window.removeEventListener('keydown', onDebugToggle);
-  }, [started, dead]);
+    window.addEventListener('keydown', onDebugToggle, true);
+    return () => window.removeEventListener('keydown', onDebugToggle, true);
+  }, [started, dead, chatOpen]);
 
   useEffect(() => {
     const storedToken = window.localStorage.getItem(ACCOUNT_TOKEN_STORAGE_KEY);
@@ -223,6 +236,7 @@ export default function Game() {
   });
   const touchRef       = useRef<TouchState>(createTouchState());
   const playerPosRef   = useRef(new THREE.Vector3(8, 30, 8));
+  const debugTargetRef = useRef<DebugTargetBlock | null>(null);
   const currentWorldIdRef = useRef<string | null>(null);
   const worldSessionRef = useRef(0);
   const saveChainRef = useRef<Promise<void>>(Promise.resolve());
@@ -1512,6 +1526,9 @@ export default function Game() {
               playerPosRef={playerPosRef}
               dayTimeRef={dayTimeRef}
               entityCount={remotePlayers.length + drops.length + 1}
+              targetBlockRef={debugTargetRef}
+              multiplayerSessionRef={multiplayerSessionRef}
+              worldSeed={worldManager.getSeed()}
             />
           )}
           {fogEnabled && <fog attach="fog" args={['#9dcde8', Math.max(16, viewDistance * 16 - 64), viewDistance * 16 + 16]} />}
@@ -1564,6 +1581,7 @@ export default function Game() {
                 respawnTrigger={respawnTrigger}
                 tpRef={tpRef}
                 pendingMobDamageRef={pendingMobDamageRef}
+                debugTargetRef={debugTargetRef}
                 thirdPerson={thirdPerson}
               />
             </>

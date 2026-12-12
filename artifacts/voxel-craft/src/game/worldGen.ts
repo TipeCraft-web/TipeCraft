@@ -749,6 +749,10 @@ class WorldManager {
     seedWorldNoise(this.seed);
   }
 
+  getSeed(): number {
+    return this.seed;
+  }
+
   resetWorld(worldType: WorldType, seed = createWorldSeed()): void {
     this.worldType = worldType;
     this.seed = seed >>> 0;

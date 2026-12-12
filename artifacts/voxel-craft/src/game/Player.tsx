@@ -17,6 +17,7 @@ import { getMasterGain, playBlockBreakSound, primeBlockAudio } from './blockSoun
 import { getSettings } from './settings';
 import { getAtlas } from './textures';
 import PlayerAvatar from './PlayerAvatar';
+import type { DebugTargetBlock } from './Game';
 
 const SPEED              = 5;
 const CREATIVE_SPEED     = 8;
@@ -64,6 +65,7 @@ interface PlayerProps {
   respawnTrigger?: number;
   tpRef:           React.MutableRefObject<{ x: number; y: number; z: number } | null>;
   pendingMobDamageRef: React.MutableRefObject<number>;
+  debugTargetRef: React.MutableRefObject<DebugTargetBlock | null>;
 }
 
 function collidesAt(pos: THREE.Vector3): boolean {
@@ -165,6 +167,7 @@ export default function Player({
   worldBorderEnabled = true,
   thirdPerson = false,
   isDead = false, respawnTrigger = 0, tpRef, pendingMobDamageRef,
+  debugTargetRef,
 }: PlayerProps) {
   const { camera, gl } = useThree();
   const [, getKeys] = useKeyboardControls<Controls>();
@@ -617,10 +620,18 @@ export default function Player({
     const doPlace = rmbDown.current || t.doPlace;
     if (!doBreak || curMode !== 'SURVIVAL') breakingRef.current.active = false;
 
-    if (locked || doBreak || doPlace) {
+    if (locked || doBreak || doPlace || getSettings().showStats) {
       camera.getWorldDirection(dir3.current);
       const reach = curMode === 'CREATIVE' ? MAX_REACH_CREATIVE : MAX_REACH_SURVIVAL;
       const ray   = castRay(eyePos.current, dir3.current, reach);
+      debugTargetRef.current = ray.hit && ray.hitPos
+        ? {
+          x: ray.hitPos.x,
+          y: ray.hitPos.y,
+          z: ray.hitPos.z,
+          blockType: worldManager.getBlock(ray.hitPos.x, ray.hitPos.y, ray.hitPos.z),
+        }
+        : null;
 
       const mobHit = doBreak
         ? raycastMobs(eyePos.current.x, eyePos.current.y, eyePos.current.z, dir3.current.x, dir3.current.y, dir3.current.z, reach)
@@ -707,6 +718,7 @@ export default function Player({
             }
           }
         } else {
+          debugTargetRef.current = null;
           breakPos.current = null; breakStart.current = 0;
           breakingRef.current.active = false;
         }
