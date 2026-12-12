@@ -38,7 +38,6 @@ import {
   type WorldInitMessage,
 } from './multiplayer';
 import RemotePlayerAvatar, { type RemotePlayerSnapshot } from './RemotePlayerAvatar';
-import { fetchCurrentUser, getCachedUser, type AuthUser } from './auth';
 import StartupSplash from './StartupSplash';
 
 export enum Controls {
@@ -127,10 +126,6 @@ export default function Game() {
   const [saveMessage, setSaveMessage] = useState('');
   const [exporting, setExporting] = useState(false);
   const [joiningCode, setJoiningCode] = useState('');
-    const [currentUser, setCurrentUser] = useState<AuthUser | null>(() => getCachedUser());
-  useEffect(() => {
-    void fetchCurrentUser().then(user => setCurrentUser(user));
-  }, []);
   const [multiplayerStatus, setMultiplayerStatus] = useState('');
   const [multiplayerRole, setMultiplayerRole] = useState<MultiplayerRole | null>(null);
   const [multiplayerCode, setMultiplayerCode] = useState('');
@@ -268,21 +263,16 @@ export default function Game() {
       counts: {},
       pos: spawn,
     }));
-       awaitingHostWorldRef.current = false;
+    awaitingHostWorldRef.current = false;
     setAwaitingHostWorld(false);
     setWorldLoadProgress(1);
-    setWorldLoading(false);
+    setWorldLoading(true);
     setStarted(false);
     setDead(false);
     setGamePaused(false);
     setMultiplayerStatus('Welt empfangen. Chunks werden lokal geladen …');
     setWorldRevision(revision => revision + 1);
-    window.setTimeout(() => {
-      setWorldLoading(true);
-    }, 50);
   }, []);
-
-      
 
   const handleMultiplayerData = useCallback((message: MultiplayerGameMessage) => {
     if (message.type === 'world-init') {
@@ -318,30 +308,24 @@ export default function Game() {
       }
       return;
     }
-        if (message.type === 'player-state') {
+    if (message.type === 'player-state') {
       if (!message.playerId || message.playerId === multiplayerSessionRef.current?.localPlayerId ||
           ![message.x, message.y, message.z, message.yaw].every(Number.isFinite) ||
           Math.abs(message.x) > 1_048_576 || Math.abs(message.z) > 1_048_576) return;
-      const id = message.playerId;
+      const player: RemotePlayerSnapshot = {
+        playerId: message.playerId,
+        x: message.x,
+        y: message.y,
+        z: message.z,
+        yaw: message.yaw,
+      };
       setRemotePlayers(previous => {
-        const existing = previous.find(p => p.playerId === id);
-        const updated: RemotePlayerSnapshot = {
-          playerId: id,
-          x: message.x,
-          y: message.y,
-          z: message.z,
-          yaw: message.yaw,
-          username: message.username ?? existing?.username,
-          isAdmin: message.isAdmin ?? existing?.isAdmin,
-        };
-        return existing
-          ? previous.map(p => (p.playerId === id ? updated : p))
-          : [...previous, updated];
+        const next = previous.filter(entry => entry.playerId !== player.playerId);
+        next.push(player);
+        return next;
       });
     }
-
-}, [handleWorldInit]);
-
+  }, [handleWorldInit]);
 
   const createMultiplayerSession = useCallback(() => new MultiplayerSession({
     onRoomCreated: code => {
@@ -385,9 +369,9 @@ export default function Game() {
         : previous.filter(player => player.playerId !== peerId));
     },
     onData: (_peerId, message) => handleMultiplayerData(message),
-        onError: message => {
+    onError: message => {
       setMultiplayerStatus(message);
-      if (multiplayerRoleRef.current === 'guest') {
+      if (multiplayerRoleRef.current === 'guest' && awaitingHostWorldRef.current) {
         awaitingHostWorldRef.current = false;
         setAwaitingHostWorld(false);
         multiplayerSessionRef.current?.close();
@@ -399,7 +383,7 @@ export default function Game() {
       }
     },
     onRoomClosed: reason => {
-      const wasInGame = started;
+      const wasWaitingForWorld = awaitingHostWorldRef.current;
       multiplayerSessionRef.current?.close();
       multiplayerSessionRef.current = null;
       multiplayerRoleRef.current = null;
@@ -410,12 +394,11 @@ export default function Game() {
       awaitingHostWorldRef.current = false;
       setAwaitingHostWorld(false);
       setMultiplayerStatus(reason);
-      if (!wasInGame) {
+      if (wasWaitingForWorld) {
         setWorldLoading(false);
         setMenuScreen('multiplayer');
       }
     },
-
   }), [handleMultiplayerData]);
 
   // ── Welten im Browser speichern ──────────────────────────────────────────
@@ -933,21 +916,12 @@ export default function Game() {
     updateSettings({ worldBorderEnabled: enabled });
   }, []);
 
-     const handleJoinWebWorld = useCallback(async (directCode?: string) => {
+   const handleJoinWebWorld = useCallback(async (directCode?: string) => {
     const code = (directCode ?? joiningCode).trim();
     if (!/^\d{6}$/.test(code)) {
       setMultiplayerStatus('Bitte gib einen sechsstelligen Code ein.');
       return;
     }
-
-    const validUser = await fetchCurrentUser();
-    if (!validUser || validUser.isBanned) {
-      setCurrentUser(null);
-      setMultiplayerStatus('Bitte melde dich zuerst mit deinem Account an.');
-      setMenuScreen('auth');
-      return;
-    }
-    setCurrentUser(validUser);
 
     setMultiplayerStatus('Verbinde mit der Web-Welt …');
     setMultiplayerRole('guest');
@@ -963,26 +937,9 @@ export default function Game() {
     const session = createMultiplayerSession();
     multiplayerSessionRef.current?.close();
     multiplayerSessionRef.current = session;
-
-    const failTimeout = window.setTimeout(() => {
-      if (awaitingHostWorldRef.current && multiplayerSessionRef.current === session) {
-        session.close();
-        multiplayerSessionRef.current = null;
-        multiplayerRoleRef.current = null;
-        awaitingHostWorldRef.current = false;
-        setAwaitingHostWorld(false);
-        setMultiplayerRole(null);
-        setWorldLoading(false);
-        setConnectedPlayerCount(0);
-        setMultiplayerStatus('Zeitüberschreitung beim Laden der Welt. Bitte erneut versuchen.');
-        setMenuScreen('multiplayer');
-      }
-    }, 12_000);
-
     try {
       await session.joinRoom(code);
     } catch (error) {
-      window.clearTimeout(failTimeout);
       session.close();
       multiplayerSessionRef.current = null;
       multiplayerRoleRef.current = null;
@@ -995,7 +952,6 @@ export default function Game() {
       setMenuScreen('multiplayer');
     }
   }, [createMultiplayerSession, joiningCode]);
-
 
   const canPlace    = useCallback((type: BlockType) => (countsRef.current[type] || 0) > 0, []);
 
@@ -1180,9 +1136,6 @@ export default function Game() {
           multiplayerStatus={multiplayerStatus}
           multiplayerRole={multiplayerRole}
           multiplayerCode={multiplayerCode}
-          currentUser={currentUser}
-onAuthChange={setCurrentUser}
-
           options={optionsProps}
         />
       )}
@@ -1260,8 +1213,6 @@ onAuthChange={setCurrentUser}
           commandsEnabled={!survivalRulesLocked}
           open={chatOpen}
           onOpenChange={setChatOpen}
-          playerName={currentUser?.username}
-
         />
       )}
       {started && !gamePaused && !worldBorderEnabled && (
@@ -1419,7 +1370,7 @@ onAuthChange={setCurrentUser}
       {/* ── 3D Canvas ────────────────────────────────────────── */}
       <KeyboardControls map={KEY_MAP}>
         <Canvas
-          frameloop={gamePaused ? 'never' : 'always'}
+          frameloop={gamePaused || (!started && !worldLoading) ? 'never' : 'always'}
           shadows={settings.shadows}
           dpr={renderRatio}
           camera={{ fov: settings.fov, near: 0.05, far: Math.max(220, viewDistance * 16 + 64) }}
@@ -1436,16 +1387,17 @@ onAuthChange={setCurrentUser}
           {fogEnabled && <fog attach="fog" args={['#9dcde8', Math.max(16, viewDistance * 16 - 64), viewDistance * 16 + 16]} />}
 
           <DayNight playerPosRef={playerPosRef} dayTimeRef={dayTimeRef} />
-          <World
-            playerChunkRef={playerChunkRef}
-            viewDistance={viewDistance}
-            breakingRef={breakingRef}
-            worldRevision={worldRevision}
-            isWorldLoading={worldLoading}
-            onWorldLoadProgress={handleWorldLoadProgress}
-            onWorldReady={handleWorldReady}
-          />
-
+          {!awaitingHostWorld && (
+            <World
+              playerChunkRef={playerChunkRef}
+              viewDistance={viewDistance}
+              breakingRef={breakingRef}
+              worldRevision={worldRevision}
+              isWorldLoading={worldLoading}
+              onWorldLoadProgress={handleWorldLoadProgress}
+              onWorldReady={handleWorldReady}
+            />
+          )}
           <WorldBorderVisual enabled={worldBorderEnabled} playerPosRef={playerPosRef} />
           <ItemDrops drops={drops} playerPosRef={playerPosRef} onCollect={onCollectDrop} />
           <Animals />

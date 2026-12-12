@@ -2,7 +2,6 @@ import app from "./app";
 import { logger } from "./lib/logger";
 import { createServer } from "node:http";
 import { attachMultiplayerSignaling } from "./lib/multiplayerSignaling";
-import { ensureAuthStoreReady, handleAuthAndAdminHttp } from "./lib/authStore";
 
 const rawPort = process.env["PORT"];
 
@@ -18,19 +17,8 @@ if (Number.isNaN(port) || port <= 0) {
   throw new Error(`Invalid PORT value: "${rawPort}"`);
 }
 
-const server = createServer((req, res) => {
-  void handleAuthAndAdminHttp(req, res).then((handled) => {
-    if (!handled) {
-      app(req, res);
-    }
-  });
-});
-
+const server = createServer(app);
 const signalingServer = attachMultiplayerSignaling(server);
-
-void ensureAuthStoreReady().catch((err) => {
-  logger.error({ err }, "AuthStore Initialisierung fehlgeschlagen");
-});
 
 server.listen(port, () => {
   logger.info({ port }, "Server listening");

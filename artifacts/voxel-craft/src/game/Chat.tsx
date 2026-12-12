@@ -1,7 +1,7 @@
+
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { worldManager, SEA_LEVEL, WORLD_MAX_Y } from './worldGen';
 import { activeMultiplayerSession, type MultiplayerGameMessage } from './multiplayer';
-import { getCachedUser } from './auth';
 
 interface Message { text: string; color: string; ts: number; }
 
@@ -18,8 +18,6 @@ interface Props {
 
 const HELP = [
   '/tp <x> <y> <z>  — Teleport',
-  '/rtp              — Zufälliger Teleport',
-  '/spawn            — Zurück zum Spawn',
   '/time day         — Tag setzen',
   '/time night       — Nacht setzen',
   '/weather clear    — Sonne',
@@ -27,6 +25,8 @@ const HELP = [
   '/weather toggle   — Wetter wechseln',
   '/gamemode c|s     — Modus wechseln',
   '/clear            — Chat leeren',
+  '/rtp              — Zufälliger Teleport',
+
 ];
 
 export default function Chat({
@@ -60,10 +60,8 @@ export default function Chat({
     const onIncomingChat = (e: Event) => {
       const msg = (e as CustomEvent<MultiplayerGameMessage>).detail;
       if (msg.type === 'chat') {
-        const baseName = msg.sender || (msg.playerId ? `Spieler ${msg.playerId.slice(0, 4)}` : 'Spieler');
-        const label = msg.isAdmin ? `[ADMIN] ${baseName}` : baseName;
-        const color = msg.sender === 'Server' ? '#ffd166' : msg.isAdmin ? '#ffe082' : '#88ddff';
-        addMsg(`[${label}] ${msg.text}`, color);
+        const label = msg.sender || (msg.playerId ? `Spieler ${msg.playerId.slice(0, 4)}` : 'Spieler');
+        addMsg(`[${label}] ${msg.text}`, msg.sender === 'Server' ? '#ffd166' : '#88ddff');
       }
     };
     window.addEventListener('tipecraft-chat', onIncomingChat);
@@ -73,45 +71,14 @@ export default function Chat({
   const runCommand = useCallback((raw: string) => {
     const parts = raw.trim().split(/\s+/);
     const cmd   = parts[0].toLowerCase();
-    const cached = getCachedUser();
-    const effectiveName = playerName || cached?.username;
 
-    // Versteckte Admin-Befehle (werden direkt an den Server geschickt, ohne Passwort)
-    if (cmd === '/spawnprotection' || cmd === '/kick' || cmd === '/ban' || cmd === '/list') {
+    // Versteckter Admin-Befehl (taucht nicht in /help auf)
+    if (cmd === '/spawnprotection') {
       if (!activeMultiplayerSession) {
         addMsg('Dieser Befehl funktioniert nur auf dem Server.', '#ff6666');
         return;
       }
-      activeMultiplayerSession.sendChat(raw.trim(), effectiveName);
-      return;
-    }
-
-    if (cmd === '/spawn') {
-      tpRef.current = { x: 8, y: 120, z: 8 };
-      addMsg('✓ Zurück zum Spawn teleportiert!', '#5cb85c');
-      return;
-    }
-
-    if (cmd === '/rtp') {
-      let found = false;
-      for (let attempt = 0; attempt < 25; attempt++) {
-        const rx = Math.floor((Math.random() - 0.5) * 4000);
-        const rz = Math.floor((Math.random() - 0.5) * 4000);
-        worldManager.getOrGenerateChunk(Math.floor(rx / 16), Math.floor(rz / 16));
-        for (let y = WORLD_MAX_Y - 2; y >= SEA_LEVEL; y--) {
-          const block = worldManager.getBlock(rx, y, rz);
-          if (block !== 0 && block !== 8 && block !== 9) {
-            tpRef.current = { x: rx + 0.5, y: y + 2, z: rz + 0.5 };
-            addMsg(`🎲 Zufällig teleportiert zu ${rx} ${y + 2} ${rz}`, '#5cb85c');
-            found = true;
-            break;
-          }
-        }
-        if (found) break;
-      }
-      if (!found) {
-        addMsg('Kein sicherer Landeplatz gefunden – bitte nochmal /rtp versuchen.', '#ff8888');
-      }
+      activeMultiplayerSession.sendChat(raw.trim(), playerName);
       return;
     }
 
@@ -125,6 +92,27 @@ export default function Chat({
       if (isNaN(x) || isNaN(y) || isNaN(z)) { addMsg('Fehler: /tp <x> <y> <z>', '#ff6666'); return; }
       tpRef.current = { x, y, z };
       addMsg(`✓ Teleportiert zu ${x} ${y} ${z}`, '#5cb85c');
+    } else if (cmd === '/rtp') {
+  let found = false;
+  for (let attempt = 0; attempt < 25; attempt++) {
+    const rx = Math.floor((Math.random() - 0.5) * 4000); // Bereich -2000 bis +2000
+    const rz = Math.floor((Math.random() - 0.5) * 4000);
+    worldManager.getOrGenerateChunk(Math.floor(rx / 16), Math.floor(rz / 16));
+    for (let y = WORLD_MAX_Y - 2; y >= SEA_LEVEL; y--) {
+      const block = worldManager.getBlock(rx, y, rz);
+      // 0 = AIR, 8/9 = WATER (je nach blocks.ts; sicherheitshalber nur über SEA_LEVEL landen)
+      if (block !== 0 && block !== 8 && block !== 9) {
+        tpRef.current = { x: rx + 0.5, y: y + 2, z: rz + 0.5 };
+        addMsg(`🎲 Zufällig teleportiert zu ${rx} ${y + 2} ${rz}`, '#5cb85c');
+        found = true;
+        break;
+      }
+    }
+    if (found) break;
+  }
+  if (!found) {
+    addMsg('Kein sicherer Landeplatz gefunden – bitte nochmal /rtp versuchen.', '#ff8888');
+  }  
     } else if (cmd === '/time') {
       const t = parts[1]?.toLowerCase();
       if (t === 'day' || t === 'tag') {
@@ -181,11 +169,9 @@ export default function Chat({
     if (txt.startsWith('/')) {
       runCommand(txt);
     } else {
-      const cached = getCachedUser();
-      const baseName = playerName || cached?.username || 'Du';
-      const label = cached?.isAdmin ? `[ADMIN] ${baseName}` : baseName;
-      addMsg(`[${label}] ${txt}`, cached?.isAdmin ? '#ffe082' : '#e0e0e0');
-      activeMultiplayerSession?.sendChat(txt, baseName);
+      const label = playerName || 'Du';
+      addMsg(`[${label}] ${txt}`, '#e0e0e0');
+      activeMultiplayerSession?.sendChat(txt, playerName);
     }
     setInput('');
     onOpenChange(false);
@@ -223,6 +209,7 @@ export default function Chat({
       pointerEvents: open ? 'auto' : 'none',
       fontFamily: '"Courier New", monospace',
       maxWidth: 420,
+      filter: 'grayscale(1)',
     }}>
       {/* Message list */}
       <div ref={listRef} style={{
@@ -248,7 +235,7 @@ export default function Chat({
         })}
       </div>
 
-     {/* Input */}
+      {/* Input */}
       {open && (
         <div style={{ display: 'flex', gap: 4, pointerEvents: 'auto' }}>
           <input
@@ -287,4 +274,3 @@ export default function Chat({
     </div>
   );
 }
-
