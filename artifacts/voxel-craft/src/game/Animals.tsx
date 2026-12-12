@@ -86,12 +86,15 @@ export function raycastAnimals(
   return best;
 }
 
-export function damageAnimal(id: number, amount: number): boolean {
+export function damageAnimal(id: number, amount: number): AnimalType | null {
   const animal = animals.find(candidate => candidate.id === id);
-  if (!animal || animal.dead) return false;
+  if (!animal || animal.dead) return null;
   animal.health = Math.max(0, animal.health - amount);
-  if (animal.health === 0) animal.dead = true;
-  return true;
+  if (animal.health === 0) {
+    animal.dead = true;
+    return animal.type;
+  }
+  return null;
 }
 
 function rayBoxDistance(

@@ -236,7 +236,7 @@ export default function TouchControls({ stateRef, creativeMode = false }: Props)
           }} />
         </div>
 
-        {/* Jump and flying controls. Block actions use screen taps/presses. */}
+        {/* Jump, flying, and use controls. */}
         <div
           data-touch-btn="1"
           style={{
@@ -258,6 +258,7 @@ export default function TouchControls({ stateRef, creativeMode = false }: Props)
             }}
           >↑ Jump</div>
           <div {...makeBtn('↓ Fly Dn', 'flyDown', '#9966ff')} />
+          <div {...makeBtn('USE', 'doPlace', '#52a84f')} />
         </div>
       </div>
 

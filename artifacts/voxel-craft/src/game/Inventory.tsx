@@ -20,9 +20,10 @@ function colorStr(t: BlockType): string {
   return `rgb(${Math.round(c[0] * 255)},${Math.round(c[1] * 255)},${Math.round(c[2] * 255)})`;
 }
 
-type Cat = 'all' | 'natural' | 'stone' | 'wood' | 'ores' | 'building' | 'color' | 'special' | 'tools';
+type Cat = 'all' | 'natural' | 'stone' | 'wood' | 'ores' | 'building' | 'color' | 'special' | 'tools' | 'food';
 
 function getBlockCat(t: BlockType): Cat {
+  if (t >= BlockType.RAW_BEEF && t <= BlockType.BAKED_POTATO) return 'food';
   if (t >= BlockType.STICK && t <= BlockType.DIAMOND_SWORD) return 'tools';
   if (t >= 1 && t <= 14) return 'natural';
   if (t >= 15 && t <= 34) return 'stone';
@@ -35,7 +36,7 @@ function getBlockCat(t: BlockType): Cat {
 }
 
 const ALL_BLOCKS: BlockType[] = Array.from(
-  { length: BlockType.DIAMOND_SWORD },
+  { length: BlockType.BAKED_POTATO },
   (_, i) => i + 1
 ) as BlockType[];
 
@@ -49,6 +50,7 @@ const CATS: { key: Cat; label: string }[] = [
   { key: 'building', label: 'Building' },
   { key: 'special', label: 'Special' },
   { key: 'tools', label: 'Tools & items' },
+  { key: 'food', label: 'Food' },
 ];
 
 export function blockSwatch(type: BlockType, size: number): React.CSSProperties {

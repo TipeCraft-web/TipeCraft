@@ -12,6 +12,7 @@ export interface RemotePlayerSnapshot {
   y: number;
   z: number;
   yaw: number;
+  mode?: 'CREATIVE' | 'SURVIVAL';
 }
 
 export default function RemotePlayerAvatar({ player }: { player: RemotePlayerSnapshot }) {

@@ -18,6 +18,9 @@ import { getSettings } from './settings';
 import { getAtlas } from './textures';
 import PlayerAvatar from './PlayerAvatar';
 import type { DebugTargetBlock } from './Game';
+import type { RemotePlayerSnapshot } from './RemotePlayerAvatar';
+import { advanceHunger, applyNaturalRegeneration, damageHealth, eatFood, getFallDamage, isFood } from './survivalSystem';
+import { playDamageFeedback, playEatingSound } from './survivalAudio';
 
 const SPEED              = 5;
 const CREATIVE_SPEED     = 8;
@@ -40,10 +43,13 @@ const DROWN_TICK_SEC     = 1.0;
 
 interface PlayerProps {
   mode:           'CREATIVE' | 'SURVIVAL';
+  healthValue: number;
+  hungerValue: number;
+  saturationValue: number;
   setMode:        (m: 'CREATIVE' | 'SURVIVAL') => void;
   playerChunkRef: React.MutableRefObject<{ x: number; z: number }>;
   onStateChange:  (s: {
-    health: number; hunger: number;
+    health: number; hunger: number; saturation: number;
     hotbar: BlockType[]; selectedSlot: number;
     pos: THREE.Vector3;
     yaw: number;
@@ -66,6 +72,11 @@ interface PlayerProps {
   tpRef:           React.MutableRefObject<{ x: number; y: number; z: number } | null>;
   pendingMobDamageRef: React.MutableRefObject<number>;
   debugTargetRef: React.MutableRefObject<DebugTargetBlock | null>;
+  onDamage: (cause: string) => void;
+  onConsumeFood: (type: BlockType) => boolean;
+  remotePlayers: RemotePlayerSnapshot[];
+  pvpEnabled: boolean;
+  onPlayerAttack: (targetPlayerId: string) => void;
 }
 
 function collidesAt(pos: THREE.Vector3): boolean {
@@ -115,6 +126,26 @@ function castRay(origin: THREE.Vector3, dir: THREE.Vector3, maxD: number) {
   return { hit:false, hitPos:null, prevPos:null, normal:null, dist:maxD };
 }
 
+function raycastRemotePlayers(
+  origin: THREE.Vector3,
+  direction: THREE.Vector3,
+  players: RemotePlayerSnapshot[],
+  maxDistance: number,
+): { playerId: string; distance: number } | null {
+  let closest: { playerId: string; distance: number } | null = null;
+  const ray = direction.clone().normalize();
+  for (const player of players) {
+    const center = new THREE.Vector3(player.x, player.y + 0.9, player.z);
+    const toCenter = center.sub(origin);
+    const distance = toCenter.dot(ray);
+    if (distance < 0 || distance > maxDistance) continue;
+    const closestPoint = origin.clone().addScaledVector(ray, distance);
+    if (closestPoint.distanceTo(center) > 0.65) continue;
+    if (!closest || distance < closest.distance) closest = { playerId: player.playerId, distance };
+  }
+  return closest;
+}
+
 function getWaterPatternDataUrl(): string {
   try {
     const atlas = getAtlas();
@@ -160,14 +191,14 @@ function playBubblePopSound(): void {
 }
 
 export default function Player({
-  mode, setMode, playerChunkRef, onStateChange,
+  mode, healthValue, hungerValue, saturationValue, setMode, playerChunkRef, onStateChange,
   touchRef, externalSlot, externalHotbar,
   breakingRef,
   canPlace, onBlockBreak, onBlockPlace, onWorldBlockChange, onChestOpen, onCraftingTableOpen, onFurnaceOpen,
   worldBorderEnabled = true,
   thirdPerson = false,
   isDead = false, respawnTrigger = 0, tpRef, pendingMobDamageRef,
-  debugTargetRef,
+  debugTargetRef, onDamage, onConsumeFood, remotePlayers, pvpEnabled, onPlayerAttack,
 }: PlayerProps) {
   const { camera, gl } = useThree();
   const [, getKeys] = useKeyboardControls<Controls>();
@@ -181,14 +212,20 @@ export default function Player({
   const modeRef      = useRef(mode);
   const hotbar       = useRef<BlockType[]>([...externalHotbar]);
   const slot         = useRef(0);
-  const health       = useRef(20);
-  const hunger       = useRef(20);
+  const health       = useRef(healthValue);
+  const hunger       = useRef(hungerValue);
+  const saturation   = useRef(saturationValue);
   const lmbDown      = useRef(false);
   const rmbDown      = useRef(false);
   const breakStart   = useRef(0);
   const breakPos     = useRef<THREE.Vector3 | null>(null);
   const lastPlace    = useRef(0);
   const stateT       = useRef(0);
+  const survivalT    = useRef(0);
+  const regenT       = useRef(0);
+  const starvationT  = useRef(0);
+  const lastDamageAt = useRef(-Infinity);
+  const fallStartY   = useRef<number | null>(null);
   const spaceLastTap = useRef(0);
   const prevMode     = useRef(mode);
   const dir3         = useRef(new THREE.Vector3());
@@ -303,6 +340,12 @@ export default function Player({
     vel.current.set(0, 0, 0);
     health.current = 20;
     hunger.current = 20;
+    saturation.current = 5;
+    survivalT.current = 0;
+    regenT.current = 0;
+    starvationT.current = 0;
+    lastDamageAt.current = -Infinity;
+    fallStartY.current = null;
     pendingMobDamageRef.current = 0;
     breakPos.current = null;
     breakStart.current = 0;
@@ -314,6 +357,19 @@ export default function Player({
     if (oxygenBarRef.current) oxygenBarRef.current.style.display = 'none';
     wasUnderwaterRef.current = false;
   }, [respawnTrigger, pendingMobDamageRef]);
+
+  const takeDamage = (amount: number, cause: string) => {
+    const now = performance.now();
+    if (amount <= 0 || health.current <= 0 || now - lastDamageAt.current < 500) return;
+    health.current = damageHealth({
+      health: health.current,
+      hunger: hunger.current,
+      saturation: saturation.current,
+    }, amount).health;
+    lastDamageAt.current = now;
+    onDamage(cause);
+    playDamageFeedback();
+  };
 
   useEffect(() => { hotbar.current = [...externalHotbar]; }, [externalHotbar]);
   useEffect(() => { slot.current = externalSlot; }, [externalSlot]);
@@ -410,7 +466,7 @@ export default function Player({
 
     const pendingDamage = pendingMobDamageRef.current;
     if (pendingDamage > 0) {
-      if (curMode === 'SURVIVAL') health.current = Math.max(0, health.current - pendingDamage);
+      if (curMode === 'SURVIVAL') takeDamage(pendingDamage, 'Kampf');
       pendingMobDamageRef.current = 0;
     }
 
@@ -486,6 +542,9 @@ export default function Player({
     }
 
     const p = pos.current, v = vel.current;
+    if (curMode === 'SURVIVAL' && !grounded.current && v.y < 0 && fallStartY.current === null) {
+      fallStartY.current = p.y;
+    }
     tmpPos.current.set(p.x + v.x * dt, p.y, p.z);
     if (!collidesAt(tmpPos.current)) p.x = tmpPos.current.x; else v.x = 0;
 
@@ -496,8 +555,10 @@ export default function Player({
     } else {
       if (v.y < 0 && !isFlying) {
         grounded.current = true;
-        if (curMode === 'SURVIVAL' && !inWater && v.y < -12)
-          health.current = Math.max(0, health.current - Math.floor((-v.y - 12) * 0.6));
+        if (curMode === 'SURVIVAL' && !inWater && fallStartY.current !== null) {
+          takeDamage(getFallDamage(fallStartY.current - p.y), 'Fallschaden');
+        }
+        fallStartY.current = null;
       }
       v.y = 0;
     }
@@ -516,7 +577,7 @@ export default function Player({
     if (p.y < WORLD_MIN_Y - PLAYER_H) {
       p.set(8, worldManager.getTerrainHeight(8, 8) + 3, 8);
       v.set(0, 0, 0);
-      if (curMode === 'SURVIVAL') health.current = Math.max(0, health.current - 4);
+      if (curMode === 'SURVIVAL') takeDamage(4, 'Fallschaden');
     }
 
     camera.rotation.y = yaw.current;
@@ -571,7 +632,7 @@ export default function Player({
           drownTimerRef.current += dt;
           if (drownTimerRef.current >= DROWN_TICK_SEC) {
             drownTimerRef.current -= DROWN_TICK_SEC;
-            health.current = Math.max(0, health.current - 2);
+            takeDamage(2, 'Ertrunken');
           }
         }
       } else {
@@ -618,6 +679,23 @@ export default function Player({
 
     const doBreak = lmbDown.current || t.doBreak;
     const doPlace = rmbDown.current || t.doPlace;
+    const heldFood = hotbar.current[slot.current] ?? BlockType.AIR;
+    const foodUsed = doPlace && curMode === 'SURVIVAL' && isFood(heldFood) &&
+      hunger.current < 20 && performance.now() - lastPlace.current > 250 &&
+      onConsumeFood(heldFood);
+    if (foodUsed) {
+      const updated = eatFood({
+        health: health.current,
+        hunger: hunger.current,
+        saturation: saturation.current,
+      }, heldFood);
+      if (updated) {
+        hunger.current = updated.hunger;
+        saturation.current = updated.saturation;
+        lastPlace.current = performance.now();
+        playEatingSound();
+      }
+    }
     if (!doBreak || curMode !== 'SURVIVAL') breakingRef.current.active = false;
 
     if (locked || doBreak || doPlace || getSettings().showStats) {
@@ -640,14 +718,35 @@ export default function Player({
         ? raycastAnimals(eyePos.current.x, eyePos.current.y, eyePos.current.z, dir3.current.x, dir3.current.y, dir3.current.z, reach)
         : null;
 
-      if (animalHit && (!ray.hit || animalHit.dist < ray.dist) && (!mobHit || animalHit.dist < mobHit.dist)) {
+      const playerHit = doBreak && pvpEnabled
+        ? raycastRemotePlayers(eyePos.current, dir3.current, remotePlayers, reach)
+        : null;
+      if (playerHit && (!ray.hit || playerHit.distance < ray.dist) &&
+          (!mobHit || playerHit.distance < mobHit.dist) &&
+          (!animalHit || playerHit.distance < animalHit.dist)) {
+        breakingRef.current.active = false;
+        breakPos.current = null;
+        const now = Date.now();
+        if (now - lastHit.current > 400) {
+          onPlayerAttack(playerHit.playerId);
+          lastHit.current = now;
+        }
+      } else if (animalHit && (!ray.hit || animalHit.dist < ray.dist) && (!mobHit || animalHit.dist < mobHit.dist)) {
         breakingRef.current.active = false;
         breakPos.current = null;
         breakStart.current = 0;
         const now = Date.now();
         if (now - lastHit.current > 400) {
           const weapon = hotbar.current[slot.current] ?? BlockType.AIR;
-          damageAnimal(animalHit.id, curMode === 'CREATIVE' ? 10 : getSwordDamage(weapon));
+          const killedAnimal = damageAnimal(animalHit.id, curMode === 'CREATIVE' ? 10 : getSwordDamage(weapon));
+          if (killedAnimal) {
+            const meat = killedAnimal === 'cow'
+              ? BlockType.RAW_BEEF
+              : killedAnimal === 'pig'
+                ? BlockType.RAW_PORKCHOP
+                : BlockType.RAW_MUTTON;
+            onBlockBreak(meat, new THREE.Vector3(p.x, p.y + 0.6, p.z));
+          }
           lastHit.current = now;
         }
       } else if (mobHit && (!ray.hit || mobHit.dist < ray.dist)) {
@@ -723,7 +822,7 @@ export default function Player({
           breakingRef.current.active = false;
         }
 
-        if (doPlace && ray.hitPos) {
+        if (doPlace && !foodUsed && ray.hitPos) {
           const hitBlock = worldManager.getBlock(ray.hitPos.x, ray.hitPos.y, ray.hitPos.z);
           const now = Date.now();
           if (hitBlock === BlockType.CHEST && onChestOpen) {
@@ -768,12 +867,50 @@ export default function Player({
     }
 
     stateT.current += dt;
+    survivalT.current += dt;
+    if (survivalT.current >= 1) {
+      const elapsed = Math.floor(survivalT.current);
+      survivalT.current -= elapsed;
+      if (curMode === 'SURVIVAL') {
+        const updated = advanceHunger({
+          health: health.current,
+          hunger: hunger.current,
+          saturation: saturation.current,
+        }, elapsed);
+        hunger.current = updated.hunger;
+        if (hunger.current >= 18 && health.current < 20) {
+          regenT.current += elapsed;
+          if (regenT.current >= 4) {
+            regenT.current -= 4;
+            const regenerated = applyNaturalRegeneration({
+              health: health.current,
+              hunger: hunger.current,
+              saturation: saturation.current,
+            });
+            health.current = regenerated.health;
+            hunger.current = regenerated.hunger;
+            saturation.current = regenerated.saturation;
+          }
+        } else {
+          regenT.current = 0;
+        }
+        if (hunger.current <= 0) {
+          starvationT.current += elapsed;
+          if (starvationT.current >= 4) {
+            starvationT.current -= 4;
+            takeDamage(1, 'Verhungert');
+          }
+        } else {
+          starvationT.current = 0;
+        }
+      }
+    }
     if (stateT.current > 0.1) {
       stateT.current = 0;
-      if (curMode === 'SURVIVAL') hunger.current = Math.max(0, hunger.current - 0.002);
       onStateChange({
         health: health.current,
         hunger: hunger.current,
+        saturation: saturation.current,
         hotbar: hotbar.current,
         selectedSlot: slot.current,
         pos: p.clone(),
