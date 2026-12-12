@@ -17,6 +17,9 @@ import {
   countOpenSupportTickets,
   updateSupportTicket,
   deleteSupportTicket,
+  loadServerInventory,
+  saveServerInventory,
+  type ServerInventory,
   type Account,
 } from "../lib/accountStore";
 import { logger } from "../lib/logger";
@@ -88,6 +91,7 @@ function isRateLimited(ip: string): boolean {
     ticketRequestsByIp.set(ip, recent);
     return true;
   }
+
   recent.push(now);
   ticketRequestsByIp.set(ip, recent);
   if (ticketRequestsByIp.size > 10_000) {
@@ -96,6 +100,31 @@ function isRateLimited(ip: string): boolean {
     }
   }
   return false;
+}
+
+function isValidInventoryStack(value: unknown): boolean {
+  if (value === null) return true;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const stack = value as Record<string, unknown>;
+  return Number.isInteger(stack.type) && Number(stack.type) > 0 && Number(stack.type) <= 277 &&
+    Number.isInteger(stack.count) && Number(stack.count) > 0 && Number(stack.count) <= 64;
+}
+
+function isValidServerInventory(value: unknown): value is ServerInventory {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const inventory = value as Record<string, unknown>;
+  return Array.isArray(inventory.slots) && inventory.slots.length === 36 &&
+    inventory.slots.every(isValidInventoryStack) &&
+    Array.isArray(inventory.armor) && inventory.armor.length === 4 &&
+    inventory.armor.every(stack => stack === null || (isValidInventoryStack(stack) &&
+      typeof stack === "object" && stack !== null && (stack as Record<string, unknown>).count === 1)) &&
+    isValidInventoryStack(inventory.offhand) &&
+    Number.isInteger(inventory.health) && Number(inventory.health) >= 0 && Number(inventory.health) <= 20 &&
+    Number.isInteger(inventory.hunger) && Number(inventory.hunger) >= 0 && Number(inventory.hunger) <= 20;
+}
+
+function isValidServerId(value: string): boolean {
+  return /^[A-Za-z0-9_-]{1,32}$/.test(value);
 }
 
 function publicSupportTicket(ticket: Awaited<ReturnType<typeof listSupportTickets>>[number]) {
@@ -297,6 +326,35 @@ router.get("/auth/me", requireAccount, (req, res) => {
     return;
   }
   res.json({ account: publicAccount(account) });
+});
+
+router.get("/accounts/inventory/:serverId", requireAccount, async (req, res, next) => {
+  try {
+    const serverId = String(req.params.serverId);
+    if (!isValidServerId(serverId)) {
+      res.status(400).json({ error: "Ungültige Server-ID." });
+      return;
+    }
+    const account = res.locals.account as Account;
+    res.json({ inventory: await loadServerInventory(serverId, account.id) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.put("/accounts/inventory/:serverId", requireAccount, async (req, res, next) => {
+  try {
+    const serverId = String(req.params.serverId);
+    if (!isValidServerId(serverId) || !isValidServerInventory(req.body)) {
+      res.status(400).json({ error: "Ungültiges Inventar oder ungültige Server-ID." });
+      return;
+    }
+    const account = res.locals.account as Account;
+    await saveServerInventory(serverId, account.id, req.body);
+    res.json({ ok: true });
+  } catch (error) {
+    next(error);
+  }
 });
 
 router.get("/accounts", requireAccount, requireAdmin, async (req, res) => {

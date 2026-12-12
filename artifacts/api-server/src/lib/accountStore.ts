@@ -24,6 +24,14 @@ export interface SupportTicket {
   createdAt: string;
 }
 
+export interface ServerInventory {
+  slots: unknown[];
+  armor: unknown[];
+  offhand: unknown;
+  health: number;
+  hunger: number;
+}
+
 let client: Client | null = null;
 const activeServerSessions = new Map<string, WebSocket>();
 
@@ -132,6 +140,19 @@ export async function initializeAccountStore(): Promise<void> {
   }
   await db.execute("CREATE INDEX IF NOT EXISTS support_tickets_account_created ON support_tickets (account_id, created_at DESC)");
   await db.execute("CREATE INDEX IF NOT EXISTS support_tickets_status_created ON support_tickets (status, created_at DESC)");
+  await db.execute(`
+    CREATE TABLE IF NOT EXISTS player_inventories (
+      server_id TEXT NOT NULL,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      inventory_json TEXT NOT NULL,
+      armor_json TEXT NOT NULL,
+      offhand_json TEXT,
+      health INTEGER NOT NULL DEFAULT 20,
+      hunger INTEGER NOT NULL DEFAULT 20,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (server_id, user_id)
+    )
+  `);
 
   const passwordHash = await bcrypt.hash(adminPassword, 12);
   await db.execute({
@@ -142,6 +163,47 @@ export async function initializeAccountStore(): Promise<void> {
             password_hash = excluded.password_hash,
             is_admin = 1`,
     args: [randomUUID(), passwordHash],
+  });
+}
+
+export async function loadServerInventory(serverId: string, userId: string): Promise<ServerInventory | null> {
+  const result = await getDatabase().execute({
+    sql: `SELECT inventory_json, armor_json, offhand_json, health, hunger
+          FROM player_inventories WHERE server_id = ? AND user_id = ?`,
+    args: [serverId, userId],
+  });
+  const row = result.rows[0];
+  if (!row) return null;
+  return {
+    slots: JSON.parse(String(row.inventory_json)) as unknown[],
+    armor: JSON.parse(String(row.armor_json)) as unknown[],
+    offhand: row.offhand_json == null ? null : JSON.parse(String(row.offhand_json)) as unknown,
+    health: Number(row.health),
+    hunger: Number(row.hunger),
+  };
+}
+
+export async function saveServerInventory(
+  serverId: string,
+  userId: string,
+  inventory: ServerInventory,
+): Promise<void> {
+  await getDatabase().execute({
+    sql: `INSERT INTO player_inventories
+            (server_id, user_id, inventory_json, armor_json, offhand_json, health, hunger, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+          ON CONFLICT(server_id, user_id) DO UPDATE SET
+            inventory_json = excluded.inventory_json,
+            armor_json = excluded.armor_json,
+            offhand_json = excluded.offhand_json,
+            health = excluded.health,
+            hunger = excluded.hunger,
+            updated_at = CURRENT_TIMESTAMP`,
+    args: [
+      serverId, userId, JSON.stringify(inventory.slots), JSON.stringify(inventory.armor),
+      inventory.offhand == null ? null : JSON.stringify(inventory.offhand),
+      inventory.health, inventory.hunger,
+    ],
   });
 }
 

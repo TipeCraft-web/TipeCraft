@@ -3,13 +3,20 @@ import { BlockType, BLOCK_COLORS, BLOCK_NAMES, isItemOnly } from './blocks';
 import { blockTextureUrl } from './textures';
 import { getCraftOutput } from './craftingRecipes';
 import { getToolIconStyle } from './itemIcons';
+import {
+  addItems, getArmorSlot, getMaxStackSize, isArmorAllowed, removeItems,
+  type ArmorSlots, type InventorySlot, type ItemStack,
+} from './inventoryModel';
 
 interface Props {
   mode: 'CREATIVE' | 'SURVIVAL';
   counts: Record<number, number>;
-  hotbar: BlockType[];
   selectedSlot: number;
   onAssign: (slot: number, type: BlockType) => void;
+  inventorySlots: InventorySlot[];
+  armorSlots: ArmorSlots;
+  offhandSlot: InventorySlot;
+  onInventoryChange: (slots: InventorySlot[], armor: ArmorSlots, offhand: InventorySlot) => void;
   onCraft: (result: BlockType, count: number, consume: { type: BlockType; count: number }[]) => void;
   onClose: () => void;
 }
@@ -24,7 +31,7 @@ type Cat = 'all' | 'natural' | 'stone' | 'wood' | 'ores' | 'building' | 'color' 
 
 function getBlockCat(t: BlockType): Cat {
   if (t >= BlockType.RAW_BEEF && t <= BlockType.BAKED_POTATO) return 'food';
-  if (t >= BlockType.STICK && t <= BlockType.DIAMOND_SWORD) return 'tools';
+  if (t >= BlockType.STICK && t <= BlockType.DIAMOND_SHOVEL) return 'tools';
   if (t >= 1 && t <= 14) return 'natural';
   if (t >= 15 && t <= 34) return 'stone';
   if (t >= 35 && t <= 54) return 'wood';
@@ -36,7 +43,7 @@ function getBlockCat(t: BlockType): Cat {
 }
 
 const ALL_BLOCKS: BlockType[] = Array.from(
-  { length: BlockType.BAKED_POTATO },
+  { length: BlockType.DIAMOND_SHOVEL },
   (_, i) => i + 1
 ) as BlockType[];
 
@@ -85,9 +92,12 @@ function detectTouchDevice(): boolean {
 export default function Inventory({
   mode,
   counts,
-  hotbar,
   selectedSlot,
   onAssign,
+  inventorySlots,
+  armorSlots,
+  offhandSlot,
+  onInventoryChange,
   onCraft,
   onClose,
 }: Props) {
@@ -95,12 +105,14 @@ export default function Inventory({
   const [search, setSearch] = useState('');
   const [pickedSlot, setPickedSlot] = useState(selectedSlot);
   const [heldItem, setHeldItem] = useState<BlockType | null>(null);
+  const [cursorStack, setCursorStack] = useState<ItemStack | null>(null);
   const [craftGrid, setCraftGrid] = useState<BlockType[]>(Array(4).fill(BlockType.AIR));
 
   // Modus per State umschaltbar gemacht (startet automatisch, lässt sich aber anklicken)
   const [isTouch, setIsTouch] = useState(() => detectTouchDevice());
 
   const touchStartPos = useRef<{ x: number; y: number } | null>(null);
+  const touchDragRef = useRef<{ pointerId: number; slot: number; x: number; y: number; dragging: boolean } | null>(null);
 
   const blocks = useMemo(() => {
     const q = search.toLowerCase();
@@ -151,22 +163,144 @@ export default function Inventory({
     }
   };
 
-  const handleHotbarSlotInteract = (slotIndex: number) => {
-    setPickedSlot(slotIndex);
+  const updatePlayerInventory = (
+    slots: InventorySlot[],
+    armor: ArmorSlots = armorSlots,
+    offhand: InventorySlot = offhandSlot,
+  ) => onInventoryChange(slots, armor, offhand);
 
-    if (heldItem !== null) {
-      onAssign(slotIndex, heldItem);
-      setHeldItem(null);
+  const interactPlayerSlot = (slotIndex: number, split = false) => {
+    const next = [...inventorySlots];
+    const target = next[slotIndex] ?? null;
+    if (!cursorStack && target) {
+      const taken = split ? Math.ceil(target.count / 2) : target.count;
+      setCursorStack({ type: target.type, count: taken });
+      next[slotIndex] = taken === target.count ? null : { ...target, count: target.count - taken };
+      updatePlayerInventory(next);
+      return;
+    }
+    if (!cursorStack) {
+      if (slotIndex < 9) {
+        setPickedSlot(slotIndex);
+        onAssign(slotIndex, inventorySlots[slotIndex]?.type ?? BlockType.AIR);
+      }
+      return;
+    }
+    if (!target) {
+      const placed = split ? 1 : cursorStack.count;
+      next[slotIndex] = { ...cursorStack, count: placed };
+      setCursorStack(placed === cursorStack.count ? null : { ...cursorStack, count: cursorStack.count - placed });
+      updatePlayerInventory(next);
+      return;
+    }
+    if (target.type === cursorStack.type && target.count < getMaxStackSize(target.type)) {
+      const moved = Math.min(cursorStack.count, getMaxStackSize(target.type) - target.count);
+      next[slotIndex] = { ...target, count: target.count + moved };
+      setCursorStack(moved === cursorStack.count ? null : { ...cursorStack, count: cursorStack.count - moved });
+      updatePlayerInventory(next);
+      return;
+    }
+    if (split) return;
+    next[slotIndex] = cursorStack;
+    setCursorStack(target);
+    updatePlayerInventory(next);
+  };
+
+  const dropCursorOnPlayerSlot = (slotIndex: number) => {
+    if (!cursorStack) return;
+    interactPlayerSlot(slotIndex);
+  };
+
+  const handleTouchSlotPointerDown = (event: React.PointerEvent<HTMLDivElement>, slot: number) => {
+    if (event.pointerType !== 'touch') return;
+    touchDragRef.current = {
+      pointerId: event.pointerId, slot, x: event.clientX, y: event.clientY, dragging: false,
+    };
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+
+  const handleTouchSlotPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    const drag = touchDragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId || drag.dragging) return;
+    if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 12) return;
+    const stack = inventorySlots[drag.slot];
+    if (!stack) return;
+    const next = [...inventorySlots];
+    next[drag.slot] = null;
+    setCursorStack(stack);
+    updatePlayerInventory(next);
+    drag.dragging = true;
+  };
+
+  const handleTouchSlotPointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
+    const drag = touchDragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    if (drag.dragging) {
+      const target = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('[data-inventory-slot]');
+      const targetSlot = Number(target?.dataset.inventorySlot);
+      if (Number.isInteger(targetSlot) && targetSlot >= 0 && targetSlot < inventorySlots.length) {
+        dropCursorOnPlayerSlot(targetSlot);
+      }
+    } else {
+      interactPlayerSlot(drag.slot, event.button === 2);
+    }
+    touchDragRef.current = null;
+  };
+
+  const interactArmorSlot = (slot: number) => {
+    const current = armorSlots[slot];
+    if (cursorStack) {
+      if (cursorStack.count !== 1 || getArmorSlot(cursorStack.type) !== slot) return;
+      const next = [...armorSlots] as ArmorSlots;
+      next[slot] = cursorStack;
+      setCursorStack(current);
+      updatePlayerInventory([...inventorySlots], next);
+    } else if (current) {
+      const next = [...armorSlots] as ArmorSlots;
+      next[slot] = null;
+      setCursorStack(current);
+      updatePlayerInventory([...inventorySlots], next);
+    }
+  };
+
+  const interactOffhand = () => {
+    if (cursorStack) {
+      setCursorStack(offhandSlot);
+      updatePlayerInventory([...inventorySlots], armorSlots, cursorStack);
+    } else if (offhandSlot) {
+      setCursorStack(offhandSlot);
+      updatePlayerInventory([...inventorySlots], armorSlots, null);
+    }
+  };
+
+  const dropInventoryStack = (event: React.DragEvent, target: 'offhand' | number) => {
+    if (isTouch) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const rawSource = event.dataTransfer.getData('application/x-inventory-slot');
+    const source = Number(rawSource);
+    if (rawSource === '' || !Number.isInteger(source) || source < 0 || source >= inventorySlots.length) return;
+    const stack = inventorySlots[source];
+    if (!stack || (target !== 'offhand' && getArmorSlot(stack.type) !== target)) return;
+    const nextSlots = [...inventorySlots];
+    nextSlots[source] = target === 'offhand' ? offhandSlot : armorSlots[target];
+    if (target === 'offhand') {
+      updatePlayerInventory(nextSlots, armorSlots, stack);
+    } else {
+      const nextArmor = [...armorSlots] as ArmorSlots;
+      nextArmor[target] = stack;
+      updatePlayerInventory(nextSlots, nextArmor);
     }
   };
 
   const handleInventoryBlockInteract = (type: BlockType) => {
-    if (heldItem === type) {
-      onAssign(pickedSlot, type);
-      setHeldItem(null);
-    } else {
+    if (mode === 'CREATIVE') {
+      const added = addItems(inventorySlots, type, getMaxStackSize(type));
+      updatePlayerInventory(added.slots);
       setHeldItem(type);
-      onAssign(pickedSlot, type);
+    } else {
+      const slot = inventorySlots.findIndex(stack => stack?.type === type);
+      if (slot >= 0) interactPlayerSlot(slot);
     }
   };
 
@@ -174,11 +308,18 @@ export default function Inventory({
 
   const canCraftOnce = (): boolean => {
     if (!craftOutput) return false;
-    if (mode === 'CREATIVE') return true;
-
-    return craftOutput.consume.every(
+    if (mode === 'SURVIVAL' && !craftOutput.consume.every(
       item => (counts[item.type] || 0) >= item.count
-    );
+    )) return false;
+    let remaining = [...inventorySlots];
+    if (mode === 'SURVIVAL') {
+      for (const ingredient of craftOutput.consume) {
+        const next = removeItems(remaining, ingredient.type, ingredient.count);
+        if (!next) return false;
+        remaining = next;
+      }
+    }
+    return addItems(remaining, craftOutput.type, craftOutput.count).remainder === 0;
   };
 
   const takeCraftOutput = (craftAll = false) => {
@@ -196,6 +337,22 @@ export default function Inventory({
       const have = counts[req.type] || 0;
       maxTimes = Math.min(maxTimes, Math.floor(have / req.count));
     }
+
+    let simulatedSlots = [...inventorySlots];
+    let capacity = 0;
+    while (capacity < maxTimes) {
+      let nextSlots: InventorySlot[] | null = simulatedSlots;
+      for (const ingredient of craftOutput.consume) {
+        nextSlots = removeItems(nextSlots, ingredient.type, ingredient.count);
+        if (!nextSlots) break;
+      }
+      if (!nextSlots) break;
+      const added = addItems(nextSlots, craftOutput.type, craftOutput.count);
+      if (added.remainder > 0) break;
+      simulatedSlots = added.slots;
+      capacity++;
+    }
+    maxTimes = Math.min(maxTimes, capacity);
 
     if (maxTimes <= 0 || !Number.isFinite(maxTimes)) return;
 
@@ -264,6 +421,15 @@ export default function Inventory({
     event.stopPropagation();
 
     const rawType = event.dataTransfer.getData('text/plain');
+    const rawSource = event.dataTransfer.getData('application/x-inventory-slot');
+    const sourceSlot = Number(rawSource);
+    if (rawSource !== '' && Number.isInteger(sourceSlot) && sourceSlot >= 0 && sourceSlot < inventorySlots.length) {
+      const next = [...inventorySlots];
+      [next[slot], next[sourceSlot]] = [next[sourceSlot], next[slot]];
+      updatePlayerInventory(next);
+      setPickedSlot(slot);
+      return;
+    }
     const type = Number(rawType) as BlockType;
 
     if (
@@ -271,8 +437,10 @@ export default function Inventory({
       type > BlockType.AIR &&
       BLOCK_NAMES[type]
     ) {
-      setPickedSlot(slot);
-      onAssign(slot, type);
+      if (mode === 'CREATIVE') {
+        const added = addItems(inventorySlots, type, getMaxStackSize(type));
+        updatePlayerInventory(added.slots);
+      }
     }
   };
 
@@ -306,7 +474,8 @@ export default function Inventory({
           gap: 9,
           color: '#111',
           fontFamily: 'Arial, sans-serif',
-          overflow: 'hidden',
+          overflowY: 'auto',
+          overflowX: 'hidden',
         }}
       >
         {/* Header */}
@@ -543,53 +712,118 @@ export default function Inventory({
           </div>
         </div>
 
-        {/* Hotbar */}
-        <div style={{ display: 'flex', gap: 4 }}>
-          {hotbar.map((b, i) => (
-            <div
-              key={i}
-              data-touch-btn="1"
-              onClick={isTouch ? undefined : () => handleHotbarSlotInteract(i)}
-              onTouchEnd={isTouch ? e => {
-                e.stopPropagation();
-                e.preventDefault();
-                handleHotbarSlotInteract(i);
-              } : undefined}
-              onDragOver={e => {
-                if (isTouch) return;
-
-                e.preventDefault();
-                e.stopPropagation();
-                e.dataTransfer.dropEffect = 'copy';
-              }}
-              onDrop={e => handleDropOnHotbarSlot(e, i)}
-              style={{
-                flex: 1,
-                height: 44,
-                borderRadius: 6,
-                cursor: 'pointer',
-                border: i === pickedSlot ? '2px solid #222' : '2px solid #666',
-                background: i === pickedSlot ? '#d2d2d2' : '#858585',
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: 2,
-              }}
-            >
-              <div style={{
-                width: 22,
-                height: 22,
-                borderRadius: 3,
-                ...(b !== BlockType.AIR
-                  ? blockSwatch(b, 22)
-                  : { background: '#777', border: '1px solid #444' }),
-              }} />
-              <div style={{ fontSize: 7, color: 'rgba(255,255,255,0.65)' }}>
-                {i + 1}
-              </div>
+        {/* Survival inventory and equipment */}
+        <div style={{ display: 'flex', gap: 12, alignItems: 'flex-start', flexWrap: 'wrap' }}>
+          <div style={{ flex: '1 1 400px', minWidth: 0 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(9, minmax(30px, 1fr))', gap: 3, marginBottom: 7 }}>
+              {Array.from({ length: 27 }, (_, offset) => offset + 9).map(index => {
+                const stack = inventorySlots[index];
+                return (
+                  <div
+                    key={index}
+                    data-touch-btn="1"
+                    data-inventory-slot={index}
+                    draggable={!isTouch && stack !== null}
+                    onDragStart={event => {
+                      if (!stack || isTouch) { event.preventDefault(); return; }
+                      event.stopPropagation();
+                      event.dataTransfer.setData('application/x-inventory-slot', String(index));
+                      event.dataTransfer.effectAllowed = 'move';
+                    }}
+                    onPointerDown={event => handleTouchSlotPointerDown(event, index)}
+                    onPointerMove={handleTouchSlotPointerMove}
+                    onPointerUp={handleTouchSlotPointerUp}
+                    onClick={isTouch ? undefined : () => interactPlayerSlot(index)}
+                    onContextMenu={event => { event.preventDefault(); interactPlayerSlot(index, true); }}
+                    onDragOver={event => { if (!isTouch) event.preventDefault(); }}
+                    onDrop={event => handleDropOnHotbarSlot(event, index)}
+                    style={{
+                      aspectRatio: '1', minWidth: 30, position: 'relative', display: 'grid',
+                      placeItems: 'center', background: '#777', border: '2px solid #444',
+                      boxShadow: 'inset 1px 1px 0 #aaa', touchAction: 'none',
+                      outline: index === pickedSlot ? '2px solid #ffe030' : 'none',
+                    }}
+                  >
+                    {stack && <div style={{ ...blockSwatch(stack.type, 27), width: '72%', height: '72%' }} />}
+                    {stack && <span style={{ position: 'absolute', right: 2, bottom: 1, color: '#fff', fontSize: 10, fontWeight: 700, textShadow: '1px 1px #000' }}>{stack.count}</span>}
+                  </div>
+                );
+              })}
             </div>
-          ))}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(9, minmax(30px, 1fr))', gap: 3 }}>
+              {Array.from({ length: 9 }, (_, index) => {
+                const stack = inventorySlots[index];
+                return (
+                  <div
+                    key={index}
+                    data-touch-btn="1"
+                    data-inventory-slot={index}
+                    draggable={!isTouch && stack !== null}
+                    onDragStart={event => {
+                      if (!stack || isTouch) { event.preventDefault(); return; }
+                      event.stopPropagation();
+                      event.dataTransfer.setData('application/x-inventory-slot', String(index));
+                      event.dataTransfer.effectAllowed = 'move';
+                    }}
+                    onPointerDown={event => handleTouchSlotPointerDown(event, index)}
+                    onPointerMove={handleTouchSlotPointerMove}
+                    onPointerUp={handleTouchSlotPointerUp}
+                    onClick={isTouch ? undefined : () => interactPlayerSlot(index)}
+                    onContextMenu={event => { event.preventDefault(); interactPlayerSlot(index, true); }}
+                    onDragOver={event => { if (!isTouch) event.preventDefault(); }}
+                    onDrop={event => handleDropOnHotbarSlot(event, index)}
+                    style={{
+                      aspectRatio: '1', minWidth: 30, position: 'relative', display: 'grid',
+                      placeItems: 'center', background: index === pickedSlot ? '#a7a04e' : '#777',
+                      border: index === pickedSlot ? '2px solid #ffe030' : '2px solid #444',
+                      boxShadow: 'inset 1px 1px 0 #aaa', touchAction: 'none',
+                    }}
+                  >
+                    {stack && <div style={{ ...blockSwatch(stack.type, 27), width: '72%', height: '72%' }} />}
+                    {stack && <span style={{ position: 'absolute', right: 2, bottom: 1, color: '#fff', fontSize: 10, fontWeight: 700, textShadow: '1px 1px #000' }}>{stack.count}</span>}
+                    <span style={{ position: 'absolute', left: 2, top: 0, color: '#ddd', fontSize: 8 }}>{index + 1}</span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+          <div style={{ width: 146, display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 5 }}>
+            <div style={{ gridColumn: '1 / -1', textAlign: 'center', fontSize: 10, fontWeight: 700 }}>AUSRÜSTUNG</div>
+            {armorSlots.map((stack, index) => (
+              <div
+                key={index}
+                data-touch-btn="1"
+                onClick={isTouch ? undefined : () => interactArmorSlot(index)}
+                onTouchEnd={isTouch ? event => { event.preventDefault(); event.stopPropagation(); interactArmorSlot(index); } : undefined}
+                onDragOver={event => { if (!isTouch) event.preventDefault(); }}
+                onDrop={event => dropInventoryStack(event, index)}
+                title={['Helm', 'Brustpanzer', 'Hose', 'Stiefel'][index]}
+                style={{
+                  aspectRatio: '1', position: 'relative', display: 'grid', placeItems: 'center',
+                  background: '#777', border: '2px solid #444', boxShadow: 'inset 1px 1px 0 #aaa',
+                  outline: cursorStack && isArmorAllowed(index, cursorStack) ? '2px solid #ffe030' : undefined,
+                }}
+              >
+                {stack ? <div style={{ ...blockSwatch(stack.type, 28), width: '72%', height: '72%' }} /> : <span style={{ fontSize: 8, color: '#ccc' }}>{['HELM', 'BRUST', 'HOSE', 'STIEFEL'][index]}</span>}
+              </div>
+            ))}
+            <div style={{ gridColumn: '1 / -1', textAlign: 'center', fontSize: 10, fontWeight: 700, marginTop: 4 }}>ZWEITHAND</div>
+            <div
+              data-touch-btn="1"
+              onClick={isTouch ? undefined : interactOffhand}
+              onTouchEnd={isTouch ? event => { event.preventDefault(); event.stopPropagation(); interactOffhand(); } : undefined}
+              onDragOver={event => { if (!isTouch) event.preventDefault(); }}
+              onDrop={event => dropInventoryStack(event, 'offhand')}
+              style={{ gridColumn: '1 / -1', justifySelf: 'center', width: 44, height: 44, display: 'grid', placeItems: 'center', position: 'relative', background: '#777', border: '2px solid #444', boxShadow: 'inset 1px 1px 0 #aaa' }}
+            >
+              {offhandSlot ? <div style={{ ...blockSwatch(offhandSlot.type, 30), width: 30, height: 30 }} /> : <span style={{ fontSize: 8, color: '#ccc' }}>F</span>}
+            </div>
+            {cursorStack && (
+              <div style={{ gridColumn: '1 / -1', fontSize: 9, textAlign: 'center' }}>
+                Cursor: {BLOCK_NAMES[cursorStack.type]} ×{cursorStack.count}
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Categories */}

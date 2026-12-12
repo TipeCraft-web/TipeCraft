@@ -141,6 +141,15 @@ export enum BlockType {
   RAW_BEEF=245, COOKED_BEEF=246, RAW_PORKCHOP=247, COOKED_PORKCHOP=248,
   RAW_MUTTON=249, COOKED_MUTTON=250, APPLE=251, BREAD=252, CARROT=253,
   BAKED_POTATO=254,
+
+  // Extra equipment and crafting ingredients
+  LEATHER=255, WHEAT=256,
+  LEATHER_HELMET=257, LEATHER_CHESTPLATE=258, LEATHER_LEGGINGS=259, LEATHER_BOOTS=260,
+  IRON_HELMET=261, IRON_CHESTPLATE=262, IRON_LEGGINGS=263, IRON_BOOTS=264,
+  DIAMOND_HELMET=265, DIAMOND_CHESTPLATE=266, DIAMOND_LEGGINGS=267, DIAMOND_BOOTS=268,
+  SHIELD=269,
+  WOODEN_AXE=270, STONE_AXE=271, IRON_AXE=272, DIAMOND_AXE=273,
+  WOODEN_SHOVEL=274, STONE_SHOVEL=275, IRON_SHOVEL=276, DIAMOND_SHOVEL=277,
 }
 
 const h = (hex: number): [number,number,number] => [(hex>>16&255)/255, (hex>>8&255)/255, (hex&255)/255];
@@ -401,6 +410,29 @@ export const BLOCK_COLORS: Record<number, [number,number,number]> = {
   [BlockType.BREAD]: h(0xc99545),
   [BlockType.CARROT]: h(0xe88324),
   [BlockType.BAKED_POTATO]: h(0xb68b53),
+  [BlockType.LEATHER]: h(0x9b6b3d),
+  [BlockType.WHEAT]: h(0xd8bd58),
+  [BlockType.LEATHER_HELMET]: h(0xa66b3e),
+  [BlockType.LEATHER_CHESTPLATE]: h(0x9b6039),
+  [BlockType.LEATHER_LEGGINGS]: h(0x8e5736),
+  [BlockType.LEATHER_BOOTS]: h(0x75452d),
+  [BlockType.IRON_HELMET]: h(0xd4d4d4),
+  [BlockType.IRON_CHESTPLATE]: h(0xbec5c8),
+  [BlockType.IRON_LEGGINGS]: h(0xaeb5b8),
+  [BlockType.IRON_BOOTS]: h(0x999fa2),
+  [BlockType.DIAMOND_HELMET]: h(0x51d9dc),
+  [BlockType.DIAMOND_CHESTPLATE]: h(0x40c6c6),
+  [BlockType.DIAMOND_LEGGINGS]: h(0x31aeb4),
+  [BlockType.DIAMOND_BOOTS]: h(0x258f9a),
+  [BlockType.SHIELD]: h(0x8b5a2b),
+  [BlockType.WOODEN_AXE]: h(0x9b6b3d),
+  [BlockType.STONE_AXE]: h(0x888888),
+  [BlockType.IRON_AXE]: h(0xd4d4d4),
+  [BlockType.DIAMOND_AXE]: h(0x51d9dc),
+  [BlockType.WOODEN_SHOVEL]: h(0x9b6b3d),
+  [BlockType.STONE_SHOVEL]: h(0x888888),
+  [BlockType.IRON_SHOVEL]: h(0xd4d4d4),
+  [BlockType.DIAMOND_SHOVEL]: h(0x51d9dc),
 };
 
 export const BLOCK_NAMES: Record<number, string> = {
@@ -521,6 +553,18 @@ export const BLOCK_NAMES: Record<number, string> = {
   [BlockType.RAW_MUTTON]:'Rohes Hammelfleisch',[BlockType.COOKED_MUTTON]:'Gebratenes Hammelfleisch',
   [BlockType.APPLE]:'Apfel',[BlockType.BREAD]:'Brot',[BlockType.CARROT]:'Karotte',
   [BlockType.BAKED_POTATO]:'Ofenkartoffel',
+  [BlockType.LEATHER]:'Leder',[BlockType.WHEAT]:'Weizen',
+  [BlockType.LEATHER_HELMET]:'Lederhelm',[BlockType.LEATHER_CHESTPLATE]:'Lederjacke',
+  [BlockType.LEATHER_LEGGINGS]:'Lederhose',[BlockType.LEATHER_BOOTS]:'Lederstiefel',
+  [BlockType.IRON_HELMET]:'Eisenhelm',[BlockType.IRON_CHESTPLATE]:'Eisenrüstung',
+  [BlockType.IRON_LEGGINGS]:'Eisenhose',[BlockType.IRON_BOOTS]:'Eisenstiefel',
+  [BlockType.DIAMOND_HELMET]:'Diamanthelm',[BlockType.DIAMOND_CHESTPLATE]:'Diamantrüstung',
+  [BlockType.DIAMOND_LEGGINGS]:'Diamanthose',[BlockType.DIAMOND_BOOTS]:'Diamantstiefel',
+  [BlockType.SHIELD]:'Schild',
+  [BlockType.WOODEN_AXE]:'Holzaxt',[BlockType.STONE_AXE]:'Steinaxt',
+  [BlockType.IRON_AXE]:'Eisenaxt',[BlockType.DIAMOND_AXE]:'Diamantaxt',
+  [BlockType.WOODEN_SHOVEL]:'Holzschaufel',[BlockType.STONE_SHOVEL]:'Steinschaufel',
+  [BlockType.IRON_SHOVEL]:'Eisenschaufel',[BlockType.DIAMOND_SHOVEL]:'Diamantschaufel',
 };
 
 export const ITEM_ONLY_TYPES: ReadonlySet<BlockType> = new Set([
@@ -530,6 +574,13 @@ export const ITEM_ONLY_TYPES: ReadonlySet<BlockType> = new Set([
   BlockType.RAW_BEEF, BlockType.COOKED_BEEF, BlockType.RAW_PORKCHOP, BlockType.COOKED_PORKCHOP,
   BlockType.RAW_MUTTON, BlockType.COOKED_MUTTON, BlockType.APPLE, BlockType.BREAD,
   BlockType.CARROT, BlockType.BAKED_POTATO,
+  BlockType.LEATHER, BlockType.WHEAT,
+  BlockType.LEATHER_HELMET, BlockType.LEATHER_CHESTPLATE, BlockType.LEATHER_LEGGINGS, BlockType.LEATHER_BOOTS,
+  BlockType.IRON_HELMET, BlockType.IRON_CHESTPLATE, BlockType.IRON_LEGGINGS, BlockType.IRON_BOOTS,
+  BlockType.DIAMOND_HELMET, BlockType.DIAMOND_CHESTPLATE, BlockType.DIAMOND_LEGGINGS, BlockType.DIAMOND_BOOTS,
+  BlockType.SHIELD,
+  BlockType.WOODEN_AXE, BlockType.STONE_AXE, BlockType.IRON_AXE, BlockType.DIAMOND_AXE,
+  BlockType.WOODEN_SHOVEL, BlockType.STONE_SHOVEL, BlockType.IRON_SHOVEL, BlockType.DIAMOND_SHOVEL,
 ]);
 
 export function isItemOnly(type: BlockType): boolean {
@@ -564,6 +615,26 @@ function pickaxeTier(type: BlockType): number {
     case BlockType.STONE_PICKAXE: return 2;
     case BlockType.IRON_PICKAXE: return 3;
     case BlockType.DIAMOND_PICKAXE: return 4;
+    default: return 0;
+  }
+}
+
+function axeTier(type: BlockType): number {
+  switch (type) {
+    case BlockType.WOODEN_AXE: return 1;
+    case BlockType.STONE_AXE: return 2;
+    case BlockType.IRON_AXE: return 3;
+    case BlockType.DIAMOND_AXE: return 4;
+    default: return 0;
+  }
+}
+
+function shovelTier(type: BlockType): number {
+  switch (type) {
+    case BlockType.WOODEN_SHOVEL: return 1;
+    case BlockType.STONE_SHOVEL: return 2;
+    case BlockType.IRON_SHOVEL: return 3;
+    case BlockType.DIAMOND_SHOVEL: return 4;
     default: return 0;
   }
 }
@@ -688,8 +759,16 @@ export function getBlockHardness(block: BlockType): number {
 
 export function getMiningSpeedMultiplier(block: BlockType, heldItem: BlockType): number {
   const tier = pickaxeTier(heldItem);
-  if (tier === 0) return 1;
-  return PICKAXE_EFFECTIVE_BLOCKS.has(block) ? 1 + tier : 1 + tier * 0.1;
+  if (tier > 0) return PICKAXE_EFFECTIVE_BLOCKS.has(block) ? 1 + tier : 1 + tier * 0.1;
+  const axe = axeTier(heldItem);
+  if (axe > 0 && HAND_MINED_BLOCKS.has(block)) return 1 + axe * 1.5;
+  const shovel = shovelTier(heldItem);
+  if (shovel > 0 && [BlockType.GRASS, BlockType.DIRT, BlockType.COARSE_DIRT, BlockType.ROOTED_DIRT,
+    BlockType.MUD, BlockType.PODZOL, BlockType.MYCELIUM, BlockType.SOUL_SOIL, BlockType.SAND,
+    BlockType.RED_SAND, BlockType.GRAVEL, BlockType.CLAY, BlockType.SNOW_BLOCK].includes(block)) {
+    return 1 + shovel * 1.5;
+  }
+  return 1;
 }
 
 export function canHarvestBlockWithTool(block: BlockType, heldItem: BlockType): boolean {
@@ -732,6 +811,10 @@ export function getSwordDamage(heldItem: BlockType): number {
     case BlockType.STONE_SWORD: return 4;
     case BlockType.IRON_SWORD: return 6;
     case BlockType.DIAMOND_SWORD: return 8;
+    case BlockType.WOODEN_AXE: return 4;
+    case BlockType.STONE_AXE: return 5;
+    case BlockType.IRON_AXE: return 6;
+    case BlockType.DIAMOND_AXE: return 7;
     default: return 1;
   }
 }
