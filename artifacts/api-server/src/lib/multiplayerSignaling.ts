@@ -777,6 +777,7 @@ export function attachMultiplayerSignaling(server: Server): WebSocketServer {
 
     webSocketServer.handleUpgrade(request, socket, head, (webSocket) => {
       let authenticated = false;
+      let authenticatedAccountId: string | null = null;
       const authTimeout = setTimeout(() => {
         if (!authenticated) webSocket.close(1008, "Authentication required");
       }, 10_000);
@@ -831,12 +832,14 @@ export function attachMultiplayerSignaling(server: Server): WebSocketServer {
             webSocket.close(1008, "Already connected");
             return;
           }
+          authenticatedAccountId = account.id;
           await markAccountOnline(account.id);
           if (webSocket.readyState !== WebSocket.OPEN) return;
           authenticated = true;
 
           if (role === "host") {
             if (rooms.size >= MAX_ACTIVE_ROOMS) {
+              releaseServerSession(account.id, webSocket);
               sendJson(webSocket, {
                 type: "error",
                 message: "Derzeit sind zu viele Web-Welten aktiv. Bitte später erneut versuchen.",
@@ -964,6 +967,7 @@ export function attachMultiplayerSignaling(server: Server): WebSocketServer {
           }
         })().catch((error: unknown) => {
           logger.error({ err: error }, "Multiplayer authentication failed");
+          if (authenticatedAccountId) releaseServerSession(authenticatedAccountId, webSocket);
           sendJson(webSocket, { type: "error", message: "Die Multiplayer-Anmeldung ist fehlgeschlagen." });
           webSocket.close(1011, "Authentication failed");
         });
