@@ -301,7 +301,7 @@ export default function Chat({
   return (
     <>
     <style>{`
-      .tc-chat-input::placeholder { color: #555; opacity: 1; }
+      .tc-chat-input::placeholder { color: #d0d0d0; opacity: 1; }
     `}</style>
     <div data-no-look="1" style={{
       position: 'absolute', bottom: 76, left: 10, zIndex: 20,
@@ -364,8 +364,8 @@ export default function Chat({
             placeholder="Nachricht oder Befehl... (/help)"
             className="tc-chat-input"
             style={{
-              flex: 1, background: '#FFFFFF', border: '1px solid #bbb',
-              color: '#111', borderRadius: 4, padding: '6px 10px', fontSize: 12,
+              flex: 1, background: 'rgba(0,0,0,0.78)', border: '2px solid #fff',
+              color: '#fff', borderRadius: 4, padding: '6px 10px', fontSize: 12,
               fontFamily: '"Courier New", monospace', outline: 'none',
             }}
           />

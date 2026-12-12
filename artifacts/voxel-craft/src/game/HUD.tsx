@@ -5,7 +5,7 @@ import { usePlayerBlockPos } from './playerPosStore';
 import { HUD_PILL_STYLE } from './hudStyle';
 
 // Eigene kleine Komponente: nur sie rendert neu, wenn sich die Blockposition ändert
-function Coordinates() {
+export function Coordinates() {
   const pos = usePlayerBlockPos();
   return <>X:{pos.x} Y:{pos.y} Z:{pos.z}</>;
 }
@@ -107,19 +107,6 @@ export default function HUD({
         <div style={{ position:'absolute', left:'50%', top:0, bottom:0, width:2, background:'rgba(255,255,255,0.85)', marginLeft:-1, boxShadow:'0 0 2px #000' }} />
       </div>
 
-      {/* Top-left: coordinates */}
-      <div style={{
-        position: 'absolute', top: 10, left: 10,
-        color: '#fff', fontSize: 12, display: 'flex', flexDirection: 'column', gap: 6,
-        pointerEvents: 'none',
-      }}>
-        <div style={{
-          background: 'rgba(0,0,0,0.55)', padding: '3px 6px', borderRadius: 3, fontSize: 11,
-        }}>
-          <Coordinates />
-        </div>
-      </div>
-
       <button
         type="button"
         data-touch-btn="1"
@@ -160,15 +147,6 @@ export default function HUD({
           width: '0%', height: '100%', background: '#78d52b',
           boxShadow: 'inset 0 1px 0 #c4ff71',
         }} />
-      </div>
-
-      {/* Top-right: mode badge */}
-      <div style={{
-        ...HUD_PILL_STYLE,
-        position: 'absolute', top: 10, right: 10,
-        pointerEvents: 'none', cursor: 'default',
-      }}>
-        {mode}
       </div>
 
       {/* Bottom: hotbar — interactive */}

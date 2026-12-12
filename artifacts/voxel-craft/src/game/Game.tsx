@@ -10,7 +10,7 @@ import WorldBorderVisual from './WorldBorder';
 import Player from './Player';
 import Animals from './Animals';
 import Mobs from './Mobs';
-import HUD from './HUD';
+import HUD, { Coordinates } from './HUD';
 import DayNight from './DayNight';
 import TouchControls, { TouchState, createTouchState } from './TouchControls';
 import Inventory from './Inventory';
@@ -1312,19 +1312,49 @@ export default function Game() {
         >⚠ WELTGRENZE DEAKTIVIERT — Teleportieren und Reisen über die Grenze möglich</div>
       )}
 
-      {started && !gamePaused && multiplayerRole && (
+      {/* ── Top toolbar (mobile) ─────────────────────────────── */}
+      {started && !dead && (
         <div
           data-no-look="1"
           style={{
-            position: 'absolute', top: 56, right: 10, zIndex: 32,
-            display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4,
-            pointerEvents: 'none',
+            position: 'absolute', top: 14, left: '50%', transform: 'translateX(-50%)',
+            zIndex: 32, width: 'max-content', maxWidth: 'calc(100% - 24px)',
+            display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'center',
+            gap: 6, pointerEvents: 'none',
           }}
         >
-          <div style={{ ...HUD_PILL_STYLE, pointerEvents: 'none' }}>
-            WEB-WELT · {connectedPlayerCount} SPIELER
+          <div role="status" style={{ ...HUD_PILL_STYLE, pointerEvents: 'none' }}>
+            <Coordinates />
           </div>
-          {multiplayerRole === 'host' && multiplayerCode && (
+          <button
+            type="button"
+            aria-label="Inventar öffnen"
+            data-touch-btn="1"
+            onTouchStart={e => { e.stopPropagation(); e.preventDefault(); handleInventoryToggle(); }}
+            onClick={handleInventoryToggle}
+            style={{
+              ...HUD_PILL_STYLE,
+              pointerEvents: 'auto', cursor: 'pointer',
+            }}
+          >📦 Bag</button>
+          <div role="status" style={{ ...HUD_PILL_STYLE, pointerEvents: 'none' }}>
+            {mode === 'CREATIVE' ? 'CREATIVE MODE' : 'SURVIVAL MODE'}
+          </div>
+          {!gamePaused && !survivalRulesLocked && (
+            <div
+              data-touch-btn="1"
+              onTouchStart={event => { event.stopPropagation(); touchRef.current.toggleMode = true; }}
+              onTouchEnd={event => { event.stopPropagation(); touchRef.current.toggleMode = false; }}
+              onTouchCancel={event => { event.stopPropagation(); touchRef.current.toggleMode = false; }}
+              style={{ ...HUD_PILL_STYLE, pointerEvents: 'auto', cursor: 'pointer' }}
+            >⚙ MODE</div>
+          )}
+          {!gamePaused && multiplayerRole && (
+            <div role="status" style={{ ...HUD_PILL_STYLE, pointerEvents: 'none' }}>
+              WEB-WELT · {connectedPlayerCount} SPIELER
+            </div>
+          )}
+          {!gamePaused && multiplayerRole === 'host' && multiplayerCode && (
             <div style={{ ...HUD_PILL_STYLE, gap: 8, pointerEvents: 'auto' }}>
               <span>{multiplayerCode}</span>
               <button
@@ -1341,34 +1371,10 @@ export default function Game() {
                     setMultiplayerStatus(`Code: ${multiplayerCode}`);
                   }
                 }}
-                style={{
-                  ...HUD_PILL_STYLE,
-                  cursor: 'pointer',
-                }}
+                style={{ ...HUD_PILL_STYLE, cursor: 'pointer' }}
               >KOPIEREN</button>
             </div>
           )}
-        </div>
-      )}
-
-      {/* ── Top toolbar (mobile) ─────────────────────────────── */}
-      {started && !dead && (
-        <div style={{
-          position: 'absolute', top: 14, left: 0, right: 0, height: 36,
-          zIndex: 30, pointerEvents: 'none',
-        }}>
-          <button
-            type="button"
-            aria-label="Inventar öffnen"
-            data-touch-btn="1"
-            onTouchStart={e => { e.stopPropagation(); e.preventDefault(); handleInventoryToggle(); }}
-            onClick={handleInventoryToggle}
-            style={{
-              ...HUD_PILL_STYLE,
-              position: 'absolute', top: 0, right: 'calc(50% + 50px)',
-              pointerEvents: 'auto', cursor: 'pointer',
-            }}
-          >📦 Bag</button>
           {!gamePaused && (
             <>
               <button
@@ -1380,7 +1386,6 @@ export default function Game() {
                 onTouchStart={event => { event.stopPropagation(); event.preventDefault(); handlePauseGame(); }}
                 style={{
                   ...HUD_PILL_STYLE,
-                  position: 'absolute', top: 0, left: '50%', transform: 'translateX(-50%)',
                   cursor: 'pointer', pointerEvents: 'auto',
                 }}
               >Ⅱ MENU</button>
@@ -1394,7 +1399,6 @@ export default function Game() {
                 onTouchStart={event => { event.stopPropagation(); event.preventDefault(); setChatOpen(open => !open); }}
                 style={{
                   ...HUD_PILL_STYLE,
-                  position: 'absolute', top: 0, left: 'calc(50% + 50px)',
                   cursor: 'pointer', pointerEvents: 'auto',
                 }}
               >💬 CHAT</button>
@@ -1443,7 +1447,6 @@ export default function Game() {
       {started && !gamePaused && (
         <TouchControls
           stateRef={touchRef}
-          allowModeToggle={!survivalRulesLocked}
           creativeMode={mode === 'CREATIVE'}
         />
       )}
