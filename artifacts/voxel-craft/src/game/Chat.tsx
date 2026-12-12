@@ -70,6 +70,10 @@ export default function Chat({
     const onIncomingChat = (e: Event) => {
       const msg = (e as CustomEvent<MultiplayerGameMessage>).detail;
       if (msg.type === 'chat') {
+        if (msg.systemMessage) {
+          addMsg(msg.text, '#FFFF55');
+          return;
+        }
         const label = msg.sender || (msg.playerId ? `Spieler ${msg.playerId.slice(0, 4)}` : 'Spieler');
         if (msg.privateMessage === 'sent') {
           addMsg(`[Privat an ${msg.recipient ?? 'Spieler'}]: ${msg.text}`, '#ff9bf2', true);

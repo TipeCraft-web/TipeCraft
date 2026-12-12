@@ -350,6 +350,24 @@ function sendPlayersList(room: Room, socket?: WebSocket): void {
   }
 }
 
+function broadcastRoomSystemMessage(room: Room, text: string, excludePeerId?: string): void {
+  const gameMessage = {
+    type: "chat",
+    text,
+    sender: "Server",
+    timestamp: Date.now(),
+    systemMessage: true,
+  };
+  for (const peer of room.peers.values()) {
+    if (peer.id === excludePeerId) continue;
+    sendJson(peer.socket, {
+      type: "game-data",
+      fromId: room.host.id,
+      data: gameMessage,
+    });
+  }
+}
+
 function handleChatUtilityCommand(room: Room, peer: RoomPeer, text: string): boolean {
   if (/^\/players(?:\s|$)/i.test(text)) {
     sendPlayersList(room, peer.socket ?? undefined);
@@ -442,6 +460,7 @@ function handleChatUtilityCommand(room: Room, peer: RoomPeer, text: string): boo
 function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
   room.peers.set(peer.id, peer);
   sendPlayersList(room);
+  broadcastRoomSystemMessage(room, `${peer.username} joined the game`);
 
   socket.on("message", async (data, isBinary) => {
     const payload = Array.isArray(data)
@@ -860,7 +879,9 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
         logger.error({ err: error, username: peer.username }, "Failed to record multiplayer playtime");
       });
     }
+    if (!room.isDedicated && rooms.get(room.code) !== room) return;
     if (peer.role === "host") {
+      broadcastRoomSystemMessage(room, `${peer.username} left the game`, peer.id);
       closeRoom(room, "Host left");
       return;
     }
@@ -875,6 +896,7 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
       sendJson(room.host.socket, { type: "peer-left", peerId: peer.id });
     }
     sendPlayersList(room);
+    broadcastRoomSystemMessage(room, `${peer.username} left the game`);
   });
 
   socket.on("error", (error) => {
