@@ -287,6 +287,8 @@ export default function World({
     opaqueMat.current.needsUpdate = true;
   }, [shadows, playerChunkRef]);
 
+    const loadStartTimeRef = useRef<number>(0);
+
   useLayoutEffect(() => {
     for (const key of Array.from(chunkMap.current.keys())) {
       removeChunkMeshes(groupRef.current, chunkMap.current, key);
@@ -297,7 +299,9 @@ export default function World({
     lastLoadProgressRef.current = -1;
     readyWorldRevisionRef.current = -1;
     needsScanRef.current = true;
+    loadStartTimeRef.current = performance.now();
   }, [worldRevision]);
+
   useEffect(() => {
     workerSetupCompleteRef.current = false;
     const slots: ChunkWorkerSlot[] = [];
@@ -486,8 +490,19 @@ export default function World({
       }
       return result;
     };
+        if (
+      isWorldLoading &&
+      chunkMap.current.size === 0 &&
+      loadStartTimeRef.current > 0 &&
+      performance.now() - loadStartTimeRef.current > 1500
+    ) {
+      for (const slot of workerSlotsRef.current) slot.failed = true;
+      pendingJobsRef.current.clear();
+      needsScanRef.current = true;
+    }
 
     const availableWorkers = workerSlotsRef.current.filter(slot => !slot.failed);
+
 
     const dispatchJob = (key: string) => {
       const [cxStr, czStr] = key.split(',');
