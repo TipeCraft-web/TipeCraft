@@ -13,6 +13,7 @@ export interface PlayerStateMessage {
   type: 'player-state';
   playerId?: string;
   username?: string;
+  isAdmin?: boolean;
   x: number;
   y: number;
   z: number;
@@ -172,6 +173,7 @@ export class MultiplayerSession {
   private role: MultiplayerRole | null = null;
   private isDedicated = false;
   private readonly peerUsernames = new Map<string, string>();
+  private readonly peerAdmins = new Map<string, boolean>();
   localPlayerId = '';
 
   constructor(
@@ -274,6 +276,8 @@ export class MultiplayerSession {
           return;
         }
         if (message.type === 'peer-left') {
+          this.peerUsernames.delete(message.peerId);
+          this.peerAdmins.delete(message.peerId);
           if (this.isDedicated) {
             this.callbacks.onPeerDisconnected(message.peerId);
           } else {
@@ -282,7 +286,20 @@ export class MultiplayerSession {
           return;
         }
         if (message.type === 'players-list' && Array.isArray(message.players)) {
-          this.callbacks.onPlayersChanged(message.players);
+          const players = message.players.filter((player): player is OnlinePlayer =>
+            isRecord(player) &&
+            typeof player.peerId === 'string' &&
+            typeof player.username === 'string' &&
+            typeof player.isAdmin === 'boolean' &&
+            typeof player.isHost === 'boolean'
+          );
+          this.peerUsernames.clear();
+          this.peerAdmins.clear();
+          for (const player of players) {
+            this.peerUsernames.set(player.peerId, player.username);
+            this.peerAdmins.set(player.peerId, player.isAdmin);
+          }
+          this.callbacks.onPlayersChanged(players);
           return;
         }
         if (message.type === 'room-closed') {
@@ -417,16 +434,18 @@ export class MultiplayerSession {
         message.type === 'chat' &&
         (message.privateMessage !== undefined || /^\/(?:msg|tell|w)(?:\s|$)/i.test(message.text))
       ) return;
-
       let normalized: MultiplayerGameMessage = message;
-      if (normalized.type === 'player-state' || normalized.type === 'chat') {
+      if (normalized.type === 'player-state') {
+        const statePlayerId = this.role === 'host' ? peerId : normalized.playerId;
+        if (!statePlayerId || !this.peerAdmins.has(statePlayerId)) return;
         normalized = {
           ...normalized,
-          playerId: peerId,
-          ...(normalized.type === 'player-state'
-            ? { username: this.peerUsernames.get(peerId) }
-            : { sender: this.peerUsernames.get(peerId) }),
+          playerId: statePlayerId,
+          username: this.peerUsernames.get(statePlayerId),
+          isAdmin: this.peerAdmins.get(statePlayerId) === true,
         };
+      } else if (normalized.type === 'chat') {
+        normalized = { ...normalized, playerId: peerId, sender: this.peerUsernames.get(peerId) };
       }
       if (
         this.role === 'host' &&
