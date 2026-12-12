@@ -1776,6 +1776,26 @@ export default function Game() {
             onClick={() => setThirdPerson(value => !value)}
             style={{ ...HUD_PILL_STYLE, cursor: 'pointer', pointerEvents: 'auto' }}
           >{thirdPerson ? '3RD PERSON' : '1ST PERSON'}</button>
+          {supportsTouchControls && (
+            <button
+              type="button"
+              aria-label={settings.showStats ? 'F3-Debug-HUD ausblenden' : 'F3-Debug-HUD einblenden'}
+              aria-pressed={settings.showStats}
+              title="F3 Debug-HUD"
+              data-touch-btn="1"
+              onTouchStart={event => {
+                event.stopPropagation();
+                event.preventDefault();
+                updateSettings({ showStats: !getSettings().showStats });
+              }}
+              onClick={() => updateSettings({ showStats: !getSettings().showStats })}
+              style={{
+                ...HUD_PILL_STYLE,
+                pointerEvents: 'auto', cursor: 'pointer',
+                background: settings.showStats ? 'rgba(80,80,80,0.96)' : HUD_PILL_STYLE.background,
+              }}
+            >F3</button>
+          )}
           <button
             type="button"
             aria-label="Inventar öffnen"

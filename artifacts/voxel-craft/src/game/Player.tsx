@@ -760,6 +760,7 @@ export default function Player({
 
     const doBreak = lmbDown.current || t.doBreak;
     const doPlace = rmbDown.current || t.doPlace;
+    const doAttack = doBreak || t.doAttack;
     const activeHeldType = hotbar.current[slot.current] ?? BlockType.AIR;
     const nowPerformance = performance.now();
     if (activeHeldType === BlockType.BOW) {
@@ -812,7 +813,7 @@ export default function Player({
     }
     if (!doBreak || curMode !== 'SURVIVAL') breakingRef.current.active = false;
 
-    if (locked || doBreak || doPlace || getSettings().showStats) {
+    if (locked || doBreak || doPlace || doAttack || getSettings().showStats) {
       camera.getWorldDirection(dir3.current);
       const reach = curMode === 'CREATIVE' ? MAX_REACH_CREATIVE : MAX_REACH_SURVIVAL;
       const ray   = castRay(eyePos.current, dir3.current, reach);
@@ -825,11 +826,11 @@ export default function Player({
         }
         : null;
 
-      const mobHit = doBreak
+      const mobHit = doAttack
         ? raycastMobs(eyePos.current.x, eyePos.current.y, eyePos.current.z, dir3.current.x, dir3.current.y, dir3.current.z, reach)
         : null;
 
-      const playerHit = doBreak && pvpEnabled
+      const playerHit = doAttack && pvpEnabled
         ? raycastRemotePlayers(eyePos.current, dir3.current, remotePlayers, reach)
         : null;
       if (playerHit && (!ray.hit || playerHit.distance < ray.dist) &&
@@ -843,7 +844,7 @@ export default function Player({
         }
       } else if (mobHit && (!ray.hit || mobHit.dist < ray.dist)) {
         breakingRef.current.active = false;
-        if (doBreak) {
+        if (doAttack) {
           const now = Date.now();
           if (now - lastHit.current > 400) {
             const weapon = hotbar.current[slot.current] ?? BlockType.AIR;
