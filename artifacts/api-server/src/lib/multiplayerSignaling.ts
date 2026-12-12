@@ -4,6 +4,13 @@ import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocket, WebSocketServer } from "ws";
 import { logger } from "./logger";
+import {
+  getDatabase,
+  markAccountOnline,
+  recordAccountDisconnect,
+  verifySessionToken,
+  type Account,
+} from "./accountStore";
 
 type PeerRole = "host" | "guest";
 
@@ -11,6 +18,10 @@ interface RoomPeer {
   id: string;
   role: PeerRole;
   socket: WebSocket | null;
+  accountId: string;
+  username: string;
+  isAdmin: boolean;
+  connectedAt: number;
 }
 
 interface BlockChange {
@@ -47,7 +58,6 @@ interface Room {
 }
 
 const DEDICATED_CODE = "999999";
-const ADMIN_PASSWORD = process.env.SPAWN_ADMIN_PASSWORD || "ollebafar";
 const MAX_BLOCK_HISTORY = 100_000;
 const MAX_CHAT_HISTORY = 100;
 const BLOCK_BATCH_SIZE = 250;
@@ -76,58 +86,18 @@ const MAX_SIGNAL_BYTES = 1_048_576;
 let saveTimer: NodeJS.Timeout | null = null;
 let isSavingToDb = false;
 
-function getTursoConfig(): { url: string; token: string } | null {
-  const rawUrl = process.env.TURSO_DATABASE_URL?.trim();
-  const token = process.env.TURSO_AUTH_TOKEN?.trim();
-  if (!rawUrl || !token) return null;
-  const httpUrl = rawUrl.replace(/^libsql:\/\//i, "https://").replace(/\/+$/, "");
-  return { url: `${httpUrl}/v2/pipeline`, token };
-}
-
 async function executeTurso(
   sql: string,
   args: Array<{ type: "text"; value: string } | { type: "integer"; value: string }> = [],
-): Promise<unknown[][] | null> {
-  const cfg = getTursoConfig();
-  if (!cfg) return null;
-
-  const response = await fetch(cfg.url, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${cfg.token}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      requests: [
-        { type: "execute", stmt: { sql, args } },
-        { type: "close" },
-      ],
-    }),
-  });
-
-  if (!response.ok) {
-    throw new Error(`Turso HTTP ${response.status}`);
-  }
-  const data = (await response.json()) as {
-    results?: Array<{
-      type?: string;
-      response?: { result?: { rows?: Array<Array<{ value?: string }>> } };
-      error?: { message?: string };
-    }>;
-  };
-  const first = data.results?.[0];
-  if (first?.type === "error") {
-    throw new Error(first.error?.message || "Turso SQL error");
-  }
-  const rows = first?.response?.result?.rows ?? [];
-  return rows.map((row) => row.map((cell) => cell.value ?? null));
+): Promise<Array<Array<string | null>>> {
+  const result = await getDatabase().execute({ sql, args: args.map((arg) => arg.value) });
+  return result.rows.map((row) => result.columns.map((_, index) => {
+    const value = row[index];
+    return value == null ? null : String(value);
+  }));
 }
 
 async function initAndLoadDedicatedWorld(room: Room): Promise<void> {
-  if (!getTursoConfig()) {
-    logger.warn("TURSO_DATABASE_URL oder TURSO_AUTH_TOKEN fehlt - Welt läuft nur im RAM.");
-    return;
-  }
   try {
     await executeTurso(
       "CREATE TABLE IF NOT EXISTS dedicated_worlds (code TEXT PRIMARY KEY, state_json TEXT NOT NULL, updated_at INTEGER NOT NULL)",
@@ -197,7 +167,7 @@ async function initAndLoadDedicatedWorld(room: Room): Promise<void> {
 }
 
 async function saveDedicatedWorldNow(room: Room): Promise<void> {
-  if (!getTursoConfig() || isSavingToDb) return;
+  if (isSavingToDb) return;
   isSavingToDb = true;
   try {
     const payload = JSON.stringify({
@@ -223,7 +193,6 @@ async function saveDedicatedWorldNow(room: Room): Promise<void> {
 }
 
 function scheduleSaveDedicatedWorld(room: Room): void {
-  if (!getTursoConfig()) return;
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
     saveTimer = null;
@@ -253,7 +222,15 @@ function ensureDedicatedRoom(): Room {
   const existing = rooms.get(DEDICATED_CODE);
   if (existing) return existing;
 
-  const serverHost: RoomPeer = { id: "server-host", role: "host", socket: null };
+  const serverHost: RoomPeer = {
+    id: "server-host",
+    role: "host",
+    socket: null,
+    accountId: "",
+    username: "Server",
+    isAdmin: true,
+    connectedAt: Date.now(),
+  };
   const dedicatedRoom: Room = {
     code: DEDICATED_CODE,
     host: serverHost,
@@ -287,13 +264,21 @@ function ensureDedicatedRoom(): Room {
   return dedicatedRoom;
 }
 
-function createRoom(hostSocket: WebSocket): Room {
+function createRoom(hostSocket: WebSocket, account: Account): Room {
   let code = "";
   do {
     code = String(randomInt(100_000, 1_000_000));
   } while (rooms.has(code) || code === DEDICATED_CODE);
 
-  const host: RoomPeer = { id: randomUUID(), role: "host", socket: hostSocket };
+  const host: RoomPeer = {
+    id: randomUUID(),
+    role: "host",
+    socket: hostSocket,
+    accountId: account.id,
+    username: account.username,
+    isAdmin: account.isAdmin,
+    connectedAt: Date.now(),
+  };
   const room: Room = {
     code,
     host,
@@ -371,7 +356,7 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
     ) {
       const gameMsg = packet.data as Record<string, unknown>;
       if (gameMsg.type === "player-state") {
-        const normalized = { ...gameMsg, playerId: peer.id };
+        const normalized = { ...gameMsg, playerId: peer.id, username: peer.username };
         broadcastDedicated(room, peer.id, normalized);
       } else if (gameMsg.type === "block-change") {
         if (
@@ -426,25 +411,23 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
       } else if (gameMsg.type === "chat" && typeof gameMsg.text === "string") {
         const cleanText = gameMsg.text.trim().slice(0, 300);
 
-        // Geheimer Admin-Befehl: /spawnprotection on|off <passwort>
-        if (cleanText.toLowerCase().startsWith("/spawnprotection")) {
-          const parts = cleanText.split(/\s+/);
-          const modeArg = parts[1]?.toLowerCase();
-          const passArg = parts[2];
-
-          if (passArg !== ADMIN_PASSWORD) {
+        if (/^\/spawnprotection(?:\s|$)/i.test(cleanText)) {
+          if (!peer.isAdmin) {
             sendJson(socket, {
               type: "game-data",
               fromId: room.host.id,
               data: {
                 type: "chat",
-                text: "Falsches Passwort!",
+                text: "Dir fehlt die Berechtigung für diesen Admin-Befehl.",
                 sender: "Server",
                 timestamp: Date.now(),
               },
             });
             return;
           }
+
+          const parts = cleanText.split(/\s+/);
+          const modeArg = parts[1]?.toLowerCase();
 
           if (modeArg === "on") {
             room.spawnProtectionEnabled = true;
@@ -485,7 +468,7 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
               fromId: room.host.id,
               data: {
                 type: "chat",
-                text: "Nutzung: /spawnprotection on|off <passwort>",
+                text: "Nutzung: /spawnprotection on|off",
                 sender: "Server",
                 timestamp: Date.now(),
               },
@@ -499,7 +482,7 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
           const chatItem: ChatItem = {
             type: "chat",
             text: cleanText,
-            sender: typeof gameMsg.sender === "string" ? gameMsg.sender.trim().slice(0, 32) : undefined,
+            sender: peer.username,
             playerId: peer.id,
             timestamp: Date.now(),
           };
@@ -552,6 +535,11 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
   });
 
   socket.on("close", () => {
+    if (peer.accountId) {
+      void recordAccountDisconnect(peer.accountId, peer.connectedAt).catch((error: unknown) => {
+        logger.error({ err: error, username: peer.username }, "Failed to record multiplayer playtime");
+      });
+    }
     if (peer.role === "host") {
       closeRoom(room, "Host left");
       return;
@@ -601,94 +589,152 @@ export function attachMultiplayerSignaling(server: Server): WebSocketServer {
     }
 
     webSocketServer.handleUpgrade(request, socket, head, (webSocket) => {
-      if (role === "host") {
-        if (rooms.size >= MAX_ACTIVE_ROOMS) {
-          sendJson(webSocket, {
-            type: "error",
-            message: "Derzeit sind zu viele Web-Welten aktiv. Bitte später erneut versuchen.",
-          });
-          webSocket.close(1013, "Too many rooms");
-          return;
-        }
-        const room = createRoom(webSocket);
-        attachPeer(webSocket, room, room.host);
-        return;
-      }
+      let authenticated = false;
+      const authTimeout = setTimeout(() => {
+        if (!authenticated) webSocket.close(1008, "Authentication required");
+      }, 10_000);
+      webSocket.once("close", () => clearTimeout(authTimeout));
 
-      const room = rooms.get(code);
-      const isHostAlive =
-        room?.isDedicated || room?.host.socket?.readyState === WebSocket.OPEN;
-      if (!room || room.expiresAt <= Date.now() || !isHostAlive) {
-        sendJson(webSocket, {
-          type: "error",
-          message: "Diese Web-Welt wurde nicht gefunden oder ist nicht mehr verfügbar.",
-        });
-        webSocket.close(1008, "Room not found");
-        return;
-      }
-      if (room.peers.size - 1 >= MAX_GUESTS) {
-        sendJson(webSocket, {
-          type: "error",
-          message: "Diese Web-Welt ist bereits voll.",
-        });
-        webSocket.close(1008, "Room full");
-        return;
-      }
-
-      const guest: RoomPeer = { id: randomUUID(), role: "guest", socket: webSocket };
-      if (!room.isDedicated) room.expiresAt = Date.now() + ROOM_TTL_MS;
-      attachPeer(webSocket, room, guest);
-
-      sendJson(webSocket, {
-        type: "joined",
-        peerId: guest.id,
-        hostId: room.host.id,
-        dedicated: Boolean(room.isDedicated),
-      });
-
-      if (room.isDedicated) {
-        sendJson(webSocket, {
-          type: "game-data",
-          fromId: room.host.id,
-          data: room.worldInit,
-        });
-
-        const allBlocks = room.blockMap ? [...room.blockMap.values()] : [];
-        for (let i = 0; i < allBlocks.length; i += BLOCK_BATCH_SIZE) {
-          sendJson(webSocket, {
-            type: "game-data",
-            fromId: room.host.id,
-            data: { type: "block-history", changes: allBlocks.slice(i, i + BLOCK_BATCH_SIZE) },
-          });
-        }
-
-        sendJson(webSocket, {
-          type: "game-data",
-          fromId: room.host.id,
-          data: {
-            type: "time-sync",
-            dayTime: getCurrentDedicatedDayTime(room),
-            weather: room.weather ?? "clear",
-            weatherTimer: room.weatherTimer ?? 300,
-          },
-        });
-
-        for (const msg of room.chatHistory ?? []) {
-          sendJson(webSocket, {
-            type: "game-data",
-            fromId: room.host.id,
-            data: msg,
-          });
-        }
-
-        for (const other of room.peers.values()) {
-          if (other.id !== guest.id && other.socket) {
-            sendJson(other.socket, { type: "peer-joined", peerId: guest.id });
+      webSocket.once("message", (data, isBinary) => {
+        clearTimeout(authTimeout);
+        void (async () => {
+          if (isBinary || Buffer.byteLength(data.toString()) > MAX_SIGNAL_BYTES) {
+            webSocket.close(1009, "Invalid authentication message");
+            return;
           }
-        }
-      } else {
-        sendJson(room.host.socket, { type: "peer-joined", peerId: guest.id });
-      }
+          let message: unknown;
+          try {
+            message = JSON.parse(data.toString());
+          } catch {
+            webSocket.close(1003, "Invalid authentication message");
+            return;
+          }
+          if (!message || typeof message !== "object") {
+            webSocket.close(1008, "Authentication required");
+            return;
+          }
+          const authMessage = message as Record<string, unknown>;
+          if (authMessage.type !== "authenticate" || typeof authMessage.token !== "string") {
+            sendJson(webSocket, { type: "error", message: "Bitte melde dich an, bevor du Multiplayer beitrittst." });
+            webSocket.close(1008, "Authentication required");
+            return;
+          }
+
+          const account = await verifySessionToken(authMessage.token);
+          if (!account) {
+            sendJson(webSocket, { type: "error", message: "Deine Sitzung ist ungültig oder abgelaufen. Bitte melde dich erneut an." });
+            webSocket.close(1008, "Invalid session");
+            return;
+          }
+          await markAccountOnline(account.id);
+          if (webSocket.readyState !== WebSocket.OPEN) return;
+          authenticated = true;
+
+          if (role === "host") {
+            if (rooms.size >= MAX_ACTIVE_ROOMS) {
+              sendJson(webSocket, {
+                type: "error",
+                message: "Derzeit sind zu viele Web-Welten aktiv. Bitte später erneut versuchen.",
+              });
+              webSocket.close(1013, "Too many rooms");
+              return;
+            }
+            const room = createRoom(webSocket, account);
+            attachPeer(webSocket, room, room.host);
+            return;
+          }
+
+          const room = rooms.get(code);
+          const isHostAlive =
+            room?.isDedicated || room?.host.socket?.readyState === WebSocket.OPEN;
+          if (!room || room.expiresAt <= Date.now() || !isHostAlive) {
+            sendJson(webSocket, {
+              type: "error",
+              message: "Diese Web-Welt wurde nicht gefunden oder ist nicht mehr verfügbar.",
+            });
+            webSocket.close(1008, "Room not found");
+            return;
+          }
+          if (room.peers.size - 1 >= MAX_GUESTS) {
+            sendJson(webSocket, {
+              type: "error",
+              message: "Diese Web-Welt ist bereits voll.",
+            });
+            webSocket.close(1008, "Room full");
+            return;
+          }
+
+          const guest: RoomPeer = {
+            id: randomUUID(),
+            role: "guest",
+            socket: webSocket,
+            accountId: account.id,
+            username: account.username,
+            isAdmin: account.isAdmin,
+            connectedAt: Date.now(),
+          };
+          if (!room.isDedicated) room.expiresAt = Date.now() + ROOM_TTL_MS;
+          attachPeer(webSocket, room, guest);
+
+          sendJson(webSocket, {
+            type: "joined",
+            peerId: guest.id,
+            hostId: room.host.id,
+            dedicated: Boolean(room.isDedicated),
+            username: guest.username,
+            hostUsername: room.isDedicated ? undefined : room.host.username,
+          });
+
+          if (room.isDedicated) {
+            sendJson(webSocket, {
+              type: "game-data",
+              fromId: room.host.id,
+              data: room.worldInit,
+            });
+
+            const allBlocks = room.blockMap ? [...room.blockMap.values()] : [];
+            for (let i = 0; i < allBlocks.length; i += BLOCK_BATCH_SIZE) {
+              sendJson(webSocket, {
+                type: "game-data",
+                fromId: room.host.id,
+                data: { type: "block-history", changes: allBlocks.slice(i, i + BLOCK_BATCH_SIZE) },
+              });
+            }
+
+            sendJson(webSocket, {
+              type: "game-data",
+              fromId: room.host.id,
+              data: {
+                type: "time-sync",
+                dayTime: getCurrentDedicatedDayTime(room),
+                weather: room.weather ?? "clear",
+                weatherTimer: room.weatherTimer ?? 300,
+              },
+            });
+
+            for (const msg of room.chatHistory ?? []) {
+              sendJson(webSocket, {
+                type: "game-data",
+                fromId: room.host.id,
+                data: msg,
+              });
+            }
+
+            for (const other of room.peers.values()) {
+              if (other.id !== guest.id && other.socket) {
+                sendJson(other.socket, { type: "peer-joined", peerId: guest.id, username: guest.username });
+                sendJson(webSocket, { type: "peer-joined", peerId: other.id, username: other.username });
+              }
+            }
+          } else {
+            sendJson(room.host.socket, { type: "peer-joined", peerId: guest.id, username: guest.username });
+          }
+        })().catch((error: unknown) => {
+          logger.error({ err: error }, "Multiplayer authentication failed");
+          sendJson(webSocket, { type: "error", message: "Die Multiplayer-Anmeldung ist fehlgeschlagen." });
+          webSocket.close(1011, "Authentication failed");
+        });
+      });
     });
   });
 

@@ -12,6 +12,7 @@ export interface BlockChangeMessage {
 export interface PlayerStateMessage {
   type: 'player-state';
   playerId?: string;
+  username?: string;
   x: number;
   y: number;
   z: number;
@@ -64,8 +65,8 @@ type SignalMessage =
 
 type ServerMessage =
   | { type: 'room-created'; code: string; peerId: string }
-  | { type: 'joined'; peerId: string; hostId: string; dedicated?: boolean }
-  | { type: 'peer-joined'; peerId: string }
+  | { type: 'joined'; peerId: string; hostId: string; dedicated?: boolean; username?: string; hostUsername?: string }
+  | { type: 'peer-joined'; peerId: string; username?: string }
   | { type: 'peer-left'; peerId: string }
   | { type: 'signal'; fromId: string; signal: SignalMessage }
   | { type: 'game-data'; fromId: string; data: unknown }
@@ -157,9 +158,13 @@ export class MultiplayerSession {
   private hostId: string | null = null;
   private role: MultiplayerRole | null = null;
   private isDedicated = false;
+  private readonly peerUsernames = new Map<string, string>();
   localPlayerId = '';
 
-  constructor(private readonly callbacks: MultiplayerCallbacks) {
+  constructor(
+    private readonly callbacks: MultiplayerCallbacks,
+    private readonly identity: { token: string; username: string },
+  ) {
     activeMultiplayerSession = this;
   }
 
@@ -195,9 +200,7 @@ export class MultiplayerSession {
       let settled = false;
 
       socket.onopen = () => {
-        this.heartbeatTimer = window.setInterval(() => {
-          if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'heartbeat' }));
-        }, 25_000);
+        socket.send(JSON.stringify({ type: 'authenticate', token: this.identity.token }));
       };
 
       socket.onmessage = event => {
@@ -219,6 +222,7 @@ export class MultiplayerSession {
         }
         if (message.type === 'room-created') {
           this.localPlayerId = message.peerId;
+          this.startHeartbeat(socket);
           this.callbacks.onRoomCreated(message.code);
           if (!settled) {
             settled = true;
@@ -230,6 +234,8 @@ export class MultiplayerSession {
           this.localPlayerId = message.peerId;
           this.hostId = message.hostId;
           this.isDedicated = Boolean(message.dedicated);
+          if (message.hostUsername) this.peerUsernames.set(message.hostId, message.hostUsername);
+          this.startHeartbeat(socket);
           this.callbacks.onJoined();
           if (this.isDedicated) {
             this.callbacks.onPeerConnected(message.hostId);
@@ -246,7 +252,12 @@ export class MultiplayerSession {
           return;
         }
         if (message.type === 'peer-joined' && this.role === 'host') {
+          if (message.username) this.peerUsernames.set(message.peerId, message.username);
           void this.ensurePeer(message.peerId, true);
+          return;
+        }
+        if (message.type === 'peer-joined') {
+          if (message.username) this.peerUsernames.set(message.peerId, message.username);
           return;
         }
         if (message.type === 'peer-left') {
@@ -287,6 +298,13 @@ export class MultiplayerSession {
         }
       };
     });
+  }
+
+  private startHeartbeat(socket: WebSocket): void {
+    if (this.heartbeatTimer !== null) window.clearInterval(this.heartbeatTimer);
+    this.heartbeatTimer = window.setInterval(() => {
+      if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'heartbeat' }));
+    }, 25_000);
   }
 
   private async ensurePeer(peerId: string, initiator: boolean): Promise<PeerConnectionEntry> {
@@ -380,8 +398,14 @@ export class MultiplayerSession {
       if (!isGameMessage(message)) return;
 
       let normalized: MultiplayerGameMessage = message;
-      if (this.role === 'host' && (normalized.type === 'player-state' || normalized.type === 'chat')) {
-        normalized = { ...normalized, playerId: peerId };
+      if (normalized.type === 'player-state' || normalized.type === 'chat') {
+        normalized = {
+          ...normalized,
+          playerId: peerId,
+          ...(normalized.type === 'player-state'
+            ? { username: this.peerUsernames.get(peerId) }
+            : { sender: this.peerUsernames.get(peerId) }),
+        };
       }
       if (
         this.role === 'host' &&

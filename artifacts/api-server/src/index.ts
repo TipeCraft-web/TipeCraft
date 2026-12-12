@@ -2,6 +2,7 @@ import app from "./app";
 import { logger } from "./lib/logger";
 import { createServer } from "node:http";
 import { attachMultiplayerSignaling } from "./lib/multiplayerSignaling";
+import { initializeAccountStore } from "./lib/accountStore";
 
 const rawPort = process.env["PORT"];
 
@@ -18,6 +19,7 @@ if (Number.isNaN(port) || port <= 0) {
 }
 
 const server = createServer(app);
+await initializeAccountStore();
 const signalingServer = attachMultiplayerSignaling(server);
 
 server.listen(port, () => {

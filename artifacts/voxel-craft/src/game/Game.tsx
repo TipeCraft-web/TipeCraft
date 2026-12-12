@@ -39,6 +39,7 @@ import {
 } from './multiplayer';
 import RemotePlayerAvatar, { type RemotePlayerSnapshot } from './RemotePlayerAvatar';
 import StartupSplash from './StartupSplash';
+import { ACCOUNT_TOKEN_STORAGE_KEY, type AuthAccount } from './account';
 
 export enum Controls {
   forward = 'forward',
@@ -117,6 +118,8 @@ export default function Game() {
   const [optionsOpen,    setOptionsOpen    ] = useState(false);
   const settings = useSettings();
   const [menuScreen, setMenuScreen] = useState<MenuScreen>('title');
+  const [account, setAccount] = useState<AuthAccount | null>(null);
+  const [accountToken, setAccountToken] = useState<string | null>(null);
   const [worlds, setWorlds] = useState<SavedWorldMeta[]>([]);
   const [worldListState, setWorldListState] = useState<WorldListState>('loading');
   const [selectedWorldId, setSelectedWorldId] = useState<string | null>(null);
@@ -152,6 +155,30 @@ export default function Game() {
   const [archiveMessage, setArchiveMessage] = useState('');
   const [drops,          setDrops]          = useState<DroppedItem[]>([]);
 
+  useEffect(() => {
+    const storedToken = window.localStorage.getItem(ACCOUNT_TOKEN_STORAGE_KEY);
+    if (!storedToken) return;
+    setAccountToken(storedToken);
+    let active = true;
+    void fetch('/api/auth/me', { headers: { Authorization: `Bearer ${storedToken}` } })
+      .then(async response => {
+        const data = await response.json() as { account?: AuthAccount };
+        if (!response.ok || !data.account) throw new Error('Session abgelaufen');
+        if (active) setAccount(data.account);
+      })
+      .catch(() => {
+        window.localStorage.removeItem(ACCOUNT_TOKEN_STORAGE_KEY);
+        if (active) setAccountToken(null);
+      });
+    return () => { active = false; };
+  }, []);
+
+  const handleAccountAuthenticated = useCallback((user: AuthAccount, token: string) => {
+    window.localStorage.setItem(ACCOUNT_TOKEN_STORAGE_KEY, token);
+    setAccount(user);
+    setAccountToken(token);
+  }, []);
+
   const [uiState, setUiState] = useState<UIState>({
     health: 20, hunger: 20,
     hotbar: [...HOTBAR_CREATIVE], selectedSlot: 0,
@@ -181,6 +208,18 @@ export default function Game() {
   const dayTimeRef     = useRef<number>(0.5);
   const multiplayerSessionRef = useRef<MultiplayerSession | null>(null);
   const multiplayerRoleRef = useRef<MultiplayerRole | null>(null);
+  const handleAccountLogout = useCallback(() => {
+    multiplayerSessionRef.current?.close();
+    multiplayerSessionRef.current = null;
+    multiplayerRoleRef.current = null;
+    setMultiplayerRole(null);
+    setMultiplayerCode('');
+    setConnectedPlayerCount(0);
+    setRemotePlayers([]);
+    window.localStorage.removeItem(ACCOUNT_TOKEN_STORAGE_KEY);
+    setAccount(null);
+    setAccountToken(null);
+  }, []);
   const awaitingHostWorldRef = useRef(false);
   const blockHistoryRef = useRef<Map<string, BlockChangeMessage>>(new Map());
   const uiStateRef = useRef(uiState);
@@ -314,6 +353,7 @@ export default function Game() {
           Math.abs(message.x) > 1_048_576 || Math.abs(message.z) > 1_048_576) return;
       const player: RemotePlayerSnapshot = {
         playerId: message.playerId,
+        username: message.username || message.playerId,
         x: message.x,
         y: message.y,
         z: message.z,
@@ -327,7 +367,9 @@ export default function Game() {
     }
   }, [handleWorldInit]);
 
-  const createMultiplayerSession = useCallback(() => new MultiplayerSession({
+  const createMultiplayerSession = useCallback(() => {
+    if (!accountToken) throw new Error('Bitte anmelden für Multiplayer.');
+    return new MultiplayerSession({
     onRoomCreated: code => {
       setMultiplayerCode(code);
       setMultiplayerStatus('Web-Welt bereit. Teile diesen Code mit deinen Mitspielern.');
@@ -399,7 +441,8 @@ export default function Game() {
         setMenuScreen('multiplayer');
       }
     },
-  }), [handleMultiplayerData]);
+    }, { token: accountToken, username: account?.username ?? '' });
+  }, [accountToken, account?.username, handleMultiplayerData]);
 
   // ── Welten im Browser speichern ──────────────────────────────────────────
   const refreshWorlds = useCallback(async () => {
@@ -869,6 +912,11 @@ export default function Game() {
   }, [enterLoadedWorld, refreshWorlds, worldListState]);
 
   const hostWorldWith = useCallback(async (start: () => Promise<void>) => {
+    if (!accountToken) {
+      setMultiplayerStatus('Bitte anmelden für Multiplayer.');
+      setMenuScreen('title');
+      return;
+    }
     setMultiplayerStatus('Erstelle Web-Welt …');
     setMultiplayerCode('');
     setConnectedPlayerCount(1);
@@ -892,7 +940,7 @@ export default function Game() {
       setWorldLoading(false);
       setMultiplayerStatus(error instanceof Error ? error.message : 'Web-Welt konnte nicht gestartet werden.');
     }
-  }, [createMultiplayerSession]);
+  }, [accountToken, createMultiplayerSession]);
 
   const handleHostSavedWorld = useCallback((id: string) => {
     void hostWorldWith(() => playSavedWorld(id));
@@ -917,6 +965,11 @@ export default function Game() {
   }, []);
 
    const handleJoinWebWorld = useCallback(async (directCode?: string) => {
+    if (!accountToken) {
+      setMultiplayerStatus('Bitte anmelden für Multiplayer.');
+      setMenuScreen('title');
+      return;
+    }
     const code = (directCode ?? joiningCode).trim();
     if (!/^\d{6}$/.test(code)) {
       setMultiplayerStatus('Bitte gib einen sechsstelligen Code ein.');
@@ -951,7 +1004,7 @@ export default function Game() {
       setMultiplayerStatus(error instanceof Error ? error.message : 'Beitritt zur Web-Welt fehlgeschlagen.');
       setMenuScreen('multiplayer');
     }
-  }, [createMultiplayerSession, joiningCode]);
+  }, [accountToken, createMultiplayerSession, joiningCode]);
 
   const canPlace    = useCallback((type: BlockType) => (countsRef.current[type] || 0) > 0, []);
 
@@ -1136,6 +1189,10 @@ export default function Game() {
           multiplayerStatus={multiplayerStatus}
           multiplayerRole={multiplayerRole}
           multiplayerCode={multiplayerCode}
+          account={account}
+          accountToken={accountToken}
+          onAuthenticated={handleAccountAuthenticated}
+          onLogout={handleAccountLogout}
           options={optionsProps}
         />
       )}
@@ -1211,6 +1268,8 @@ export default function Game() {
           onSetMode={handleSetMode}
           currentMode={mode}
           commandsEnabled={!survivalRulesLocked}
+          playerName={account?.username}
+          isAdmin={account?.isAdmin ?? false}
           open={chatOpen}
           onOpenChange={setChatOpen}
         />

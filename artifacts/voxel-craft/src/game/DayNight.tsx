@@ -256,7 +256,9 @@ export function DayNight({
     const w = window as unknown as {
       __setWeather?: (mode: WeatherType) => void;
       __toggleWeather?: () => WeatherType;
+      __getWeather?: () => WeatherType;
     };
+    w.__getWeather = () => weatherRef.current;
     w.__setWeather = (mode: WeatherType) => {
       weatherRef.current = mode;
       weatherTimerRef.current = mode === 'rain' ? 180 : 360;
@@ -273,6 +275,7 @@ export function DayNight({
       updateRainAudio(0, false);
       delete w.__setWeather;
       delete w.__toggleWeather;
+      delete w.__getWeather;
     };
   }, [dayTimeRef]);
 

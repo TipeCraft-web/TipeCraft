@@ -14,6 +14,7 @@ interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   playerName?: string;
+  isAdmin?: boolean;
 }
 
 const HELP = [
@@ -38,6 +39,7 @@ export default function Chat({
   open,
   onOpenChange,
   playerName,
+  isAdmin = false,
 }: Props) {
   const [input,    setInput]    = useState('');
   const [messages, setMessages] = useState<Message[]>([
@@ -76,6 +78,14 @@ export default function Chat({
     if (cmd === '/spawnprotection') {
       if (!activeMultiplayerSession) {
         addMsg('Dieser Befehl funktioniert nur auf dem Server.', '#ff6666');
+        return;
+      }
+      if (!isAdmin) {
+        addMsg('Dir fehlt die Berechtigung für diesen Admin-Befehl.', '#ff6666');
+        return;
+      }
+      if (!activeMultiplayerSession.isServerDedicated()) {
+        addMsg('Dieser Befehl funktioniert nur auf dem 24/7-Server.', '#ff6666');
         return;
       }
       activeMultiplayerSession.sendChat(raw.trim(), playerName);
@@ -117,11 +127,13 @@ export default function Chat({
       const t = parts[1]?.toLowerCase();
       if (t === 'day' || t === 'tag') {
         dayTimeRef.current = 0.5;
-        activeMultiplayerSession?.sendTimeSync(0.5);
+        const getWeather = (window as unknown as { __getWeather?: () => 'clear' | 'rain' }).__getWeather;
+        activeMultiplayerSession?.sendTimeSync(0.5, getWeather?.() ?? 'clear');
         addMsg('☀ Tag!', '#ffe060');
       } else if (t === 'night' || t === 'nacht') {
         dayTimeRef.current = 0.0;
-        activeMultiplayerSession?.sendTimeSync(0.0);
+        const getWeather = (window as unknown as { __getWeather?: () => 'clear' | 'rain' }).__getWeather;
+        activeMultiplayerSession?.sendTimeSync(0.0, getWeather?.() ?? 'clear');
         addMsg('🌙 Nacht!', '#8888ff');
       } else {
         addMsg('Fehler: /time day|night', '#ff6666');
@@ -161,7 +173,7 @@ export default function Chat({
     } else {
       addMsg(`Unbekannter Befehl: ${cmd} — /help`, '#ff8888');
     }
-  }, [tpRef, dayTimeRef, onSetMode, commandsEnabled, addMsg, playerName]);
+  }, [tpRef, dayTimeRef, onSetMode, commandsEnabled, addMsg, playerName, isAdmin]);
 
   const submit = useCallback(() => {
     const txt = input.trim();
