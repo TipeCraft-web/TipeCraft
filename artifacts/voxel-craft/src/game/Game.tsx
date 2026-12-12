@@ -381,9 +381,9 @@ export default function Game() {
         : previous.filter(player => player.playerId !== peerId));
     },
     onData: (_peerId, message) => handleMultiplayerData(message),
-    onError: message => {
+        onError: message => {
       setMultiplayerStatus(message);
-      if (multiplayerRoleRef.current === 'guest' && awaitingHostWorldRef.current) {
+      if (multiplayerRoleRef.current === 'guest') {
         awaitingHostWorldRef.current = false;
         setAwaitingHostWorld(false);
         multiplayerSessionRef.current?.close();
@@ -395,7 +395,7 @@ export default function Game() {
       }
     },
     onRoomClosed: reason => {
-      const wasWaitingForWorld = awaitingHostWorldRef.current;
+      const wasInGame = started;
       multiplayerSessionRef.current?.close();
       multiplayerSessionRef.current = null;
       multiplayerRoleRef.current = null;
@@ -406,11 +406,12 @@ export default function Game() {
       awaitingHostWorldRef.current = false;
       setAwaitingHostWorld(false);
       setMultiplayerStatus(reason);
-      if (wasWaitingForWorld) {
+      if (!wasInGame) {
         setWorldLoading(false);
         setMenuScreen('multiplayer');
       }
     },
+
   }), [handleMultiplayerData]);
 
   // ── Welten im Browser speichern ──────────────────────────────────────────
