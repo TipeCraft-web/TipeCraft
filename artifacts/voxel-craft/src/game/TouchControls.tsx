@@ -1,5 +1,4 @@
 import { useRef, useEffect } from 'react';
-import { HUD_PILL_STYLE } from './hudStyle';
 
 export interface TouchState {
   dx: number; dz: number;
@@ -14,7 +13,6 @@ export function createTouchState(): TouchState {
 
 interface Props {
   stateRef: React.MutableRefObject<TouchState>;
-  allowModeToggle?: boolean;
   creativeMode?: boolean;
 }
 
@@ -22,7 +20,7 @@ const RADIUS = 52;
 const LONG_PRESS_MS = 450;
 const ACTION_MOVE_TOLERANCE = 10;
 
-export default function TouchControls({ stateRef, allowModeToggle = true, creativeMode = false }: Props) {
+export default function TouchControls({ stateRef, creativeMode = false }: Props) {
   const baseRef    = useRef<HTMLDivElement>(null);
   const thumbRef   = useRef<HTMLDivElement>(null);
   const joyTouchId = useRef<number | null>(null);
@@ -263,20 +261,6 @@ export default function TouchControls({ stateRef, allowModeToggle = true, creati
         </div>
       </div>
 
-      {allowModeToggle && (
-        <div
-          data-touch-btn="1"
-          onTouchStart={(e) => { e.stopPropagation(); stateRef.current.toggleMode = true; }}
-          onTouchEnd={(e)   => { e.stopPropagation(); stateRef.current.toggleMode = false; }}
-          style={{
-            ...HUD_PILL_STYLE,
-            position: 'absolute', top: 14, right: 14,
-            pointerEvents: 'auto', touchAction: 'none',
-          }}
-        >
-          ⚙ MODE
-        </div>
-      )}
     </div>
   );
 }
