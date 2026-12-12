@@ -265,46 +265,26 @@ export default function StartMenu(props: StartMenuProps) {
         <Btn size="lg" variant="plain" label="VERLINKUNGEN" onAction={go('links')} style={{ borderColor: '#d7d7d7' }} />
       </div>
 
-      {/* Account-Statusleiste unter den Buttons */}
-      <div style={{
-        marginTop: 14, display: 'flex', alignItems: 'center', gap: 10,
-        background: 'rgba(0,0,0,0.55)', padding: '6px 12px', border: '1px solid rgba(255,255,255,0.3)',
-        fontSize: 11,
-      }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10, width: 'min(270px, 84vw)', marginTop: 10 }}>
         {currentUser ? (
-          <>
-            <span>
-              Account: <strong style={{ color: currentUser.isAdmin ? '#ffd166' : '#c8f3b8' }}>
-                {currentUser.isAdmin ? '[ADMIN] ' : ''}{currentUser.username}
-              </strong>
-            </span>
-            <button
-              type="button"
-              {...tapProps(() => { logoutUser(); onAuthChange(null); })}
-              style={{
-                background: 'rgba(200,60,60,0.75)', border: '1px solid #fff', color: '#fff',
-                padding: '2px 7px', fontSize: 10, cursor: 'pointer', fontFamily: MENU_FONT,
-              }}
-            >
-              ABMELDEN
-            </button>
-          </>
+          <Btn
+            size="lg"
+            variant="danger"
+            label={`ABMELDEN (${currentUser.username})`}
+            onAction={() => { logoutUser(); onAuthChange(null); }}
+          />
         ) : (
-          <>
-            <span style={{ color: '#ddd' }}>Gast (nur Singleplayer)</span>
-            <button
-              type="button"
-              {...tapProps(() => { setPendingAction(null); setAuthError(''); onScreenChange('auth'); })}
-              style={{
-                background: 'rgba(91,142,75,0.9)', border: '1px solid #d8ffb0', color: '#fff',
-                padding: '2px 8px', fontSize: 10, cursor: 'pointer', fontFamily: MENU_FONT,
-              }}
-            >
-              LOGIN / ACCOUNT
-            </button>
-          </>
+          <Btn
+            size="lg"
+            variant="plain"
+            label="LOGIN / ACCOUNT"
+            style={{ borderColor: '#d7d7d7' }}
+            onAction={() => { setPendingAction(null); setAuthError(''); onScreenChange('auth'); }}
+          />
         )}
       </div>
+
+
 
       <div style={{ marginTop: 18, fontSize: 11, color: 'rgba(255,255,255,0.84)', textShadow: '1px 1px 0 #000', lineHeight: 2, textAlign: 'center' }}>
         WASD — Bewegen &nbsp;|&nbsp; SPACE — Springen &nbsp;|&nbsp; SHIFT — Runter fliegen<br />
