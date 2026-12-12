@@ -31,6 +31,11 @@ const STONE_TOOL_MATERIALS = new Set<BlockType>([
   BlockType.BLACKSTONE,
   BlockType.STONE,
 ]);
+const ARMOR_MATERIALS: Partial<Record<BlockType, IngredientMatcher>> = {
+  [BlockType.LEATHER]: t => t === BlockType.LEATHER,
+  [BlockType.IRON_INGOT]: t => t === BlockType.IRON_INGOT,
+  [BlockType.DIAMOND]: t => t === BlockType.DIAMOND,
+};
 
 type IngredientMatcher = (type: BlockType) => boolean;
 
@@ -103,6 +108,54 @@ const SHAPED_RECIPES: ShapedRecipe[] = [
     result: BlockType.DIAMOND_PICKAXE,
     count: 1,
   },
+  {
+    pattern: ['PP ', 'PS ', ' S '],
+    keys: { P: isPlank },
+    result: BlockType.WOODEN_AXE,
+    count: 1,
+  },
+  {
+    pattern: ['CC ', 'CS ', ' S '],
+    keys: { C: isStoneMat, S: isStick },
+    result: BlockType.STONE_AXE,
+    count: 1,
+  },
+  {
+    pattern: ['II ', 'IS ', ' S '],
+    keys: { I: isIron, S: isStick },
+    result: BlockType.IRON_AXE,
+    count: 1,
+  },
+  {
+    pattern: ['DD ', 'DS ', ' S '],
+    keys: { D: isDiamond, S: isStick },
+    result: BlockType.DIAMOND_AXE,
+    count: 1,
+  },
+  {
+    pattern: ['P', 'S'],
+    keys: { P: isPlank, S: isStick },
+    result: BlockType.WOODEN_SHOVEL,
+    count: 1,
+  },
+  {
+    pattern: ['C', 'S'],
+    keys: { C: isStoneMat, S: isStick },
+    result: BlockType.STONE_SHOVEL,
+    count: 1,
+  },
+  {
+    pattern: ['I', 'S'],
+    keys: { I: isIron, S: isStick },
+    result: BlockType.IRON_SHOVEL,
+    count: 1,
+  },
+  {
+    pattern: ['D', 'S'],
+    keys: { D: isDiamond, S: isStick },
+    result: BlockType.DIAMOND_SHOVEL,
+    count: 1,
+  },
   // Schwerter (2 Klingen senkrecht + 1 Stock darunter)
   {
     pattern: ['P', 'P', 'S'],
@@ -150,6 +203,12 @@ const SHAPED_RECIPES: ShapedRecipe[] = [
     count: 1,
   },
   {
+    pattern: ['PIP', 'PPP', ' P '],
+    keys: { P: isPlank, I: isIron },
+    result: BlockType.SHIELD,
+    count: 1,
+  },
+  {
     pattern: ['CCC', 'CCC', 'CCC'],
     keys: { C: t => t === BlockType.COAL },
     result: BlockType.COAL_BLOCK,
@@ -160,6 +219,12 @@ const SHAPED_RECIPES: ShapedRecipe[] = [
     pattern: ['SS', 'SS'],
     keys: { S: t => t === BlockType.SAND },
     result: BlockType.SANDSTONE,
+    count: 1,
+  },
+  {
+    pattern: ['WWW'],
+    keys: { W: t => t === BlockType.WHEAT },
+    result: BlockType.BREAD,
     count: 1,
   },
   {
@@ -187,6 +252,24 @@ const SHAPED_RECIPES: ShapedRecipe[] = [
     count: 1,
   },
 ];
+
+for (const [material, matches] of Object.entries(ARMOR_MATERIALS)) {
+  const type = Number(material) as BlockType;
+  const set = type === BlockType.LEATHER
+    ? [BlockType.LEATHER_HELMET, BlockType.LEATHER_CHESTPLATE, BlockType.LEATHER_LEGGINGS, BlockType.LEATHER_BOOTS]
+    : type === BlockType.IRON_INGOT
+      ? [BlockType.IRON_HELMET, BlockType.IRON_CHESTPLATE, BlockType.IRON_LEGGINGS, BlockType.IRON_BOOTS]
+      : [BlockType.DIAMOND_HELMET, BlockType.DIAMOND_CHESTPLATE, BlockType.DIAMOND_LEGGINGS, BlockType.DIAMOND_BOOTS];
+  const patterns = [['MMM', 'M M'], ['M M', 'MMM', 'MMM'], ['MMM', 'M M', 'M M'], ['M M', 'M M']];
+  set.forEach((result, index) => {
+    SHAPED_RECIPES.push({
+      pattern: patterns[index],
+      keys: { M: matches! },
+      result,
+      count: 1,
+    });
+  });
+}
 
 function buildConsumeList(types: BlockType[]): { type: BlockType; count: number }[] {
   const map = new Map<BlockType, number>();

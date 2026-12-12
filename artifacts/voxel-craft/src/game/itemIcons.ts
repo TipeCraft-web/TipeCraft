@@ -106,6 +106,14 @@ function foodSvg(main: string, light: string, shade: string): string {
   </svg>`;
 }
 
+function equipmentSvg(main: string, light: string, silhouette: string): string {
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" shape-rendering="crispEdges">
+    <path fill="#25252a" d="${silhouette}"/>
+    <path fill="${main}" d="${silhouette}" transform="translate(1 1)"/>
+    <path fill="${light}" d="M4 3h4v2H6v2H4z"/>
+  </svg>`;
+}
+
 function svgDataUrl(svg: string): string {
   return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
 }
@@ -133,6 +141,29 @@ const FALLBACK_ITEM_ICONS = new Map<BlockType, string>([
   [BlockType.BREAD,           svgDataUrl(foodSvg('#b98036', '#f0ce72', '#704522'))],
   [BlockType.CARROT,          svgDataUrl(foodSvg('#df7624', '#ffc34c', '#83401c'))],
   [BlockType.BAKED_POTATO,    svgDataUrl(foodSvg('#9e7447', '#d0ae74', '#59412d'))],
+  [BlockType.LEATHER, svgDataUrl(foodSvg('#87552f', '#c18a51', '#4b2d1b'))],
+  [BlockType.WHEAT, svgDataUrl(foodSvg('#b48e34', '#eed879', '#6b4b1d'))],
+  [BlockType.LEATHER_HELMET, svgDataUrl(equipmentSvg('#9e6038', '#d18b52', 'M2 7V4h2V2h8v2h2v3h-2v2H4V7z'))],
+  [BlockType.LEATHER_CHESTPLATE, svgDataUrl(equipmentSvg('#9e6038', '#d18b52', 'M4 2h3v2h2V2h3l3 3-2 3v6H3V8L1 5z'))],
+  [BlockType.LEATHER_LEGGINGS, svgDataUrl(equipmentSvg('#8e5736', '#c17a4a', 'M3 2h10v5l-2 2-1 5H8L7 9 5 7z'))],
+  [BlockType.LEATHER_BOOTS, svgDataUrl(equipmentSvg('#75452d', '#b77b4c', 'M3 2h4v7l2 2h4v3H2v-3l1-2z'))],
+  [BlockType.IRON_HELMET, svgDataUrl(equipmentSvg('#aeb9bd', '#f4ffff', 'M2 7V4h2V2h8v2h2v3h-2v2H4V7z'))],
+  [BlockType.IRON_CHESTPLATE, svgDataUrl(equipmentSvg('#aeb9bd', '#f4ffff', 'M4 2h3v2h2V2h3l3 3-2 3v6H3V8L1 5z'))],
+  [BlockType.IRON_LEGGINGS, svgDataUrl(equipmentSvg('#aeb9bd', '#f4ffff', 'M3 2h10v5l-2 2-1 5H8L7 9 5 7z'))],
+  [BlockType.IRON_BOOTS, svgDataUrl(equipmentSvg('#aeb9bd', '#f4ffff', 'M3 2h4v7l2 2h4v3H2v-3l1-2z'))],
+  [BlockType.DIAMOND_HELMET, svgDataUrl(equipmentSvg('#32b9b5', '#a8fff0', 'M2 7V4h2V2h8v2h2v3h-2v2H4V7z'))],
+  [BlockType.DIAMOND_CHESTPLATE, svgDataUrl(equipmentSvg('#32b9b5', '#a8fff0', 'M4 2h3v2h2V2h3l3 3-2 3v6H3V8L1 5z'))],
+  [BlockType.DIAMOND_LEGGINGS, svgDataUrl(equipmentSvg('#32b9b5', '#a8fff0', 'M3 2h10v5l-2 2-1 5H8L7 9 5 7z'))],
+  [BlockType.DIAMOND_BOOTS, svgDataUrl(equipmentSvg('#32b9b5', '#a8fff0', 'M3 2h4v7l2 2h4v3H2v-3l1-2z'))],
+  [BlockType.SHIELD, svgDataUrl(equipmentSvg('#8b5a2b', '#d6a35c', 'M2 2h12v8l-6 5-6-5z'))],
+  [BlockType.WOODEN_AXE, svgDataUrl(pickaxeSvg(TOOL_PALETTES[BlockType.WOODEN_PICKAXE]!))],
+  [BlockType.STONE_AXE, svgDataUrl(pickaxeSvg(TOOL_PALETTES[BlockType.STONE_PICKAXE]!))],
+  [BlockType.IRON_AXE, svgDataUrl(pickaxeSvg(TOOL_PALETTES[BlockType.IRON_PICKAXE]!))],
+  [BlockType.DIAMOND_AXE, svgDataUrl(pickaxeSvg(TOOL_PALETTES[BlockType.DIAMOND_PICKAXE]!))],
+  [BlockType.WOODEN_SHOVEL, svgDataUrl(pickaxeSvg(TOOL_PALETTES[BlockType.WOODEN_PICKAXE]!))],
+  [BlockType.STONE_SHOVEL, svgDataUrl(pickaxeSvg(TOOL_PALETTES[BlockType.STONE_PICKAXE]!))],
+  [BlockType.IRON_SHOVEL, svgDataUrl(pickaxeSvg(TOOL_PALETTES[BlockType.IRON_PICKAXE]!))],
+  [BlockType.DIAMOND_SHOVEL, svgDataUrl(pickaxeSvg(TOOL_PALETTES[BlockType.DIAMOND_PICKAXE]!))],
 ]);
 
 /**

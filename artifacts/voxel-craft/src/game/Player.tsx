@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { Controls } from './Game';
 import { worldManager, CHUNK_SIZE, WORLD_MIN_Y, WORLD_BORDER_LIMIT } from './worldGen';
 import {
-  BlockType, isSolid, isWaterBlock, canHarvestBlockWithTool, getBlockDrop,
+  BlockType, BLOCK_COLORS, isSolid, isWaterBlock, canHarvestBlockWithTool, getBlockDrop,
   getBlockHardness, getMiningSpeedMultiplier,
   getSwordDamage, isPlaceableBlock,
 } from './blocks';
@@ -21,6 +21,7 @@ import type { DebugTargetBlock } from './Game';
 import type { RemotePlayerSnapshot } from './RemotePlayerAvatar';
 import { advanceHunger, applyNaturalRegeneration, damageHealth, eatFood, getFallDamage, isFood } from './survivalSystem';
 import { playDamageFeedback, playEatingSound } from './survivalAudio';
+import { reduceDamageByArmor } from './inventoryModel';
 
 const SPEED              = 5;
 const CREATIVE_SPEED     = 8;
@@ -58,6 +59,10 @@ interface PlayerProps {
   breakingRef:    React.MutableRefObject<BreakingState>;
   externalSlot:   number;
   externalHotbar: BlockType[];
+  offhandValue: BlockType;
+  armorPoints: number;
+  chatOpen: boolean;
+  onSwapHands: () => void;
   canPlace:       (type: BlockType) => boolean;
   onBlockBreak:   (type: BlockType, position: THREE.Vector3) => void;
   onBlockPlace:   (type: BlockType) => void;
@@ -193,6 +198,7 @@ function playBubblePopSound(): void {
 export default function Player({
   mode, healthValue, hungerValue, saturationValue, setMode, playerChunkRef, onStateChange,
   touchRef, externalSlot, externalHotbar,
+  offhandValue, armorPoints, chatOpen, onSwapHands,
   breakingRef,
   canPlace, onBlockBreak, onBlockPlace, onWorldBlockChange, onChestOpen, onCraftingTableOpen, onFurnaceOpen,
   worldBorderEnabled = true,
@@ -236,6 +242,11 @@ export default function Player({
   const prevTouchFlight = useRef(false);
   const isDeadRef    = useRef(isDead);
   const avatarRef    = useRef<THREE.Group | null>(null);
+  const handsRef = useRef<THREE.Group | null>(null);
+  const mainHandMeshRef = useRef<THREE.Mesh | null>(null);
+  const swingStartRef = useRef(-Infinity);
+  const lastSwingAtRef = useRef(-Infinity);
+  const actionWasActiveRef = useRef(false);
   const cameraForward = useRef(new THREE.Vector3());
   const cameraBackward = useRef(new THREE.Vector3());
 
@@ -313,7 +324,7 @@ export default function Player({
       oxygenBarRef.current = null;
       bubbleElsRef.current = [];
     };
-  }, []);
+  }, [chatOpen, onSwapHands]);
 
   useEffect(() => {
     isDeadRef.current = isDead;
@@ -361,11 +372,12 @@ export default function Player({
   const takeDamage = (amount: number, cause: string) => {
     const now = performance.now();
     if (amount <= 0 || health.current <= 0 || now - lastDamageAt.current < 500) return;
+    const mitigatedAmount = reduceDamageByArmor(amount, armorPoints);
     health.current = damageHealth({
       health: health.current,
       hunger: hunger.current,
       saturation: saturation.current,
-    }, amount).health;
+    }, mitigatedAmount).health;
     lastDamageAt.current = now;
     onDamage(cause);
     playDamageFeedback();
@@ -373,6 +385,11 @@ export default function Player({
 
   useEffect(() => { hotbar.current = [...externalHotbar]; }, [externalHotbar]);
   useEffect(() => { slot.current = externalSlot; }, [externalSlot]);
+  useEffect(() => {
+    health.current = healthValue;
+    hunger.current = hungerValue;
+    saturation.current = saturationValue;
+  }, [healthValue, hungerValue, saturationValue]);
 
   useEffect(() => {
     modeRef.current = mode;
@@ -431,6 +448,14 @@ export default function Player({
   useEffect(() => {
     const dn = (e: KeyboardEvent) => {
       if (isDeadRef.current) return;
+      const activeElement = document.activeElement;
+      const isTyping = activeElement instanceof HTMLElement && (
+        activeElement.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeElement.tagName)
+      );
+      if (e.code === 'KeyF' && !isTyping && !chatOpen) {
+        e.preventDefault();
+        onSwapHands();
+      }
       const n = parseInt(e.code.replace('Digit',''));
       if (n >= 1 && n <= 9) slot.current = n - 1;
       if (e.code === 'Space' && modeRef.current === 'CREATIVE') {
@@ -596,6 +621,16 @@ export default function Player({
       camera.position.addScaledVector(cameraBackward.current, cameraDistance);
       camera.position.y += 0.35;
     }
+    if (handsRef.current) {
+      handsRef.current.position.copy(camera.position);
+      handsRef.current.quaternion.copy(camera.quaternion);
+      const elapsed = (performance.now() - swingStartRef.current) / 260;
+      const swing = elapsed >= 0 && elapsed <= 1 ? Math.sin(elapsed * Math.PI) : 0;
+      if (mainHandMeshRef.current) {
+        mainHandMeshRef.current.rotation.set(-0.4 * swing, 0.2 * swing, 0.9 * swing);
+        mainHandMeshRef.current.position.set(0.42, -0.3 + swing * 0.12, -0.62);
+      }
+    }
 
     // Check if camera eye is submerged in water
     const headUnderwater = isWaterBlock(
@@ -679,6 +714,13 @@ export default function Player({
 
     const doBreak = lmbDown.current || t.doBreak;
     const doPlace = rmbDown.current || t.doPlace;
+    const actionActive = doBreak || doPlace;
+    const actionNow = performance.now();
+    if (actionActive && (!actionWasActiveRef.current || actionNow - lastSwingAtRef.current > 320)) {
+      swingStartRef.current = actionNow;
+      lastSwingAtRef.current = actionNow;
+    }
+    actionWasActiveRef.current = actionActive;
     const heldFood = hotbar.current[slot.current] ?? BlockType.AIR;
     const foodUsed = doPlace && curMode === 'SURVIVAL' && isFood(heldFood) &&
       hunger.current < 20 && performance.now() - lastPlace.current > 250 &&
@@ -746,6 +788,9 @@ export default function Player({
                 ? BlockType.RAW_PORKCHOP
                 : BlockType.RAW_MUTTON;
             onBlockBreak(meat, new THREE.Vector3(p.x, p.y + 0.6, p.z));
+            if (killedAnimal === 'cow') {
+              onBlockBreak(BlockType.LEATHER, new THREE.Vector3(p.x + 0.25, p.y + 0.6, p.z));
+            }
           }
           lastHit.current = now;
         }
@@ -919,5 +964,30 @@ export default function Player({
     }
   });
 
-  return <PlayerAvatar groupRef={avatarRef} />;
+  const heldType = externalHotbar[externalSlot] ?? BlockType.AIR;
+  const heldColor = BLOCK_COLORS[heldType] ?? [0.55, 0.55, 0.55];
+  const offhandColor = BLOCK_COLORS[offhandValue] ?? [0.55, 0.55, 0.55];
+  return (
+    <>
+      <PlayerAvatar groupRef={avatarRef} />
+      <group ref={handsRef} visible={!thirdPerson}>
+        <mesh position={[0.37, -0.48, -0.43]}>
+          <boxGeometry args={[0.16, 0.32, 0.18]} />
+          <meshStandardMaterial color="#b9855c" />
+        </mesh>
+        {heldType !== BlockType.AIR && (
+          <mesh ref={mainHandMeshRef} position={[0.42, -0.3, -0.62]} rotation={[0, 0, 0]}>
+            <boxGeometry args={[0.22, 0.22, 0.22]} />
+            <meshStandardMaterial color={new THREE.Color(...heldColor)} />
+          </mesh>
+        )}
+        {offhandValue !== BlockType.AIR && (
+          <mesh position={[-0.42, -0.32, -0.6]}>
+            <boxGeometry args={[0.2, 0.2, 0.2]} />
+            <meshStandardMaterial color={new THREE.Color(...offhandColor)} />
+          </mesh>
+        )}
+      </group>
+    </>
+  );
 }

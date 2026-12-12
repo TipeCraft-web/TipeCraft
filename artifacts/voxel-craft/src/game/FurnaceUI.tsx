@@ -4,6 +4,8 @@ export interface FurnaceContents {
   ironOre: number;
   coal: number;
   ironIngots: number;
+  foodInput?: Record<number, number>;
+  cookedFoods?: Record<number, number>;
 }
 
 interface FurnaceUIProps {
@@ -35,9 +37,19 @@ export default function FurnaceUI({
   onClose,
 }: FurnaceUIProps) {
   const creative = mode === 'CREATIVE';
+  const foodInput = contents.foodInput ?? {};
+  const cookedFoods = contents.cookedFoods ?? {};
+  const foodRecipes = [
+    { raw: BlockType.RAW_BEEF, cooked: BlockType.COOKED_BEEF },
+    { raw: BlockType.RAW_PORKCHOP, cooked: BlockType.COOKED_PORKCHOP },
+    { raw: BlockType.RAW_MUTTON, cooked: BlockType.COOKED_MUTTON },
+  ];
   const canAddOre = creative || (counts[BlockType.IRON_ORE] ?? 0) > 0;
   const canAddCoal = creative || (counts[BlockType.COAL] ?? 0) > 0;
   const canSmelt = contents.ironOre > 0 && contents.coal > 0 && contents.ironIngots < 64;
+  const canCookFood = contents.coal > 0 && foodRecipes.some(recipe =>
+    (foodInput[recipe.raw] ?? 0) > 0 && (cookedFoods[recipe.cooked] ?? 0) < 64,
+  );
 
   const addItem = (item: BlockType) => {
     const nextCounts = { ...counts };
@@ -54,6 +66,7 @@ export default function FurnaceUI({
   const smelt = () => {
     if (!canSmelt) return;
     onChange({
+      ...contents,
       ironOre: contents.ironOre - 1,
       coal: contents.coal - 1,
       ironIngots: contents.ironIngots + 1,
@@ -64,6 +77,47 @@ export default function FurnaceUI({
     if (contents.ironIngots <= 0) return;
     const nextCounts = { ...counts, [BlockType.IRON_INGOT]: (counts[BlockType.IRON_INGOT] ?? 0) + contents.ironIngots };
     onChange({ ...contents, ironIngots: 0 }, nextCounts);
+  };
+
+  const addFood = (raw: BlockType) => {
+    if (!creative && (counts[raw] ?? 0) <= 0) return;
+    const nextCounts = { ...counts };
+    if (!creative) {
+      nextCounts[raw] = Math.max(0, (nextCounts[raw] ?? 0) - 1);
+      if (nextCounts[raw] === 0) delete nextCounts[raw];
+    }
+    onChange({
+      ...contents,
+      foodInput: { ...foodInput, [raw]: (foodInput[raw] ?? 0) + 1 },
+    }, nextCounts);
+  };
+
+  const cookFood = () => {
+    if (!canCookFood) return;
+    const recipe = foodRecipes.find(item =>
+      (foodInput[item.raw] ?? 0) > 0 && (cookedFoods[item.cooked] ?? 0) < 64,
+    );
+    if (!recipe) return;
+    const nextFoodInput = { ...foodInput, [recipe.raw]: foodInput[recipe.raw] - 1 };
+    if (nextFoodInput[recipe.raw] === 0) delete nextFoodInput[recipe.raw];
+    onChange({
+      ...contents,
+      coal: contents.coal - 1,
+      foodInput: nextFoodInput,
+      cookedFoods: { ...cookedFoods, [recipe.cooked]: (cookedFoods[recipe.cooked] ?? 0) + 1 },
+    }, { ...counts });
+  };
+
+  const collectFood = () => {
+    const nextCounts = { ...counts };
+    let collected = false;
+    for (const recipe of foodRecipes) {
+      const amount = cookedFoods[recipe.cooked] ?? 0;
+      if (amount === 0) continue;
+      nextCounts[recipe.cooked] = (nextCounts[recipe.cooked] ?? 0) + amount;
+      collected = true;
+    }
+    if (collected) onChange({ ...contents, cookedFoods: {} }, nextCounts);
   };
 
   const touchAction = (action: () => void) => (event: React.TouchEvent<HTMLButtonElement>) => {
@@ -163,10 +217,37 @@ export default function FurnaceUI({
             onClick={collectIngots}
             style={{ ...buttonStyle, background: '#526e45', opacity: contents.ironIngots ? 1 : 0.5 }}
           >Geschmolzenes aufnehmen</button>
+          {foodRecipes.map(recipe => (
+            <button
+              key={recipe.raw}
+              type="button"
+              data-touch-btn="1"
+              disabled={!creative && (counts[recipe.raw] ?? 0) === 0}
+              onTouchStart={touchAction(() => addFood(recipe.raw))}
+              onClick={() => addFood(recipe.raw)}
+              style={{ ...buttonStyle, opacity: creative || (counts[recipe.raw] ?? 0) > 0 ? 1 : 0.5 }}
+            >{BLOCK_NAMES[recipe.raw]} einlegen · {foodInput[recipe.raw] ?? 0}</button>
+          ))}
+          <button
+            type="button"
+            data-touch-btn="1"
+            disabled={!canCookFood}
+            onTouchStart={touchAction(cookFood)}
+            onClick={cookFood}
+            style={{ ...buttonStyle, background: '#8a642a', opacity: canCookFood ? 1 : 0.5 }}
+          >Fleisch braten</button>
+          <button
+            type="button"
+            data-touch-btn="1"
+            disabled={!Object.values(cookedFoods).some(amount => amount > 0)}
+            onTouchStart={touchAction(collectFood)}
+            onClick={collectFood}
+            style={{ ...buttonStyle, background: '#526e45' }}
+          >Gebratenes Essen aufnehmen</button>
         </div>
 
         <p style={{ margin: '14px 0 0', fontSize: 11, lineHeight: 1.5 }}>
-          Aktuell lässt sich nur Eisenerz lässt sich schmelzen. Für jeden Eisenbarren werden ein Eisenerz und eine Kohle verbraucht.
+          Eisen und rohes Fleisch werden mit Kohle verarbeitet. Jede Aktion verbraucht ein Item und eine Kohle.
         </p>
       </section>
     </div>

@@ -42,9 +42,17 @@ import {
 } from './multiplayer';
 import RemotePlayerAvatar, { type RemotePlayerSnapshot } from './RemotePlayerAvatar';
 import StartupSplash from './StartupSplash';
-import { ACCOUNT_TOKEN_STORAGE_KEY, type AuthAccount } from './account';
+import {
+  ACCOUNT_TOKEN_STORAGE_KEY, fetchServerInventory, saveServerInventory,
+  type AuthAccount,
+} from './account';
 import { HUD_PILL_STYLE } from './hudStyle';
 import DeathScreen from './DeathScreen';
+import {
+  addItems, countInventory, createEmptyArmor, createInventoryFromLegacy, removeItems,
+  getArmorPoints, reconcileInventoryCounts,
+  type ArmorSlots, type InventorySlot,
+} from './inventoryModel';
 
 export enum Controls {
   forward = 'forward',
@@ -66,6 +74,16 @@ const KEY_MAP = [
 
 const SURVIVAL_HOTBAR: BlockType[] = Array(9).fill(BlockType.AIR);
 const CHEST_SLOTS = 27;
+
+function initialInventory(mode: 'CREATIVE' | 'SURVIVAL') {
+  const hotbar = mode === 'CREATIVE' ? [...HOTBAR_CREATIVE] : [...SURVIVAL_HOTBAR];
+  const slots = createInventoryFromLegacy(hotbar, {}, mode);
+  return {
+    hotbar: slots.slice(0, 9).map(stack => stack?.type ?? BlockType.AIR),
+    slots,
+    counts: mode === 'CREATIVE' ? countInventory(slots) : {},
+  };
+}
 
 function SceneSettings({ viewDistance, fov }: { viewDistance: number; fov: number }) {
   const { camera } = useThree();
@@ -98,10 +116,14 @@ function downloadWorldFile(bytes: Uint8Array, name: string): void {
 
 // Spielstand für Welten, die noch nie gespeichert wurden (z. B. nur zum Exportieren)
 function defaultGameState(mode: 'CREATIVE' | 'SURVIVAL', modeLocked: boolean): WorldArchiveGameState {
+  const inventory = initialInventory(mode);
   return {
     mode, modeLocked, health: 20, hunger: 20, saturation: 5,
-    hotbar: mode === 'CREATIVE' ? [...HOTBAR_CREATIVE] : Array(9).fill(0),
-    selectedSlot: 0, counts: {},
+    hotbar: inventory.hotbar,
+    selectedSlot: 0, counts: inventory.counts,
+    inventorySlots: inventory.slots,
+    armorSlots: createEmptyArmor(),
+    offhandSlot: null,
     position: { x: 8, y: 80, z: 8 },
     viewDistance: getSettings().viewDistance, fogEnabled: getSettings().fogEnabled,
     worldBorderEnabled: getSettings().worldBorderEnabled,
@@ -118,6 +140,31 @@ interface UIState {
   pos:          { x: number; y: number; z: number };
   mode:         'CREATIVE' | 'SURVIVAL';
   counts:       Record<number, number>;
+  inventorySlots: InventorySlot[];
+  armorSlots: ArmorSlots;
+  offhandSlot: InventorySlot;
+}
+
+function updateInventoryState(state: UIState, counts: Record<number, number>): UIState {
+  const inventorySlots = reconcileInventoryCounts(state.inventorySlots, counts);
+  return {
+    ...state,
+    counts,
+    inventorySlots,
+    hotbar: inventorySlots.slice(0, 9).map(stack => stack?.type ?? BlockType.AIR),
+  };
+}
+
+function inventoryWithCounts(
+  slots: readonly InventorySlot[],
+  counts: Record<number, number>,
+): InventorySlot[] | null {
+  const next = reconcileInventoryCounts(slots, counts);
+  const actual = countInventory(next);
+  for (const [type, count] of Object.entries(counts)) {
+    if ((actual[Number(type)] ?? 0) !== count) return null;
+  }
+  return next;
 }
 
 export interface DebugTargetBlock {
@@ -229,10 +276,13 @@ export default function Game() {
 
   const [uiState, setUiState] = useState<UIState>({
     health: 20, hunger: 20, saturation: 5,
-    hotbar: [...HOTBAR_CREATIVE], selectedSlot: 0,
+    hotbar: initialInventory('CREATIVE').hotbar, selectedSlot: 0,
     pos: { x: 0, y: 0, z: 0 },
     mode: 'CREATIVE',
-    counts: {},
+    counts: initialInventory('CREATIVE').counts,
+    inventorySlots: initialInventory('CREATIVE').slots,
+    armorSlots: createEmptyArmor(),
+    offhandSlot: null,
   });
 
   const playerChunkRef = useRef({ x: 0, z: 0 });
@@ -247,7 +297,7 @@ export default function Game() {
   const worldSessionRef = useRef(0);
   const saveChainRef = useRef<Promise<void>>(Promise.resolve());
   const saveFlashRef = useRef<number | undefined>(undefined);
-  const countsRef      = useRef<Record<number, number>>({});
+  const countsRef      = useRef<Record<number, number>>(countInventory(uiState.inventorySlots));
   const nextDropIdRef  = useRef(1);
   const chestsRef      = useRef<Map<string, BlockType[]>>(new Map());
   const furnacesRef    = useRef<Map<string, FurnaceContents>>(new Map());
@@ -288,6 +338,63 @@ export default function Game() {
     viewDistance,
     fogEnabled,
   };
+
+  const inventoryServerId = started && multiplayerRole ? multiplayerCode : '';
+  useEffect(() => {
+    if (!accountToken || !inventoryServerId || !/^[A-Za-z0-9_-]{1,32}$/.test(inventoryServerId)) return;
+    let active = true;
+    let loaded = false;
+    let saveInterval = 0;
+    const save = async (keepalive = false) => {
+      const current = uiStateRef.current;
+      try {
+        await saveServerInventory(accountToken, inventoryServerId, {
+          slots: current.inventorySlots,
+          armor: current.armorSlots,
+          offhand: current.offhandSlot,
+          health: Math.max(0, Math.min(20, Math.round(current.health))),
+          hunger: Math.max(0, Math.min(20, Math.round(current.hunger))),
+        }, keepalive);
+      } catch (error) {
+        if (active) setMultiplayerStatus(`Inventar-Speicherung fehlgeschlagen: ${error instanceof Error ? error.message : 'Unbekannter Fehler'}`);
+      }
+    };
+    const onPageHide = () => { void save(true); };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') void save(true);
+    };
+
+    void fetchServerInventory(accountToken, inventoryServerId).then(profile => {
+      if (!active) return;
+      loaded = true;
+      if (profile) {
+        countsRef.current = countInventory(profile.slots);
+        setUiState(previous => ({
+          ...previous,
+          inventorySlots: profile.slots,
+          armorSlots: profile.armor,
+          offhandSlot: profile.offhand,
+          hotbar: profile.slots.slice(0, 9).map(stack => stack?.type ?? BlockType.AIR),
+          counts: { ...countsRef.current },
+          health: profile.health,
+          hunger: profile.hunger,
+        }));
+      }
+      saveInterval = window.setInterval(() => { void save(); }, 20_000);
+      window.addEventListener('pagehide', onPageHide);
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }).catch(error => {
+      if (active) setMultiplayerStatus(`Multiplayer-Inventar konnte nicht geladen werden: ${error instanceof Error ? error.message : 'Unbekannter Fehler'}`);
+    });
+
+    return () => {
+      if (loaded) void save(true);
+      active = false;
+      if (saveInterval) window.clearInterval(saveInterval);
+      window.removeEventListener('pagehide', onPageHide);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [accountToken, inventoryServerId]);
 
   // Wendet alle empfangenen Multiplayer-Blockänderungen zuverlässig auf bereits geladene Chunks an
   const applyPendingBlockHistory = useCallback(() => {
@@ -330,7 +437,8 @@ export default function Game() {
       z: Math.floor(spawn.z / CHUNK_SIZE),
     };
     playerPosRef.current.set(spawn.x, spawn.y, spawn.z);
-    countsRef.current = {};
+    const inventory = initialInventory(message.mode);
+    countsRef.current = inventory.counts;
     chestsRef.current.clear();
     furnacesRef.current.clear();
     worldSessionRef.current += 1;
@@ -347,9 +455,12 @@ export default function Game() {
       health: 20,
       hunger: 20,
       saturation: 5,
-      hotbar: message.mode === 'CREATIVE' ? [...HOTBAR_CREATIVE] : [...SURVIVAL_HOTBAR],
+      hotbar: inventory.hotbar,
       selectedSlot: 0,
-      counts: {},
+      counts: inventory.counts,
+      inventorySlots: inventory.slots,
+      armorSlots: createEmptyArmor(),
+      offhandSlot: null,
       pos: spawn,
     }));
     awaitingHostWorldRef.current = false;
@@ -595,6 +706,9 @@ export default function Game() {
       hotbar: [...ui.hotbar],
       selectedSlot: ui.selectedSlot,
       counts: { ...countsRef.current },
+      inventorySlots: ui.inventorySlots.map(stack => stack ? { ...stack } : null),
+      armorSlots: ui.armorSlots.map(stack => stack ? { ...stack } : null) as ArmorSlots,
+      offhandSlot: ui.offhandSlot ? { ...ui.offhandSlot } : null,
       position: { x: playerPosRef.current.x, y: playerPosRef.current.y, z: playerPosRef.current.z },
       viewDistance: session.viewDistance,
       fogEnabled: session.fogEnabled,
@@ -685,8 +799,19 @@ export default function Game() {
   const handleInventoryToggle = useCallback(() => {
     const opening = !inventoryOpen;
     if (opening) document.exitPointerLock?.();
+    else if (!supportsTouchControls && started && !gamePaused) {
+      document.querySelector<HTMLCanvasElement>('.game-shell canvas')?.requestPointerLock?.();
+    }
     setInventoryOpen(opening);
-  }, [inventoryOpen]);
+  }, [inventoryOpen, supportsTouchControls, started, gamePaused]);
+
+  const handleInventoryClose = useCallback(() => {
+    if (!inventoryOpen) return;
+    setInventoryOpen(false);
+    if (!supportsTouchControls && started && !gamePaused && !dead) {
+      document.querySelector<HTMLCanvasElement>('.game-shell canvas')?.requestPointerLock?.();
+    }
+  }, [inventoryOpen, supportsTouchControls, started, gamePaused, dead]);
 
   const handleReturnToTitle = useCallback(() => {
     void saveCurrentWorld(false).then(() => refreshWorlds());
@@ -758,11 +883,11 @@ export default function Game() {
         if (openCraftingTable) setOpenCraftingTable(null);
         else handleInventoryToggle();
       }
-      if (e.code === 'Escape') { setInventoryOpen(false); setOpenChest(null); setOpenCraftingTable(null); setOpenFurnace(null); }
+      if (e.code === 'Escape') { handleInventoryClose(); setOpenChest(null); setOpenCraftingTable(null); setOpenFurnace(null); }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [started, dead, gamePaused, openCraftingTable, handleInventoryToggle, handlePauseGame, handleResumeGame]);
+  }, [started, dead, gamePaused, openCraftingTable, handleInventoryToggle, handleInventoryClose, handlePauseGame, handleResumeGame]);
 
   const handleStateChange = useCallback((s: {
     health: number; hunger: number; saturation: number;
@@ -796,7 +921,13 @@ export default function Game() {
         prev.health === s.health && prev.hunger === hunger && prev.saturation === saturation &&
         prev.selectedSlot === s.selectedSlot && sameHotbar(prev.hotbar, s.hotbar)
       ) return prev;
-      return { ...prev, health: s.health, hunger, saturation, hotbar: [...s.hotbar], selectedSlot: s.selectedSlot };
+      return {
+        ...prev, health: s.health, hunger, saturation,
+        hotbar: [...s.hotbar], selectedSlot: s.selectedSlot,
+        inventorySlots: prev.mode === 'SURVIVAL'
+          ? reconcileInventoryCounts(prev.inventorySlots, countsRef.current)
+          : prev.inventorySlots,
+      };
     });
   }, [applyPendingBlockHistory]);
 
@@ -827,7 +958,7 @@ export default function Game() {
           if (hotbar[index] === type) hotbar[index] = BlockType.AIR;
         }
       }
-      return { ...previous, hotbar, counts: { ...countsRef.current } };
+      return updateInventoryState({ ...previous, hotbar }, { ...countsRef.current });
     });
     return true;
   }, []);
@@ -845,12 +976,16 @@ export default function Game() {
 
   const handleSetMode = useCallback((m: 'CREATIVE' | 'SURVIVAL') => {
     if (survivalRulesLocked) return;
-    countsRef.current = {};
+    const inventory = initialInventory(m);
+    countsRef.current = inventory.counts;
     setDrops([]);
     setUiState(prev => ({
       ...prev, mode: m,
-      hotbar: m === 'CREATIVE' ? [...HOTBAR_CREATIVE] : [...SURVIVAL_HOTBAR],
-      counts: {},
+      hotbar: inventory.hotbar,
+      counts: inventory.counts,
+      inventorySlots: inventory.slots,
+      armorSlots: createEmptyArmor(),
+      offhandSlot: null,
     }));
   }, [survivalRulesLocked]);
 
@@ -880,7 +1015,8 @@ export default function Game() {
     setWorldRevision(revision => revision + 1);
     playerChunkRef.current = { x: 0, z: 0 };
     breakingRef.current.active = false;
-    countsRef.current = {};
+    const inventory = initialInventory(mode);
+    countsRef.current = inventory.counts;
     pendingMobDamageRef.current = 0;
     chestsRef.current.clear();
     furnacesRef.current.clear();
@@ -898,9 +1034,12 @@ export default function Game() {
       hunger: 20,
       saturation: 5,
       mode,
-      hotbar: mode === 'CREATIVE' ? [...HOTBAR_CREATIVE] : [...SURVIVAL_HOTBAR],
+      hotbar: inventory.hotbar,
       selectedSlot: 0,
-      counts: {},
+      counts: inventory.counts,
+      inventorySlots: inventory.slots,
+      armorSlots: createEmptyArmor(),
+      offhandSlot: null,
     }));
   }, []);
 
@@ -948,6 +1087,13 @@ export default function Game() {
       pos: { ...game.position },
       mode: game.mode,
       counts: { ...game.counts },
+      inventorySlots: game.inventorySlots
+        ? game.inventorySlots.map(stack => stack ? { ...stack } : null)
+        : createInventoryFromLegacy(game.hotbar, game.counts, game.mode),
+      armorSlots: game.armorSlots
+        ? game.armorSlots.map(stack => stack ? { ...stack } : null) as ArmorSlots
+        : createEmptyArmor(),
+      offhandSlot: game.offhandSlot ? { ...game.offhandSlot } : null,
     });
     setWorldLoadProgress(1);
     setStarted(false);
@@ -1145,6 +1291,7 @@ export default function Game() {
     }
 
     setMultiplayerStatus('Verbinde mit der Web-Welt …');
+    setMultiplayerCode(code);
     setMultiplayerRole('guest');
     multiplayerRoleRef.current = 'guest';
     awaitingHostWorldRef.current = true;
@@ -1183,17 +1330,21 @@ export default function Game() {
     }]);
   }, []);
 
-  const onCollectDrop = useCallback((drop: DroppedItem) => {
+  const onCollectDrop = useCallback((drop: DroppedItem): boolean => {
+    const previous = uiStateRef.current;
+    const added = addItems(previous.inventorySlots, drop.type, 1);
+    if (added.remainder > 0) return false;
     setDrops(prev => prev.filter(item => item.id !== drop.id));
-    countsRef.current[drop.type] = (countsRef.current[drop.type] || 0) + 1;
-    setUiState(prev => {
-      const hotbar = [...prev.hotbar];
-      if (!hotbar.includes(drop.type)) {
-        const ei = hotbar.indexOf(BlockType.AIR);
-        if (ei !== -1) hotbar[ei] = drop.type;
-      }
-      return { ...prev, hotbar, counts: { ...countsRef.current } };
-    });
+    countsRef.current = countInventory(added.slots);
+    const next = {
+      ...previous,
+      inventorySlots: added.slots,
+      hotbar: added.slots.slice(0, 9).map(stack => stack?.type ?? BlockType.AIR),
+      counts: { ...countsRef.current },
+    };
+    uiStateRef.current = next;
+    setUiState(next);
+    return true;
   }, []);
 
   const onBlockPlace = useCallback((type: BlockType) => {
@@ -1202,7 +1353,7 @@ export default function Game() {
     setUiState(prev => {
       const hotbar = [...prev.hotbar];
       if (newCnt === 0) { const i = hotbar.indexOf(type); if (i !== -1) hotbar[i] = BlockType.AIR; }
-      return { ...prev, hotbar, counts: { ...countsRef.current } };
+      return updateInventoryState({ ...prev, hotbar }, { ...countsRef.current });
     });
   }, []);
 
@@ -1211,29 +1362,62 @@ export default function Game() {
   }, []);
 
   const handleCraft = useCallback((result: BlockType, count: number, consume: { type: BlockType; count: number }[]) => {
-    if (uiState.mode === 'SURVIVAL' && !consume.every(ing => (countsRef.current[ing.type] || 0) >= ing.count)) return;
-    if (uiState.mode === 'SURVIVAL') {
-      consume.forEach(ing => {
-        countsRef.current[ing.type] = (countsRef.current[ing.type] || 0) - ing.count;
-        if (countsRef.current[ing.type] <= 0) delete countsRef.current[ing.type];
-      });
+    const previous = uiStateRef.current;
+    if (previous.mode === 'SURVIVAL' && !consume.every(ing => (countsRef.current[ing.type] || 0) >= ing.count)) return;
+    let slots = [...previous.inventorySlots];
+    if (previous.mode === 'SURVIVAL') {
+      for (const ingredient of consume) {
+        const remaining = removeItems(slots, ingredient.type, ingredient.count);
+        if (!remaining) return;
+        slots = remaining;
+      }
     }
-    countsRef.current[result] = (countsRef.current[result] || 0) + count;
-    setUiState(prev => {
-      const hotbar = [...prev.hotbar];
-      consume.forEach(ing => {
-        if ((countsRef.current[ing.type] || 0) === 0) { const idx = hotbar.indexOf(ing.type); if (idx !== -1) hotbar[idx] = BlockType.AIR; }
-      });
-      if (!hotbar.includes(result)) { const ei = hotbar.indexOf(BlockType.AIR); if (ei !== -1) hotbar[ei] = result; }
-      return { ...prev, hotbar, counts: { ...countsRef.current } };
-    });
-  }, [uiState.mode]);
+    const added = addItems(slots, result, count);
+    if (added.remainder > 0) return;
+    slots = added.slots;
+    countsRef.current = countInventory(slots);
+    const next = {
+      ...previous,
+      inventorySlots: slots,
+      hotbar: slots.slice(0, 9).map(stack => stack?.type ?? BlockType.AIR),
+      counts: { ...countsRef.current },
+    };
+    uiStateRef.current = next;
+    setUiState(next);
+  }, []);
 
-  const handleInventoryAssign = useCallback((slotIdx: number, type: BlockType) => {
+  const handleInventoryAssign = useCallback((slotIdx: number, _type: BlockType) => {
+    setUiState(prev => ({ ...prev, selectedSlot: slotIdx }));
+  }, []);
+
+  const handleInventoryChange = useCallback((
+    inventorySlots: InventorySlot[],
+    armorSlots: ArmorSlots,
+    offhandSlot: InventorySlot,
+  ) => {
+    const counts = countInventory(inventorySlots);
+    countsRef.current = counts;
+    setUiState(prev => ({
+      ...prev,
+      inventorySlots,
+      armorSlots,
+      offhandSlot,
+      counts,
+      hotbar: inventorySlots.slice(0, 9).map(stack => stack?.type ?? BlockType.AIR),
+    }));
+  }, []);
+
+  const handleSwapHands = useCallback(() => {
     setUiState(prev => {
-      const hotbar = [...prev.hotbar];
-      hotbar[slotIdx] = type;
-      return { ...prev, hotbar, selectedSlot: slotIdx };
+      const slots = [...prev.inventorySlots];
+      const mainHand = slots[prev.selectedSlot] ?? null;
+      slots[prev.selectedSlot] = prev.offhandSlot;
+      return {
+        ...prev,
+        inventorySlots: slots,
+        hotbar: slots.slice(0, 9).map(stack => stack?.type ?? BlockType.AIR),
+        offhandSlot: mainHand,
+      };
     });
   }, []);
 
@@ -1272,6 +1456,9 @@ export default function Game() {
     newCounts: Record<number, number>,
   ) => {
     if (!openFurnace) return;
+    const previous = uiStateRef.current;
+    const inventorySlots = inventoryWithCounts(previous.inventorySlots, newCounts);
+    if (!inventorySlots) return;
     furnacesRef.current.set(`${openFurnace.x},${openFurnace.y},${openFurnace.z}`, contents);
     countsRef.current = { ...newCounts };
     setUiState(prev => {
@@ -1281,15 +1468,27 @@ export default function Game() {
           if (hotbar[i] !== BlockType.AIR && !newCounts[hotbar[i]]) hotbar[i] = BlockType.AIR;
         }
       }
-      return { ...prev, hotbar, counts: { ...newCounts } };
+      return { ...prev, hotbar, inventorySlots, counts: { ...newCounts } };
     });
   }, [openFurnace]);
 
   const handleChestChange = useCallback((newContents: BlockType[], newCounts: Record<number, number>) => {
     if (!openChest) return;
+    const previous = uiStateRef.current;
+    if (previous.mode === 'CREATIVE') {
+      chestsRef.current.set(`${openChest.x},${openChest.y},${openChest.z}`, newContents);
+      return;
+    }
+    const inventorySlots = inventoryWithCounts(previous.inventorySlots, newCounts);
+    if (!inventorySlots) return;
     chestsRef.current.set(`${openChest.x},${openChest.y},${openChest.z}`, newContents);
     countsRef.current = { ...newCounts };
-    setUiState(prev => ({ ...prev, counts: { ...newCounts } }));
+    setUiState(prev => ({
+      ...prev,
+      inventorySlots,
+      counts: { ...newCounts },
+      hotbar: inventorySlots.slice(0, 9).map(stack => stack?.type ?? BlockType.AIR),
+    }));
   }, [openChest]);
 
   const handleRespawn = useCallback(() => {
@@ -1297,8 +1496,7 @@ export default function Game() {
     setDead(false);
     setRespawnTrigger(t => t + 1);
     setDeathCause('Unbekannt');
-    setUiState(prev => ({ ...prev, health: 20, hunger: 20, saturation: 5, hotbar: [...SURVIVAL_HOTBAR], counts: {} }));
-    countsRef.current = {};
+    setUiState(prev => ({ ...prev, health: 20, hunger: 20, saturation: 5 }));
     setDrops([]);
   }, []);
 
@@ -1557,17 +1755,21 @@ export default function Game() {
       {/* ── Modals ───────────────────────────────────────────── */}
       {inventoryOpen && (
         <Inventory
-          mode={mode} counts={counts} hotbar={hotbar}
+          mode={mode} counts={counts}
+          inventorySlots={uiState.inventorySlots}
+          armorSlots={uiState.armorSlots}
+          offhandSlot={uiState.offhandSlot}
+          onInventoryChange={handleInventoryChange}
           selectedSlot={selectedSlot}
           onAssign={handleInventoryAssign}
            onCraft={handleCraft}
-          onClose={() => setInventoryOpen(false)}
+          onClose={handleInventoryClose}
         />
       )}
       {openChest && chestContents && (
         <ChestUI
           contents={chestContents}
-          counts={mode === 'CREATIVE' ? (() => { const c: Record<number,number> = {}; for (let i=1;i<=BlockType.DIAMOND_SWORD;i++) c[i]=99; return c; })() : counts}
+          counts={mode === 'CREATIVE' ? (() => { const c: Record<number,number> = {}; for (let i=1;i<=BlockType.DIAMOND_SHOVEL;i++) c[i]=99; return c; })() : counts}
           onContentsChange={handleChestChange}
           onClose={() => setOpenChest(null)}
         />
@@ -1666,6 +1868,10 @@ export default function Game() {
                 breakingRef={breakingRef}
                 externalSlot={selectedSlot}
                 externalHotbar={hotbar}
+                offhandValue={uiState.offhandSlot?.type ?? BlockType.AIR}
+                armorPoints={getArmorPoints(uiState.armorSlots)}
+                chatOpen={chatOpen}
+                onSwapHands={handleSwapHands}
                 canPlace={canPlace}
                 onBlockBreak={onBlockBreak}
                 onBlockPlace={onBlockPlace}

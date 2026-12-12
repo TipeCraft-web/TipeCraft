@@ -27,7 +27,7 @@ export function playDamageFeedback(): void {
     oscillator.type = 'triangle';
     oscillator.frequency.setValueAtTime(150, now);
     oscillator.frequency.exponentialRampToValueAtTime(48, now + 0.18);
-    gain.gain.setValueAtTime(0.22, now);
+    gain.gain.setValueAtTime(0.34, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
     oscillator.start(now);
     oscillator.stop(now + 0.21);

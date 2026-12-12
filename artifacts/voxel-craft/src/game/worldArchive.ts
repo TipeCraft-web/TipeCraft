@@ -1,6 +1,10 @@
 import { strFromU8, strToU8, unzipSync, zip as zipAsync, zipSync } from 'fflate';
 import { BlockType } from './blocks';
 import {
+  createEmptyArmor, createInventoryFromLegacy, getArmorSlot, getMaxStackSize,
+  isValidItemType, type ArmorSlots, type InventorySlot,
+} from './inventoryModel';
+import {
   CHUNK_SIZE,
   SEA_LEVEL,
   WORLD_HEIGHT,
@@ -13,6 +17,8 @@ export interface WorldArchiveFurnace {
   ironOre: number;
   coal: number;
   ironIngots: number;
+  foodInput?: Record<number, number>;
+  cookedFoods?: Record<number, number>;
 }
 
 export interface WorldArchiveGameState {
@@ -24,6 +30,9 @@ export interface WorldArchiveGameState {
   hotbar: number[];
   selectedSlot: number;
   counts: Record<number, number>;
+  inventorySlots?: InventorySlot[];
+  armorSlots?: ArmorSlots;
+  offhandSlot?: InventorySlot;
   position: { x: number; y: number; z: number };
   viewDistance: number;
   fogEnabled: boolean;
@@ -64,14 +73,14 @@ function sanitizeGameState(raw: unknown): WorldArchiveGameState {
 
   const hotbar = Array.from({ length: 9 }, (_, i) => {
     const val = Array.isArray(src.hotbar) ? src.hotbar[i] : 0;
-    return typeof val === 'number' && Number.isInteger(val) && val >= 0 ? val : 0;
+    return typeof val === 'number' && Number.isInteger(val) && (val === BlockType.AIR || isValidItemType(val)) ? val : 0;
   });
 
   const counts: Record<number, number> = {};
   if (isRecord(src.counts)) {
     for (const [k, v] of Object.entries(src.counts)) {
       const id = Number(k);
-      if (Number.isInteger(id) && id >= 0 && typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+      if ((id === BlockType.AIR || isValidItemType(id)) && typeof v === 'number' && Number.isFinite(v) && v >= 0) {
         counts[id] = Math.floor(v);
       }
     }
@@ -100,6 +109,8 @@ function sanitizeGameState(raw: unknown): WorldArchiveGameState {
             ironOre: Math.max(0, Math.floor(toFiniteNumber(entry[1].ironOre, 0))),
             coal: Math.max(0, Math.floor(toFiniteNumber(entry[1].coal, 0))),
             ironIngots: Math.max(0, Math.floor(toFiniteNumber(entry[1].ironIngots, 0))),
+            foodInput: sanitizeFoodCounts(entry[1].foodInput),
+            cookedFoods: sanitizeFoodCounts(entry[1].cookedFoods),
           },
         ]);
       }
@@ -108,9 +119,46 @@ function sanitizeGameState(raw: unknown): WorldArchiveGameState {
 
   const rawViewDist = Math.floor(toFiniteNumber(src.viewDistance, 10));
   const selectedSlot = Math.floor(toFiniteNumber(src.selectedSlot, 0));
+  const mode = src.mode === 'SURVIVAL' ? 'SURVIVAL' : 'CREATIVE';
+  const rawInventorySlots = Array.isArray(src.inventorySlots) ? src.inventorySlots as unknown[] : null;
+  const inventorySlots = rawInventorySlots
+    ? Array.from({ length: 36 }, (_, index): InventorySlot => {
+      const raw = rawInventorySlots[index];
+      if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+      const stack = raw as Record<string, unknown>;
+      const type = Number(stack.type);
+      const count = Number(stack.count);
+      return isValidItemType(type) && Number.isInteger(count) && count > 0 && count <= getMaxStackSize(type)
+        ? { type, count }
+        : null;
+    })
+    : createInventoryFromLegacy(hotbar, counts, mode);
+  const rawArmorSlots = Array.isArray(src.armorSlots) ? src.armorSlots as unknown[] : null;
+  const armorSlots = rawArmorSlots
+    ? Array.from({ length: 4 }, (_, index): InventorySlot => {
+      const raw = rawArmorSlots[index];
+      if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+      const stack = raw as Record<string, unknown>;
+      const type = Number(stack.type);
+      return isValidItemType(type) && getArmorSlot(type) === index && stack.count === 1
+        ? { type, count: 1 }
+        : null;
+    }) as ArmorSlots
+    : createEmptyArmor();
+  const rawOffhand = src.offhandSlot;
+  const offhandSlot = typeof rawOffhand === 'object' && rawOffhand !== null && !Array.isArray(rawOffhand)
+    ? (() => {
+      const stack = rawOffhand as Record<string, unknown>;
+      const type = Number(stack.type);
+      const count = Number(stack.count);
+      return isValidItemType(type) && Number.isInteger(count) && count > 0 && count <= getMaxStackSize(type)
+        ? { type, count }
+        : null;
+    })()
+    : null;
 
   return {
-    mode: src.mode === 'SURVIVAL' ? 'SURVIVAL' : 'CREATIVE',
+    mode,
     modeLocked: typeof src.modeLocked === 'boolean' ? src.modeLocked : undefined,
     health: Math.max(1, Math.min(20, toFiniteNumber(src.health, 20))),
     hunger: Math.max(0, Math.min(20, toFiniteNumber(src.hunger, 20))),
@@ -118,6 +166,9 @@ function sanitizeGameState(raw: unknown): WorldArchiveGameState {
     hotbar,
     selectedSlot: selectedSlot >= 0 && selectedSlot <= 8 ? selectedSlot : 0,
     counts,
+    inventorySlots,
+    armorSlots,
+    offhandSlot,
     position: {
       x: toFiniteNumber(posRaw.x, 0),
       y: toFiniteNumber(posRaw.y, SEA_LEVEL + 18),
@@ -129,6 +180,20 @@ function sanitizeGameState(raw: unknown): WorldArchiveGameState {
     chests,
     furnaces,
   };
+}
+
+function sanitizeFoodCounts(raw: unknown): Record<number, number> {
+  const result: Record<number, number> = {};
+  if (!isRecord(raw)) return result;
+  for (const [key, value] of Object.entries(raw)) {
+    const type = Number(key);
+    if ([BlockType.RAW_BEEF, BlockType.RAW_PORKCHOP, BlockType.RAW_MUTTON,
+      BlockType.COOKED_BEEF, BlockType.COOKED_PORKCHOP, BlockType.COOKED_MUTTON].includes(type as BlockType) &&
+      typeof value === 'number' && Number.isFinite(value) && value > 0) {
+      result[type] = Math.min(64, Math.floor(value));
+    }
+  }
+  return result;
 }
 
 function migrateLegacyChunkData(raw: Uint8Array): Uint8Array | null {

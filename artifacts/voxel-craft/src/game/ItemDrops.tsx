@@ -17,7 +17,7 @@ export interface DroppedItem {
 interface ItemDropsProps {
   drops: DroppedItem[];
   playerPosRef: React.MutableRefObject<THREE.Vector3>;
-  onCollect: (drop: DroppedItem) => void;
+  onCollect: (drop: DroppedItem) => boolean;
 }
 
 function DroppedBlock({ drop, meshRef }: {
@@ -102,9 +102,10 @@ export default function ItemDrops({ drops, playerPosRef, onCollect }: ItemDropsP
 
       if (!collectedIds.current.has(drop.id) &&
           mesh.position.distanceTo(tempPlayer.current) < 1.15) {
-        collectedIds.current.add(drop.id);
-        mesh.visible = false;
-        onCollect(drop);
+        if (onCollect(drop)) {
+          collectedIds.current.add(drop.id);
+          mesh.visible = false;
+        }
       }
     }
   });
