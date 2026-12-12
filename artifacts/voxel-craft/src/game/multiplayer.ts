@@ -42,6 +42,15 @@ export interface ChatMessage {
   sender?: string;
   playerId?: string;
   timestamp?: number;
+  privateMessage?: 'sent' | 'received';
+  recipient?: string;
+}
+
+export interface OnlinePlayer {
+  peerId: string;
+  username: string;
+  isAdmin: boolean;
+  isHost: boolean;
 }
 
 export interface TimeSyncMessage {
@@ -68,6 +77,7 @@ type ServerMessage =
   | { type: 'joined'; peerId: string; hostId: string; dedicated?: boolean; username?: string; hostUsername?: string }
   | { type: 'peer-joined'; peerId: string; username?: string }
   | { type: 'peer-left'; peerId: string }
+  | { type: 'players-list'; players: OnlinePlayer[] }
   | { type: 'signal'; fromId: string; signal: SignalMessage }
   | { type: 'game-data'; fromId: string; data: unknown }
   | { type: 'room-closed'; reason: string }
@@ -78,6 +88,7 @@ export interface MultiplayerCallbacks {
   onJoined: () => void;
   onPeerConnected: (peerId: string) => void;
   onPeerDisconnected: (peerId: string) => void;
+  onPlayersChanged: (players: OnlinePlayer[]) => void;
   onData: (peerId: string, message: MultiplayerGameMessage) => void;
   onError: (message: string) => void;
   onRoomClosed: (reason: string) => void;
@@ -120,7 +131,9 @@ function isGameMessage(value: unknown): value is MultiplayerGameMessage {
       Number.isFinite(value.z) && Number.isFinite(value.yaw);
   }
   if (value.type === 'chat') {
-    return typeof value.text === 'string' && value.text.length > 0 && value.text.length <= 300;
+    return typeof value.text === 'string' && value.text.length > 0 && value.text.length <= 300 &&
+      (value.privateMessage === undefined || value.privateMessage === 'sent' || value.privateMessage === 'received') &&
+      (value.recipient === undefined || typeof value.recipient === 'string');
   }
   if (value.type === 'time-sync') {
     return Number.isFinite(value.dayTime) &&
@@ -268,6 +281,10 @@ export class MultiplayerSession {
           }
           return;
         }
+        if (message.type === 'players-list' && Array.isArray(message.players)) {
+          this.callbacks.onPlayersChanged(message.players);
+          return;
+        }
         if (message.type === 'room-closed') {
           this.callbacks.onRoomClosed(message.reason);
           return;
@@ -396,6 +413,10 @@ export class MultiplayerSession {
         return;
       }
       if (!isGameMessage(message)) return;
+      if (
+        message.type === 'chat' &&
+        (message.privateMessage !== undefined || /^\/(?:msg|tell|w)(?:\s|$)/i.test(message.text))
+      ) return;
 
       let normalized: MultiplayerGameMessage = message;
       if (normalized.type === 'player-state' || normalized.type === 'chat') {
@@ -437,6 +458,20 @@ export class MultiplayerSession {
       playerId: this.localPlayerId,
       timestamp: Date.now(),
     });
+  }
+
+  sendPrivateMessage(username: string, text: string): void {
+    const target = username.trim();
+    const content = text.trim();
+    if (!target || !content) return;
+    if (this.socket?.readyState !== WebSocket.OPEN) {
+      this.callbacks.onError('Die Verbindung zum Multiplayer-Server ist unterbrochen.');
+      return;
+    }
+    this.socket.send(JSON.stringify({
+      type: 'game-data',
+      data: { type: 'chat', text: `/msg ${target} ${content}` },
+    }));
   }
 
   sendTimeSync(dayTime: number, weather: 'clear' | 'rain', weatherTimer?: number): void {

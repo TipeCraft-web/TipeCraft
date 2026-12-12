@@ -1,9 +1,10 @@
 
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { worldManager, SEA_LEVEL, WORLD_MAX_Y } from './worldGen';
-import { activeMultiplayerSession, type MultiplayerGameMessage } from './multiplayer';
+import { activeMultiplayerSession, type MultiplayerGameMessage, type OnlinePlayer } from './multiplayer';
+import { Btn, MENU_FONT, MenuStyles, Panel } from './MenuUI';
 
-interface Message { text: string; color: string; ts: number; }
+interface Message { text: string; color: string; ts: number; italic?: boolean; }
 
 interface Props {
   tpRef:       React.MutableRefObject<{ x: number; y: number; z: number } | null>;
@@ -15,6 +16,8 @@ interface Props {
   onOpenChange: (open: boolean) => void;
   playerName?: string;
   isAdmin?: boolean;
+  players?: OnlinePlayer[];
+  onPlayersMenuOpenChange?: (open: boolean) => void;
 }
 
 const HELP = [
@@ -27,6 +30,8 @@ const HELP = [
   '/gamemode c|s     — Modus wechseln',
   '/clear            — Chat leeren',
   '/rtp              — Zufälliger Teleport',
+  '/players          — Spieler in dieser Welt anzeigen',
+  '/msg <Spieler> <Nachricht> — Private Nachricht senden',
 
 ];
 
@@ -40,8 +45,11 @@ export default function Chat({
   onOpenChange,
   playerName,
   isAdmin = false,
+  players = [],
+  onPlayersMenuOpenChange,
 }: Props) {
   const [input,    setInput]    = useState('');
+  const [playersOpen, setPlayersOpen] = useState(false);
   const [messages, setMessages] = useState<Message[]>([
     {
       text: commandsEnabled
@@ -54,8 +62,8 @@ export default function Chat({
   const inputRef  = useRef<HTMLInputElement>(null);
   const listRef   = useRef<HTMLDivElement>(null);
 
-  const addMsg = useCallback((text: string, color = '#fff') => {
-    setMessages(prev => [...prev.slice(-19), { text, color, ts: Date.now() }]);
+  const addMsg = useCallback((text: string, color = '#fff', italic = false) => {
+    setMessages(prev => [...prev.slice(-19), { text, color, ts: Date.now(), italic }]);
   }, []);
 
   useEffect(() => {
@@ -63,6 +71,14 @@ export default function Chat({
       const msg = (e as CustomEvent<MultiplayerGameMessage>).detail;
       if (msg.type === 'chat') {
         const label = msg.sender || (msg.playerId ? `Spieler ${msg.playerId.slice(0, 4)}` : 'Spieler');
+        if (msg.privateMessage === 'sent') {
+          addMsg(`[Privat an ${msg.recipient ?? 'Spieler'}]: ${msg.text}`, '#ff9bf2', true);
+          return;
+        }
+        if (msg.privateMessage === 'received') {
+          addMsg(`[${label} flüstert dir zu]: ${msg.text}`, '#ff9bf2', true);
+          return;
+        }
         addMsg(`[${label}] ${msg.text}`, msg.sender === 'Server' ? '#ffd166' : '#88ddff');
       }
     };
@@ -73,6 +89,29 @@ export default function Chat({
   const runCommand = useCallback((raw: string) => {
     const parts = raw.trim().split(/\s+/);
     const cmd   = parts[0].toLowerCase();
+
+    if (cmd === '/players') {
+      if (!activeMultiplayerSession) {
+        addMsg('Die Spielerliste ist nur im Multiplayer verfügbar.', '#ff6666');
+        return;
+      }
+      setPlayersOpen(true);
+      onPlayersMenuOpenChange?.(true);
+      return;
+    }
+
+    if (cmd === '/msg' || cmd === '/tell' || cmd === '/w') {
+      if (!activeMultiplayerSession) {
+        addMsg('Private Nachrichten sind nur im Multiplayer verfügbar.', '#ff6666');
+        return;
+      }
+      if (parts.length < 3) {
+        addMsg('Nutzung: /msg <Spieler> <Nachricht>', '#ff6666');
+        return;
+      }
+      activeMultiplayerSession.sendPrivateMessage(parts[1], raw.trim().split(/\s+/).slice(2).join(' '));
+      return;
+    }
 
     if (cmd === '/ban' || cmd === '/unban') {
       if (!activeMultiplayerSession) {
@@ -182,7 +221,7 @@ export default function Chat({
     } else {
       addMsg(`Unbekannter Befehl: ${cmd} — /help`, '#ff8888');
     }
-  }, [tpRef, dayTimeRef, onSetMode, commandsEnabled, addMsg, playerName, isAdmin]);
+  }, [tpRef, dayTimeRef, onSetMode, commandsEnabled, addMsg, playerName, isAdmin, onPlayersMenuOpenChange]);
 
   const submit = useCallback(() => {
     const txt = input.trim();
@@ -207,14 +246,18 @@ export default function Chat({
         onOpenChange(true);
         setTimeout(() => inputRef.current?.focus(), 50);
       }
-      if (e.key === 'Escape' && open) {
+      if (e.key === 'Escape' && playersOpen) {
+        e.preventDefault();
+        setPlayersOpen(false);
+        onPlayersMenuOpenChange?.(false);
+      } else if (e.key === 'Escape' && open) {
         onOpenChange(false);
         setInput('');
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, onOpenChange]);
+  }, [open, onOpenChange, playersOpen, onPlayersMenuOpenChange]);
 
   useEffect(() => {
     if (listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight;
@@ -227,10 +270,10 @@ export default function Chat({
     <div data-no-look="1" style={{
       position: 'absolute', bottom: 76, left: 10, zIndex: 20,
       display: 'flex', flexDirection: 'column', gap: 4,
-      pointerEvents: open ? 'auto' : 'none',
+      pointerEvents: open || playersOpen ? 'auto' : 'none',
       fontFamily: '"Courier New", monospace',
       maxWidth: 420,
-      filter: 'grayscale(1)',
+      filter: playersOpen ? 'none' : 'grayscale(1)',
     }}>
       {/* Message list */}
       <div ref={listRef} style={{
@@ -246,6 +289,7 @@ export default function Chat({
             <div key={i} style={{
               background: 'rgba(0,0,0,0.55)', padding: '2px 8px', borderRadius: 3,
               fontSize: 12, color: m.color, opacity: fade,
+              fontStyle: m.italic ? 'italic' : 'normal',
               maxWidth: 400, wordBreak: 'break-word',
               pointerEvents: 'none',
               backdropFilter: 'blur(2px)',
@@ -290,6 +334,81 @@ export default function Chat({
       {!open && (
         <div style={{ fontSize: 10, color: 'rgba(255,255,255,0.35)', pointerEvents: 'none', marginLeft: 4 }}>
           [T] Chat
+        </div>
+      )}
+      {playersOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Online-Spieler"
+          style={{
+            position: 'fixed', inset: 0, zIndex: 100, display: 'flex',
+            alignItems: 'center', justifyContent: 'center',
+            background: 'rgba(0,0,0,0.65)', pointerEvents: 'auto',
+          }}
+          onClick={() => {
+            setPlayersOpen(false);
+            onPlayersMenuOpenChange?.(false);
+          }}
+        >
+          <div onClick={event => event.stopPropagation()}>
+            <MenuStyles />
+            <Panel
+              title={`ONLINE SPIELER (${players.length})`}
+              width={460}
+              onClose={() => {
+                setPlayersOpen(false);
+                onPlayersMenuOpenChange?.(false);
+              }}
+            >
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {players.map(player => (
+                  <div
+                    key={player.peerId}
+                    style={{
+                      display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                      gap: 10, padding: '9px 10px', background: 'rgba(0,0,0,0.4)',
+                      border: '1px solid rgba(255,255,255,0.25)',
+                    }}
+                  >
+                    <div style={{ overflowWrap: 'anywhere', fontSize: 14 }}>
+                      <span>{player.username}</span>
+                      {player.isAdmin && <span style={{ color: '#ffd166', marginLeft: 8 }}>[Admin]</span>}
+                      {player.isHost && <span style={{ color: '#86d86d', marginLeft: 8 }}>[Host]</span>}
+                      {player.username === playerName && <span style={{ color: '#aaa', marginLeft: 8 }}>[Du]</span>}
+                    </div>
+                    {player.username !== playerName && (
+                      <Btn
+                        label="NACHRICHT"
+                        size="sm"
+                        variant="info"
+                        onAction={() => {
+                          setInput(`/msg ${player.username} `);
+                          setPlayersOpen(false);
+                          onPlayersMenuOpenChange?.(false);
+                          onOpenChange(true);
+                          window.setTimeout(() => inputRef.current?.focus(), 50);
+                        }}
+                        style={{ flexShrink: 0, fontFamily: MENU_FONT }}
+                      />
+                    )}
+                  </div>
+                ))}
+                {players.length === 0 && (
+                  <div style={{ color: '#ccc', textAlign: 'center', padding: 12 }}>Keine Spieler verbunden.</div>
+                )}
+                <Btn
+                  label="SCHLIESSEN"
+                  variant="default"
+                  onAction={() => {
+                    setPlayersOpen(false);
+                    onPlayersMenuOpenChange?.(false);
+                  }}
+                  style={{ alignSelf: 'center', minWidth: 150 }}
+                />
+              </div>
+            </Panel>
+          </div>
         </div>
       )}
     </div>

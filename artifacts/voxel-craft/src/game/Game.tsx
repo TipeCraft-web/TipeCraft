@@ -34,6 +34,7 @@ import {
   type BlockChangeMessage,
   type MultiplayerGameMessage,
   type MultiplayerRole,
+  type OnlinePlayer,
   type PlayerStateMessage,
   type WorldInitMessage,
 } from './multiplayer';
@@ -133,6 +134,7 @@ export default function Game() {
   const [multiplayerRole, setMultiplayerRole] = useState<MultiplayerRole | null>(null);
   const [multiplayerCode, setMultiplayerCode] = useState('');
   const [connectedPlayerCount, setConnectedPlayerCount] = useState(0);
+  const [onlinePlayers, setOnlinePlayers] = useState<OnlinePlayer[]>([]);
   const [remotePlayers, setRemotePlayers] = useState<RemotePlayerSnapshot[]>([]);
   const [survivalRulesLocked, setSurvivalRulesLocked] = useState(false);
   const [worldRevision, setWorldRevision] = useState(0);
@@ -146,6 +148,7 @@ export default function Game() {
   const [worldLoadProgress, setWorldLoadProgress] = useState(0);
   const [gamePaused, setGamePaused] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
+  const [playersMenuOpen, setPlayersMenuOpen] = useState(false);
   const [inventoryOpen,  setInventoryOpen]  = useState(false);
   const [dead,           setDead]           = useState(false);
   const [respawnTrigger, setRespawnTrigger] = useState(0);
@@ -410,6 +413,7 @@ export default function Game() {
         ? []
         : previous.filter(player => player.playerId !== peerId));
     },
+    onPlayersChanged: setOnlinePlayers,
     onData: (_peerId, message) => handleMultiplayerData(message),
     onError: message => {
       setMultiplayerStatus(message);
@@ -433,6 +437,8 @@ export default function Game() {
       setMultiplayerCode('');
       setConnectedPlayerCount(0);
       setRemotePlayers([]);
+      setOnlinePlayers([]);
+      setPlayersMenuOpen(false);
       awaitingHostWorldRef.current = false;
       setAwaitingHostWorld(false);
       setMultiplayerStatus(reason);
@@ -541,6 +547,7 @@ export default function Game() {
     void saveCurrentWorld(false);
     setGamePaused(true);
     setChatOpen(false);
+    setPlayersMenuOpen(false);
     setOptionsOpen(false);
     setInventoryOpen(false);
     setOpenChest(null);
@@ -577,6 +584,8 @@ export default function Game() {
     setMultiplayerCode('');
     setConnectedPlayerCount(0);
     setRemotePlayers([]);
+    setOnlinePlayers([]);
+    setPlayersMenuOpen(false);
     setMenuScreen('title');
     setMultiplayerStatus('');
     setGamePaused(false);
@@ -591,6 +600,10 @@ export default function Game() {
     breakingRef.current.active = false;
     document.exitPointerLock?.();
   }, [saveCurrentWorld, refreshWorlds]);
+
+  useEffect(() => {
+    if (chatOpen || playersMenuOpen) document.exitPointerLock?.();
+  }, [chatOpen, playersMenuOpen]);
 
   // Death detection
   useEffect(() => {
@@ -1272,6 +1285,8 @@ export default function Game() {
           isAdmin={account?.isAdmin ?? false}
           open={chatOpen}
           onOpenChange={setChatOpen}
+          players={onlinePlayers}
+          onPlayersMenuOpenChange={setPlayersMenuOpen}
         />
       )}
       {started && !gamePaused && !worldBorderEnabled && (
