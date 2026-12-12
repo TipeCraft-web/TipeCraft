@@ -277,7 +277,14 @@ export default function Game() {
     setGamePaused(false);
     setMultiplayerStatus('Welt empfangen. Chunks werden lokal geladen …');
     setWorldRevision(revision => revision + 1);
+        window.setTimeout(() => {
+      applyPendingBlockHistory();
+      setWorldLoadProgress(100);
+      setWorldLoading(false);
+      setStarted(true);
+    }, 600);
   }, []);
+      
 
   const handleMultiplayerData = useCallback((message: MultiplayerGameMessage) => {
     if (message.type === 'world-init') {
