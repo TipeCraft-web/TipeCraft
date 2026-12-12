@@ -26,11 +26,11 @@ import { reduceDamageByArmor } from './inventoryModel';
 const SPEED              = 5;
 const CREATIVE_SPEED     = 8;
 const FLY_SPEED          = 12;
-const SWIM_SPEED         = 3.4;
+const SWIM_SPEED         = 5.5;
 const JUMP_FORCE         = 7;
 const SWIM_UP_SPEED      = 4.6;
 const GRAVITY            = 22;
-const WATER_GRAVITY      = 5.5;
+const WATER_GRAVITY      = 6.5;
 const PLAYER_H           = 1.8;
 const PLAYER_W           = 0.58;
 const EYE_H              = 1.6;
@@ -39,7 +39,7 @@ const MAX_REACH_SURVIVAL = 4;
 
 const MAX_OXYGEN         = 10;
 const BUBBLE_DRAIN_SEC   = 1.5;
-const BUBBLE_REFILL_SEC  = 0.25;
+const BUBBLE_REFILL_SEC  = 0.2;
 const DROWN_TICK_SEC     = 1.0;
 
 interface PlayerProps {
