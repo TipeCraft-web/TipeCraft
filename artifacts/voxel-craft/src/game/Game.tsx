@@ -314,18 +314,11 @@ export default function Game() {
       }
       return;
     }
-    if (message.type === 'player-state') {
+        if (message.type === 'player-state') {
       if (!message.playerId || message.playerId === multiplayerSessionRef.current?.localPlayerId ||
           ![message.x, message.y, message.z, message.yaw].every(Number.isFinite) ||
           Math.abs(message.x) > 1_048_576 || Math.abs(message.z) > 1_048_576) return;
-      const player: RemotePlayerSnapshot = {
-        playerId: message.playerId,
-        x: message.x,
-        y: message.y,
-        z: message.z,
-        yaw: message.yaw,
-      };
-           const id = message.playerId ?? peerId;
+      const id = message.playerId;
       setRemotePlayers(previous => {
         const existing = previous.find(p => p.playerId === id);
         const updated: RemotePlayerSnapshot = {
@@ -339,9 +332,10 @@ export default function Game() {
         };
         return existing
           ? previous.map(p => (p.playerId === id ? updated : p))
-                  : [...previous, updated];
-    });
-  }
+          : [...previous, updated];
+      });
+    }
+
 }, [handleWorldInit]);
 
 
