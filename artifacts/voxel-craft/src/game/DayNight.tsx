@@ -146,7 +146,7 @@ export function DayNight({
   viewDistance,
 }: DayNightProps) {
   const { scene, camera } = useThree();
-  const { shadows } = useSettings();
+  const { shadows, particles } = useSettings();
 
   const dirLightRef = useRef<THREE.DirectionalLight>(null);
   const ambientLightRef = useRef<THREE.AmbientLight>(null);
@@ -164,6 +164,8 @@ export function DayNight({
   const weatherRef = useRef<WeatherType>('clear');
   const weatherTimerRef = useRef<number>(260 + Math.random() * 240);
   const rainBlendRef = useRef<number>(0);
+  const rainHeightCacheRef = useRef(new Map<string, number>());
+  const rainHeightCacheTimerRef = useRef(0);
 
   const skyColor = useMemo(() => new THREE.Color('#78a7ff'), []);
   const nightSkyColor = useMemo(() => new THREE.Color('#02040c'), []);
@@ -489,7 +491,13 @@ export function DayNight({
       }
     }
 
-    const showPrecipitation = isWorldActive && !underwaterNow && !isDryBiome && rainBlend > 0.06;
+    rainHeightCacheTimerRef.current += dt;
+    if (rainHeightCacheTimerRef.current >= 0.75) {
+      rainHeightCacheTimerRef.current = 0;
+      rainHeightCacheRef.current.clear();
+    }
+
+    const showPrecipitation = particles && isWorldActive && !underwaterNow && !isDryBiome && rainBlend > 0.06;
     const showRain = showPrecipitation && !isSnowBiome;
     const showSnow = showPrecipitation && isSnowBiome;
 
@@ -533,11 +541,25 @@ export function DayNight({
           const driftZ = showSnow
             ? Math.cos(dayTimeRef.current * 820 + i * 1.3) * 0.45
             : 0;
+          const particleX = camera.position.x + particleOffsets[idx] + driftX;
+          const particleZ = camera.position.z + particleOffsets[idx + 2] + driftZ;
+          const blockX = Math.floor(particleX);
+          const blockZ = Math.floor(particleZ);
+          const heightKey = `${blockX},${blockZ}`;
+          let highestBlockY = rainHeightCacheRef.current.get(heightKey);
+          if (highestBlockY === undefined) {
+            highestBlockY = worldManager.getTerrainHeight(blockX, blockZ);
+            rainHeightCacheRef.current.set(heightKey, highestBlockY);
+          }
+
+          if (camera.position.y + particleOffsets[idx + 1] <= highestBlockY + 1) {
+            particleOffsets[idx + 1] = Math.max(18, highestBlockY + 2 - camera.position.y) + Math.random() * 4;
+          }
 
           dummyObj.position.set(
-            camera.position.x + particleOffsets[idx] + driftX,
+            particleX,
             camera.position.y + particleOffsets[idx + 1],
-            camera.position.z + particleOffsets[idx + 2] + driftZ,
+            particleZ,
           );
 
           if (showSnow) {

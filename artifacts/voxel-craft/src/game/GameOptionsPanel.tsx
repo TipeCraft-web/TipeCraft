@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Btn, Divider, Notice, Panel, SectionLabel, Slider, Switch } from './MenuUI';
-import { SETTING_LIMITS, getDevicePixelRatio, updateSettings, useSettings } from './settings';
+import { DEFAULT_SETTINGS, SETTING_LIMITS, getDevicePixelRatio, updateSettings, useSettings } from './settings';
 import { formatBytes, getStorageInfo, requestPersistentStorage, type StorageInfo } from './worldStorage';
 
 interface GameOptionsPanelProps {
@@ -82,6 +82,14 @@ export default function GameOptionsPanel({
         format={value => `${value}°`}
         onChange={value => updateSettings({ fov: value })}
       />
+      <Slider
+        label="Helligkeit / Gamma"
+        value={settings.gamma}
+        min={limits.gamma.min}
+        max={limits.gamma.max}
+        format={value => `${value} %`}
+        onChange={value => updateSettings({ gamma: value })}
+      />
       <Switch label="Nebel" checked={fogEnabled} onChange={onFogEnabledChange} />
       <Slider
         label="Auflösung"
@@ -105,10 +113,48 @@ export default function GameOptionsPanel({
         hint="Sieht schöner aus, kostet aber viel Leistung, vor allem auf Tablets."
       />
       <Switch
-        label="FPS-Anzeige"
+        label="Partikel-Effekte"
+        checked={settings.particles}
+        onChange={checked => updateSettings({ particles: checked })}
+        hint="Schaltet Regen- und Schneepartikel für bessere Leistung aus."
+      />
+      <Switch
+        label="Kantenglättung / Anti-Aliasing"
+        checked={settings.antialias}
+        onChange={checked => updateSettings({ antialias: checked })}
+        hint="Die Einstellung wird nach einem Neuladen des Spiels übernommen."
+      />
+      <Switch
+        label="Fadenkreuz anzeigen"
+        checked={settings.showCrosshair}
+        onChange={checked => updateSettings({ showCrosshair: checked })}
+      />
+      <Switch
+        label="F3 Debug-HUD"
         checked={settings.showStats}
         onChange={checked => updateSettings({ showStats: checked })}
-        hint="Zeigt Bildrate, Draw-Calls und Auflösung oben in der Mitte."
+        hint="Zeigt technische Spielinformationen. Kann auch mit F3 ein- und ausgeschaltet werden."
+      />
+      <Btn
+        label="GRAFIK ZURÜCKSETZEN"
+        size="sm"
+        variant="info"
+        onAction={() => {
+          onViewDistanceChange(DEFAULT_SETTINGS.viewDistance);
+          onFogEnabledChange(DEFAULT_SETTINGS.fogEnabled);
+          updateSettings({
+            fov: DEFAULT_SETTINGS.fov,
+            renderScale: DEFAULT_SETTINGS.renderScale,
+            adaptiveResolution: DEFAULT_SETTINGS.adaptiveResolution,
+            shadows: DEFAULT_SETTINGS.shadows,
+            showStats: DEFAULT_SETTINGS.showStats,
+            gamma: DEFAULT_SETTINGS.gamma,
+            particles: DEFAULT_SETTINGS.particles,
+            antialias: DEFAULT_SETTINGS.antialias,
+            showCrosshair: DEFAULT_SETTINGS.showCrosshair,
+          });
+        }}
+        style={{ width: '100%', marginBottom: 16 }}
       />
 
       <Divider />

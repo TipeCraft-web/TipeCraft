@@ -174,6 +174,17 @@ export default function Game() {
   }, []);
 
   useEffect(() => {
+    const onDebugToggle = (event: KeyboardEvent) => {
+      if (event.code !== 'F3' || event.repeat || !started || dead) return;
+      event.preventDefault();
+      event.stopPropagation();
+      updateSettings({ showStats: !getSettings().showStats });
+    };
+    window.addEventListener('keydown', onDebugToggle);
+    return () => window.removeEventListener('keydown', onDebugToggle);
+  }, [started, dead]);
+
+  useEffect(() => {
     const storedToken = window.localStorage.getItem(ACCOUNT_TOKEN_STORAGE_KEY);
     if (!storedToken) return;
     setAccountToken(storedToken);
@@ -1304,6 +1315,7 @@ export default function Game() {
       {started && !gamePaused && !worldBorderEnabled && (
         <div
           role="status"
+          data-hud-world-warning="1"
           style={{
             position:'absolute', top:58, left:'50%', transform:'translateX(-50%)',
             zIndex:31, padding:'5px 10px', borderRadius:5,
@@ -1343,6 +1355,7 @@ export default function Game() {
           </div>
           <div
             data-no-look="1"
+            data-top-hud-toolbar="1"
             style={{
               position: 'absolute', top: 14, left: '50%', transform: 'translateX(-50%)',
               zIndex: 32, width: 'max-content', maxWidth: 'calc(100% - 24px)',
@@ -1484,16 +1497,23 @@ export default function Game() {
           shadows={settings.shadows}
           dpr={renderRatio}
           camera={{ fov: settings.fov, near: 0.05, far: Math.max(220, viewDistance * 16 + 64) }}
-          gl={{ antialias: false, powerPreference: 'high-performance', stencil: false, alpha: false }}
+          gl={{ antialias: settings.antialias, powerPreference: 'high-performance', stencil: false, alpha: false }}
           style={{
             width:'100%', height:'100%',
             userSelect:'none', WebkitUserSelect:'none',
             WebkitTouchCallout:'none', touchAction:'none',
+            filter: `brightness(${settings.gamma / 100})`,
           }}
         >
           <SceneSettings viewDistance={viewDistance} fov={settings.fov} />
           <AdaptiveResolution enabled={settings.adaptiveResolution} maxRatio={renderRatio} />
-          {settings.showStats && started && <PerfStats />}
+          {settings.showStats && started && (
+            <PerfStats
+              playerPosRef={playerPosRef}
+              dayTimeRef={dayTimeRef}
+              entityCount={remotePlayers.length + drops.length + 1}
+            />
+          )}
           {fogEnabled && <fog attach="fog" args={['#9dcde8', Math.max(16, viewDistance * 16 - 64), viewDistance * 16 + 16]} />}
 
           <DayNight playerPosRef={playerPosRef} dayTimeRef={dayTimeRef} />

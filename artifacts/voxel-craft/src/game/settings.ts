@@ -11,7 +11,11 @@ export interface GameSettings {
   renderScale: number;         // Render-Auflösung in Prozent der Bildschirm-Pixeldichte
   shadows: boolean;            // Schattenwurf (kostet viel Leistung)
   adaptiveResolution: boolean; // Auflösung automatisch senken, wenn das Spiel ruckelt
-  showStats: boolean;          // FPS- und Leistungsanzeige
+  showStats: boolean;          // F3-Debug-HUD
+  gamma: number;               // Helligkeit in Prozent
+  particles: boolean;          // Wetter- und Effektpartikel
+  antialias: boolean;          // Kantenglättung (WebGL-Kontextoption)
+  showCrosshair: boolean;
 }
 
 function detectTouchDevice(): boolean {
@@ -37,6 +41,7 @@ export const SETTING_LIMITS = {
   masterVolume: { min: 0, max: 100 },
   lookSensitivity: { min: 25, max: 200 },
   renderScale: { min: 40, max: 100 },
+  gamma: { min: 50, max: 150 },
 } as const;
 
 // Voreinstellung nach Gerät: Touch-Geräte (iPad, Handy) rendern mit 1 Pixel pro CSS-Pixel,
@@ -59,6 +64,10 @@ export const DEFAULT_SETTINGS: GameSettings = {
   shadows: !detectTouchDevice(),
   adaptiveResolution: true,
   showStats: false,
+  gamma: 100,
+  particles: true,
+  antialias: true,
+  showCrosshair: true,
 };
 
 const STORAGE_KEY = 'tipecraft.settings.v1';
@@ -86,6 +95,10 @@ function sanitize(raw: unknown): GameSettings {
     shadows: bool(src.shadows, DEFAULT_SETTINGS.shadows),
     adaptiveResolution: bool(src.adaptiveResolution, DEFAULT_SETTINGS.adaptiveResolution),
     showStats: bool(src.showStats, DEFAULT_SETTINGS.showStats),
+    gamma: clampNumber(src.gamma, limits.gamma.min, limits.gamma.max, DEFAULT_SETTINGS.gamma),
+    particles: bool(src.particles, DEFAULT_SETTINGS.particles),
+    antialias: bool(src.antialias, DEFAULT_SETTINGS.antialias),
+    showCrosshair: bool(src.showCrosshair, DEFAULT_SETTINGS.showCrosshair),
   };
 }
 

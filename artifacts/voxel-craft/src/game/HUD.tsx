@@ -2,6 +2,7 @@ import { BlockType, BLOCK_COLORS, isItemOnly } from './blocks';
 import { blockTextureUrl } from './textures';
 import { getToolIconStyle } from './itemIcons';
 import { usePlayerBlockPos } from './playerPosStore';
+import { useSettings } from './settings';
 
 export function Coordinates() {
   const pos = usePlayerBlockPos();
@@ -87,21 +88,24 @@ export default function HUD({
   mode, health, hunger, hotbar, counts, selectedSlot,
   onSlotSelect,
 }: HUDProps) {
+  const { showCrosshair } = useSettings();
+
   return (
     <div style={{
       position: 'absolute', inset: 0, zIndex: 10,
       fontFamily: '"Courier New", monospace', userSelect: 'none',
       pointerEvents: 'none',
     }}>
-      {/* Crosshair */}
-      <div style={{
-        position: 'absolute', top: '50%', left: '50%',
-        transform: 'translate(-50%, -50%)', width: 24, height: 24,
-        pointerEvents: 'none',
-      }}>
-        <div style={{ position:'absolute', top:'50%', left:0, right:0, height:2, background:'rgba(255,255,255,0.85)', marginTop:-1, boxShadow:'0 0 2px #000' }} />
-        <div style={{ position:'absolute', left:'50%', top:0, bottom:0, width:2, background:'rgba(255,255,255,0.85)', marginLeft:-1, boxShadow:'0 0 2px #000' }} />
-      </div>
+      {showCrosshair && (
+        <div style={{
+          position: 'absolute', top: '50%', left: '50%',
+          transform: 'translate(-50%, -50%)', width: 24, height: 24,
+          pointerEvents: 'none',
+        }}>
+          <div style={{ position:'absolute', top:'50%', left:0, right:0, height:2, background:'rgba(255,255,255,0.85)', marginTop:-1, boxShadow:'0 0 2px #000' }} />
+          <div style={{ position:'absolute', left:'50%', top:0, bottom:0, width:2, background:'rgba(255,255,255,0.85)', marginLeft:-1, boxShadow:'0 0 2px #000' }} />
+        </div>
+      )}
 
       {/* Minecraft-style status row above the experience bar */}
       {mode === 'SURVIVAL' && (
