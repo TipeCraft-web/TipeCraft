@@ -1,4 +1,5 @@
-import type { MutableRefObject } from 'react';
+import { useEffect, useRef, type MutableRefObject } from 'react';
+import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { BlockType } from './blocks';
 import type { ArmorSlots } from './inventoryModel';
@@ -74,6 +75,43 @@ function getArmorStyle(type: BlockType) {
 }
 
 export default function PlayerAvatar({ groupRef, visible = false, armorSlots }: Props) {
+  const internalGroupRef = useRef<THREE.Group | null>(null);
+  const rootRef = groupRef ?? internalGroupRef;
+
+  const headPivotRef = useRef<THREE.Group | null>(null);
+  const leftArmPivotRef = useRef<THREE.Group | null>(null);
+  const rightArmPivotRef = useRef<THREE.Group | null>(null);
+  const leftLegPivotRef = useRef<THREE.Group | null>(null);
+  const rightLegPivotRef = useRef<THREE.Group | null>(null);
+
+  const prevPosRef = useRef<THREE.Vector3 | null>(null);
+  const walkPhaseRef = useRef(0);
+  const moveBlendRef = useRef(0);
+  const swingStartRef = useRef(-Infinity);
+  const mouseDownRef = useRef(false);
+
+  // Lauscht selbstständig auf Klicks (Abbauen / Platzieren / Angreifen)
+  useEffect(() => {
+    const onMouseDown = (e: MouseEvent) => {
+      if (e.button === 0 || e.button === 2) {
+        mouseDownRef.current = true;
+        swingStartRef.current = performance.now();
+      }
+    };
+    const onMouseUp = (e: MouseEvent) => {
+      if (e.button === 0 || e.button === 2) {
+        mouseDownRef.current = false;
+      }
+    };
+
+    window.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('mouseup', onMouseUp);
+    return () => {
+      window.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
+  }, []);
+
   const helmet = armorSlots?.[0]?.type;
   const chestplate = armorSlots?.[1]?.type;
   const leggings = armorSlots?.[2]?.type;
@@ -84,100 +122,179 @@ export default function PlayerAvatar({ groupRef, visible = false, armorSlots }: 
   const legsStyle = leggings !== undefined ? getArmorStyle(leggings) : null;
   const bootsStyle = bootsArmor !== undefined ? getArmorStyle(bootsArmor) : null;
 
-  return (
-    <group ref={groupRef} visible={visible}>
-      {/* === BEINE & SCHUHE (Steve-Proportionen: 4x12x4) === */}
-      {/* Linkes & Rechtes Bein */}
-      <Cube position={[-0.12, 0.42, 0]} size={[0.24, 0.6, 0.24]} color={pants} />
-      <Cube position={[0.12, 0.42, 0]} size={[0.24, 0.6, 0.24]} color={pantsDark} />
-      {/* Typischer Steve Shirt-Zipfel über der Hose */}
-      <Cube position={[-0.12, 0.69, -0.122]} size={[0.12, 0.06, 0.008]} color={shirt} />
+  useFrame((state, delta) => {
+    const root = rootRef.current;
+    if (!root || !root.visible) {
+      prevPosRef.current = null;
+      return;
+    }
 
-      {/* Kantige Schuhe (untere 2 Pixel der Beine) */}
-      <Cube position={[-0.12, 0.06, 0]} size={[0.242, 0.12, 0.242]} color={shoes} />
-      <Cube position={[0.12, 0.06, 0]} size={[0.242, 0.12, 0.242]} color={shoes} />
+    const dt = Math.min(delta, 0.05);
+    const currentPos = root.position;
+
+    if (!prevPosRef.current) {
+      prevPosRef.current = currentPos.clone();
+    }
+
+    // Horizontale Geschwindigkeit selbst berechnen
+    const dx = currentPos.x - prevPosRef.current.x;
+    const dz = currentPos.z - prevPosRef.current.z;
+    const horizSpeed = Math.hypot(dx, dz) / Math.max(dt, 0.0001);
+    prevPosRef.current.copy(currentPos);
+
+    const isMoving = horizSpeed > 0.15;
+    const targetBlend = isMoving ? Math.min(1, horizSpeed / 5) : 0;
+    moveBlendRef.current = THREE.MathUtils.lerp(
+      moveBlendRef.current,
+      targetBlend,
+      Math.min(1, dt * 12),
+    );
+
+    if (isMoving) {
+      walkPhaseRef.current += dt * Math.min(14, horizSpeed * 2.4);
+    }
+
+    // Bei gedrückter Maustaste (Dauer-Abbau) Schlag-Zyklus automatisch wiederholen
+    const now = performance.now();
+    if (mouseDownRef.current && now - swingStartRef.current > 280) {
+      swingStartRef.current = now;
+    }
+
+    const swingElapsed = (now - swingStartRef.current) / 260;
+    const swingProgress = swingElapsed >= 0 && swingElapsed <= 1 ? swingElapsed : 0;
+    const swingSin = swingProgress > 0 ? Math.sin(swingProgress * Math.PI) : 0;
+
+    const walkSin = Math.sin(walkPhaseRef.current) * moveBlendRef.current;
+    const idleBreath = Math.sin(state.clock.elapsedTime * 2.2) * 0.035;
+
+    // Beine schwingen im Lauftakt
+    if (leftLegPivotRef.current) {
+      leftLegPivotRef.current.rotation.x = walkSin * 0.75;
+    }
+    if (rightLegPivotRef.current) {
+      rightLegPivotRef.current.rotation.x = -walkSin * 0.75;
+    }
+
+    // Linker Arm
+    if (leftArmPivotRef.current) {
+      leftArmPivotRef.current.rotation.x = -walkSin * 0.65;
+      leftArmPivotRef.current.rotation.z = -0.03 - idleBreath;
+    }
+
+    // Rechter Arm (Laufen + Schlagen)
+    if (rightArmPivotRef.current) {
+      const walkArmX = walkSin * 0.65;
+      const swingArmX = swingSin * 1.45;
+      rightArmPivotRef.current.rotation.x = walkArmX * (1 - swingSin * 0.8) + swingArmX;
+      rightArmPivotRef.current.rotation.z = 0.03 + idleBreath - swingSin * 0.25;
+      rightArmPivotRef.current.rotation.y = swingSin * 0.25;
+    }
+
+    // Kopf folgt dem Pitch der Kamera
+    if (headPivotRef.current) {
+      headPivotRef.current.rotation.x = THREE.MathUtils.clamp(state.camera.rotation.x, -1.2, 1.2);
+    }
+  });
+
+  return (
+    <group ref={rootRef} visible={visible}>
+      {/* === LINKES BEIN (Hüft-Gelenk bei y = 0.72) === */}
+      <group ref={leftLegPivotRef} position={[-0.12, 0.72, 0]}>
+        <Cube position={[0, -0.3, 0]} size={[0.24, 0.6, 0.24]} color={pants} />
+        <Cube position={[0, -0.03, -0.122]} size={[0.12, 0.06, 0.008]} color={shirt} />
+        <Cube position={[0, -0.66, 0]} size={[0.242, 0.12, 0.242]} color={shoes} />
+
+        {legsStyle && (
+          <Cube position={[0, -0.27, 0]} size={[0.27, 0.54, 0.27]} color={legsStyle.main} metalness={legsStyle.metalness} roughness={legsStyle.roughness} />
+        )}
+        {bootsStyle && (
+          <Cube position={[0, -0.6, 0]} size={[0.28, 0.24, 0.28]} color={bootsStyle.main} metalness={bootsStyle.metalness} roughness={bootsStyle.roughness} />
+        )}
+      </group>
+
+      {/* === RECHTES BEIN (Hüft-Gelenk bei y = 0.72) === */}
+      <group ref={rightLegPivotRef} position={[0.12, 0.72, 0]}>
+        <Cube position={[0, -0.3, 0]} size={[0.24, 0.6, 0.24]} color={pantsDark} />
+        <Cube position={[0, -0.66, 0]} size={[0.242, 0.12, 0.242]} color={shoes} />
+
+        {legsStyle && (
+          <Cube position={[0, -0.27, 0]} size={[0.27, 0.54, 0.27]} color={legsStyle.main} metalness={legsStyle.metalness} roughness={legsStyle.roughness} />
+        )}
+        {bootsStyle && (
+          <Cube position={[0, -0.6, 0]} size={[0.28, 0.24, 0.28]} color={bootsStyle.main} metalness={bootsStyle.metalness} roughness={bootsStyle.roughness} />
+        )}
+      </group>
 
       {/* === OBERKÖRPER (Steve-Proportionen: 8x12x4) === */}
       <Cube position={[0, 1.08, 0]} size={[0.48, 0.72, 0.24]} color={shirt} />
-      {/* Klassischer Steve V-Ausschnitt am Hals */}
       <Cube position={[0, 1.41, -0.122]} size={[0.24, 0.06, 0.008]} color={skin} />
       <Cube position={[0, 1.35, -0.122]} size={[0.12, 0.06, 0.008]} color={skinDark} />
-      {/* Leichte Schattierung am Saum */}
       <Cube position={[0, 0.75, 0]} size={[0.484, 0.06, 0.244]} color={shirtDark} />
 
-      {/* === ARME (Steve-Proportionen: 4x12x4, bündig am Torso) === */}
-      {/* Kurze grüne Ärmel (obere 4 Pixel) */}
-      <Cube position={[-0.36, 1.32, 0]} size={[0.24, 0.24, 0.24]} color={shirt} />
-      <Cube position={[0.36, 1.32, 0]} size={[0.24, 0.24, 0.24]} color={shirtDark} />
-      {/* Hautfarbene Arme (untere 8 Pixel) */}
-      <Cube position={[-0.36, 0.96, 0]} size={[0.24, 0.48, 0.24]} color={skin} />
-      <Cube position={[0.36, 0.96, 0]} size={[0.24, 0.48, 0.24]} color={skin} />
-
-      {/* === KOPF & STEVE-GESICHT (Kubisch: 8x8x8, -Z ist vorne) === */}
-      <Cube position={[0, 1.68, 0]} size={[0.48, 0.48, 0.48]} color={skin} />
-
-      {/* Steve-Haare (Oben, Hinten & markante Stufen an den Seiten/Stirn) */}
-      <Cube position={[0, 1.89, 0]} size={[0.486, 0.12, 0.486]} color={hair} />
-      {/* Hinterkopf komplett bedeckt */}
-      <Cube position={[0, 1.68, 0.215]} size={[0.486, 0.48, 0.06]} color={hair} />
-      {/* Seiten-Stufen (Koteletten) */}
-      <Cube position={[-0.215, 1.77, 0.06]} size={[0.06, 0.12, 0.36]} color={hair} />
-      <Cube position={[0.215, 1.77, 0.06]} size={[0.06, 0.12, 0.36]} color={hair} />
-      <Cube position={[-0.215, 1.65, 0.15]} size={[0.06, 0.12, 0.18]} color={hair} />
-      <Cube position={[0.215, 1.65, 0.15]} size={[0.06, 0.12, 0.18]} color={hair} />
-      {/* Charakteristischer Haar-Zacken an der Stirn */}
-      <Cube position={[-0.21, 1.8, -0.242]} size={[0.06, 0.06, 0.008]} color={hair} />
-      <Cube position={[0.21, 1.8, -0.242]} size={[0.06, 0.06, 0.008]} color={hair} />
-
-      {/* Steve-Augen (Flach auf der Vorderseite, Weiß außen, Blau innen) */}
-      <Cube position={[-0.15, 1.68, -0.242]} size={[0.06, 0.06, 0.008]} color={eyeWhite} />
-      <Cube position={[-0.09, 1.68, -0.242]} size={[0.06, 0.06, 0.008]} color={eyeBlue} />
-      <Cube position={[0.09, 1.68, -0.242]} size={[0.06, 0.06, 0.008]} color={eyeBlue} />
-      <Cube position={[0.15, 1.68, -0.242]} size={[0.06, 0.06, 0.008]} color={eyeWhite} />
-
-      {/* Steves Nase (flaches Pixel-Quadrat) */}
-      <Cube position={[0, 1.62, -0.242]} size={[0.12, 0.06, 0.008]} color={skinDark} />
-
-      {/* Steves klassischer Mund / Bart-Ansatz */}
-      <Cube position={[0, 1.53, -0.242]} size={[0.24, 0.06, 0.008]} color={beardMouth} />
-      <Cube position={[-0.09, 1.59, -0.242]} size={[0.06, 0.06, 0.008]} color={beardMouth} />
-      <Cube position={[0.09, 1.59, -0.242]} size={[0.06, 0.06, 0.008]} color={beardMouth} />
-
-      {/* === MINECRAFT-RÜSTUNG === */}
-      {helmetStyle && (
-        <group>
-          <Cube position={[0, 1.91, 0]} size={[0.54, 0.14, 0.54]} color={helmetStyle.main} metalness={helmetStyle.metalness} roughness={helmetStyle.roughness} />
-          <Cube position={[-0.25, 1.72, 0.03]} size={[0.06, 0.26, 0.48]} color={helmetStyle.main} metalness={helmetStyle.metalness} roughness={helmetStyle.roughness} />
-          <Cube position={[0.25, 1.72, 0.03]} size={[0.06, 0.26, 0.48]} color={helmetStyle.main} metalness={helmetStyle.metalness} roughness={helmetStyle.roughness} />
-          <Cube position={[0, 1.68, 0.25]} size={[0.54, 0.34, 0.06]} color={helmetStyle.main} metalness={helmetStyle.metalness} roughness={helmetStyle.roughness} />
-          {/* Nasenschutz */}
-          <Cube position={[0, 1.81, -0.25]} size={[0.54, 0.06, 0.06]} color={helmetStyle.trim} metalness={helmetStyle.metalness} roughness={helmetStyle.roughness} />
-          <Cube position={[0, 1.75, -0.25]} size={[0.12, 0.06, 0.06]} color={helmetStyle.main} metalness={helmetStyle.metalness} roughness={helmetStyle.roughness} />
-        </group>
-      )}
-
       {chestStyle && (
-        <group>
-          <Cube position={[0, 1.08, 0]} size={[0.53, 0.75, 0.29]} color={chestStyle.main} metalness={chestStyle.metalness} roughness={chestStyle.roughness} />
-          <Cube position={[-0.36, 1.32, 0]} size={[0.28, 0.28, 0.28]} color={chestStyle.trim} metalness={chestStyle.metalness} roughness={chestStyle.roughness} />
-          <Cube position={[0.36, 1.32, 0]} size={[0.28, 0.28, 0.28]} color={chestStyle.trim} metalness={chestStyle.metalness} roughness={chestStyle.roughness} />
-        </group>
+        <Cube position={[0, 1.08, 0]} size={[0.53, 0.75, 0.29]} color={chestStyle.main} metalness={chestStyle.metalness} roughness={chestStyle.roughness} />
       )}
-
       {legsStyle && (
-        <group>
-          <Cube position={[0, 0.72, 0]} size={[0.51, 0.14, 0.27]} color={legsStyle.trim} metalness={legsStyle.metalness} roughness={legsStyle.roughness} />
-          <Cube position={[-0.12, 0.45, 0]} size={[0.27, 0.54, 0.27]} color={legsStyle.main} metalness={legsStyle.metalness} roughness={legsStyle.roughness} />
-          <Cube position={[0.12, 0.45, 0]} size={[0.27, 0.54, 0.27]} color={legsStyle.main} metalness={legsStyle.metalness} roughness={legsStyle.roughness} />
-        </group>
+        <Cube position={[0, 0.72, 0]} size={[0.51, 0.14, 0.27]} color={legsStyle.trim} metalness={legsStyle.metalness} roughness={legsStyle.roughness} />
       )}
 
-      {bootsStyle && (
-        <group>
-          <Cube position={[-0.12, 0.12, 0]} size={[0.28, 0.24, 0.28]} color={bootsStyle.main} metalness={bootsStyle.metalness} roughness={bootsStyle.roughness} />
-          <Cube position={[0.12, 0.12, 0]} size={[0.28, 0.24, 0.28]} color={bootsStyle.main} metalness={bootsStyle.metalness} roughness={bootsStyle.roughness} />
-        </group>
-      )}
+      {/* === LINKER ARM (Schulter-Gelenk bei y = 1.44) === */}
+      <group ref={leftArmPivotRef} position={[-0.36, 1.44, 0]}>
+        <Cube position={[0, -0.12, 0]} size={[0.24, 0.24, 0.24]} color={shirt} />
+        <Cube position={[0, -0.48, 0]} size={[0.24, 0.48, 0.24]} color={skin} />
+        {chestStyle && (
+          <Cube position={[0, -0.12, 0]} size={[0.28, 0.28, 0.28]} color={chestStyle.trim} metalness={chestStyle.metalness} roughness={chestStyle.roughness} />
+        )}
+      </group>
+
+      {/* === RECHTER ARM (Schulter-Gelenk bei y = 1.44) === */}
+      <group ref={rightArmPivotRef} position={[0.36, 1.44, 0]}>
+        <Cube position={[0, -0.12, 0]} size={[0.24, 0.24, 0.24]} color={shirtDark} />
+        <Cube position={[0, -0.48, 0]} size={[0.24, 0.48, 0.24]} color={skin} />
+        {chestStyle && (
+          <Cube position={[0, -0.12, 0]} size={[0.28, 0.28, 0.28]} color={chestStyle.trim} metalness={chestStyle.metalness} roughness={chestStyle.roughness} />
+        )}
+      </group>
+      {/* === KOPF & STEVE-GESICHT (Nacken-Gelenk bei y = 1.44) === */}
+      <group ref={headPivotRef} position={[0, 1.44, 0]}>
+        <Cube position={[0, 0.24, 0]} size={[0.48, 0.48, 0.48]} color={skin} />
+
+        {/* Steve-Haare */}
+        <Cube position={[0, 0.45, 0]} size={[0.486, 0.12, 0.486]} color={hair} />
+        <Cube position={[0, 0.24, 0.215]} size={[0.486, 0.48, 0.06]} color={hair} />
+        <Cube position={[-0.215, 0.33, 0.06]} size={[0.06, 0.12, 0.36]} color={hair} />
+        <Cube position={[0.215, 0.33, 0.06]} size={[0.06, 0.12, 0.36]} color={hair} />
+        <Cube position={[-0.215, 0.21, 0.15]} size={[0.06, 0.12, 0.18]} color={hair} />
+        <Cube position={[0.215, 0.21, 0.15]} size={[0.06, 0.12, 0.18]} color={hair} />
+        <Cube position={[-0.21, 0.36, -0.242]} size={[0.06, 0.06, 0.008]} color={hair} />
+        <Cube position={[0.21, 0.36, -0.242]} size={[0.06, 0.06, 0.008]} color={hair} />
+
+        {/* Steve-Augen */}
+        <Cube position={[-0.15, 0.24, -0.242]} size={[0.06, 0.06, 0.008]} color={eyeWhite} />
+        <Cube position={[-0.09, 0.24, -0.242]} size={[0.06, 0.06, 0.008]} color={eyeBlue} />
+        <Cube position={[0.09, 0.24, -0.242]} size={[0.06, 0.06, 0.008]} color={eyeBlue} />
+        <Cube position={[0.15, 0.24, -0.242]} size={[0.06, 0.06, 0.008]} color={eyeWhite} />
+
+        {/* Nase & Mund / Bart-Ansatz */}
+        <Cube position={[0, 0.18, -0.242]} size={[0.12, 0.06, 0.008]} color={skinDark} />
+        <Cube position={[0, 0.09, -0.242]} size={[0.24, 0.06, 0.008]} color={beardMouth} />
+        <Cube position={[-0.09, 0.15, -0.242]} size={[0.06, 0.06, 0.008]} color={beardMouth} />
+        <Cube position={[0.09, 0.15, -0.242]} size={[0.06, 0.06, 0.008]} color={beardMouth} />
+
+        {/* Helm */}
+        {helmetStyle && (
+          <group>
+            <Cube position={[0, 0.47, 0]} size={[0.54, 0.14, 0.54]} color={helmetStyle.main} metalness={helmetStyle.metalness} roughness={helmetStyle.roughness} />
+            <Cube position={[-0.25, 0.28, 0.03]} size={[0.06, 0.26, 0.48]} color={helmetStyle.main} metalness={helmetStyle.metalness} roughness={helmetStyle.roughness} />
+            <Cube position={[0.25, 0.28, 0.03]} size={[0.06, 0.26, 0.48]} color={helmetStyle.main} metalness={helmetStyle.metalness} roughness={helmetStyle.roughness} />
+            <Cube position={[0, 0.24, 0.25]} size={[0.54, 0.34, 0.06]} color={helmetStyle.main} metalness={helmetStyle.metalness} roughness={helmetStyle.roughness} />
+            <Cube position={[0, 0.37, -0.25]} size={[0.54, 0.06, 0.06]} color={helmetStyle.trim} metalness={helmetStyle.metalness} roughness={helmetStyle.roughness} />
+            <Cube position={[0, 0.31, -0.25]} size={[0.12, 0.06, 0.06]} color={helmetStyle.main} metalness={helmetStyle.metalness} roughness={helmetStyle.roughness} />
+          </group>
+        )}
+      </group>
     </group>
   );
 }
+
+      
