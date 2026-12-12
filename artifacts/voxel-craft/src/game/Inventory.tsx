@@ -30,8 +30,8 @@ function colorStr(t: BlockType): string {
 type Cat = 'all' | 'natural' | 'stone' | 'wood' | 'ores' | 'building' | 'color' | 'special' | 'tools' | 'food';
 
 function getBlockCat(t: BlockType): Cat {
-  if (t >= BlockType.RAW_BEEF && t <= BlockType.BAKED_POTATO) return 'food';
-  if (t >= BlockType.STICK && t <= BlockType.DIAMOND_SHOVEL) return 'tools';
+  if ((t >= BlockType.RAW_BEEF && t <= BlockType.BAKED_POTATO) || t === BlockType.ROTTEN_FLESH) return 'food';
+  if (t >= BlockType.STICK && t <= BlockType.STRING) return 'tools';
   if (t >= 1 && t <= 14) return 'natural';
   if (t >= 15 && t <= 34) return 'stone';
   if (t >= 35 && t <= 54) return 'wood';
@@ -43,7 +43,7 @@ function getBlockCat(t: BlockType): Cat {
 }
 
 const ALL_BLOCKS: BlockType[] = Array.from(
-  { length: BlockType.DIAMOND_SHOVEL },
+  { length: BlockType.STRING },
   (_, i) => i + 1
 ) as BlockType[];
 

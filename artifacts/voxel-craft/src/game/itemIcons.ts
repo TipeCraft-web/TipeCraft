@@ -97,6 +97,19 @@ const DIAMOND_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"
   <path fill="#ffffff" d="M5 4h2v2H5z"/>
 </svg>`;
 
+const BOW_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" shape-rendering="crispEdges">
+  <path fill="none" stroke="#382516" stroke-width="2" d="M4 1Q14 8 4 15"/>
+  <path fill="none" stroke="#bd8750" stroke-width="1" d="M4 2Q12 8 4 14"/>
+  <path fill="none" stroke="#eee5d2" stroke-width="1" d="M4 1V15"/>
+  <path fill="#75441f" d="M5 5h2v2H5zM5 9h2v2H5z"/>
+</svg>`;
+
+const ARROW_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" shape-rendering="crispEdges">
+  <path fill="#75441f" d="M2 7h10v2H2z"/>
+  <path fill="#d8dadb" d="M9 6h3v1h2v2h-2v1H9z"/>
+  <path fill="#e8e4d8" d="M1 5h2v2h2v2H3v2H1V9h1V7H1z"/>
+</svg>`;
+
 function foodSvg(main: string, light: string, shade: string): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" shape-rendering="crispEdges">
     <path fill="#292019" d="M4 1h8v2h2v3h1v5h-2v3h-3v1H5v-2H3v-3H1V6h2V3h1z"/>
@@ -131,6 +144,11 @@ const FALLBACK_ITEM_ICONS = new Map<BlockType, string>([
   [BlockType.COAL,            svgDataUrl(COAL_SVG)],
   [BlockType.IRON_INGOT,      svgDataUrl(IRON_INGOT_SVG)],
   [BlockType.DIAMOND,         svgDataUrl(DIAMOND_SVG)],
+  [BlockType.BOW,             svgDataUrl(BOW_SVG)],
+  [BlockType.ARROW,           svgDataUrl(ARROW_SVG)],
+  [BlockType.BONE,            svgDataUrl(STICK_SVG)],
+  [BlockType.STRING,          svgDataUrl(STICK_SVG)],
+  [BlockType.ROTTEN_FLESH,    svgDataUrl(foodSvg('#655b3b', '#a28b52', '#3b3625'))],
   [BlockType.RAW_BEEF,        svgDataUrl(foodSvg('#a83f35', '#ed7563', '#69271f'))],
   [BlockType.COOKED_BEEF,     svgDataUrl(foodSvg('#78362a', '#b86b43', '#462018'))],
   [BlockType.RAW_PORKCHOP,    svgDataUrl(foodSvg('#e38f96', '#ffc4bc', '#a44f59'))],

@@ -1,39 +1,52 @@
-export type MobType = 'zombie' | 'skeleton' | 'spider' | 'creeper' | 'slime';
+import { BlockType } from './blocks';
+import { playMobSound } from './mobAudio';
+
+export type MobType = 'zombie' | 'skeleton' | 'spider' | 'creeper' | 'slime' | 'cow' | 'pig' | 'sheep';
+export type MobBehavior = 'passive' | 'hostile';
 
 export interface MobState {
   id: number;
   type: MobType;
+  behavior: MobBehavior;
   pos: [number, number, number];
   vel: [number, number, number];
   yaw: number;
   health: number;
   maxHealth: number;
-  state: 'idle' | 'patrol' | 'aggro' | 'attack' | 'dead';
+  state: 'idle' | 'patrol' | 'aggro' | 'attack' | 'flee' | 'dead';
   deathTimer: number;
   hitFlash: number;
   attackCooldown: number;
   patrolTimer: number;
   patrolDir: [number, number];
+  fleeTimer: number;
+  stepTimer: number;
+  dropEmitted: boolean;
 }
 
 export interface MobSpec {
-  h: number;   // height
-  hw: number;  // half-width
+  h: number;
+  hw: number;
+  depth: number;
   speed: number;
   aggroRange: number;
   attackRange: number;
   attackDamage: number;
-  color: number;    // hex
+  color: number;
   headColor: number;
   maxHealth: number;
+  behavior: MobBehavior;
 }
 
 export const MOB_SPECS: Record<MobType, MobSpec> = {
-  zombie:   { h:1.9, hw:0.4, speed:0.03, aggroRange:16, attackRange:1.2, attackDamage:3, color:0x3a7a3a, headColor:0x4a9a4a, maxHealth:20 },
-  skeleton: { h:1.9, hw:0.35, speed:0.04, aggroRange:20, attackRange:15, attackDamage:2, color:0xc8c8c8, headColor:0xdddddd, maxHealth:20 },
-  spider:   { h:0.8, hw:0.7,  speed:0.07, aggroRange:14, attackRange:1.0, attackDamage:2, color:0x222222, headColor:0x882222, maxHealth:16 },
-  creeper:  { h:1.7, hw:0.4,  speed:0.025,aggroRange:16, attackRange:2.0, attackDamage:10,color:0x44aa44, headColor:0x44aa44, maxHealth:20 },
-  slime:    { h:1.0, hw:0.5,  speed:0.02, aggroRange:10, attackRange:1.2, attackDamage:2, color:0x60c840, headColor:0x60c840, maxHealth:8  },
+  zombie:   { h:1.9, hw:0.4, depth:0.4, speed:1.5, aggroRange:16, attackRange:1.2, attackDamage:3, color:0x3a7a3a, headColor:0x4a9a4a, maxHealth:20, behavior:'hostile' },
+  skeleton: { h:1.9, hw:0.35,depth:0.35,speed:1.7, aggroRange:20, attackRange:15,  attackDamage:2, color:0xc8c8c8, headColor:0xdddddd, maxHealth:20, behavior:'hostile' },
+  spider:   { h:0.8, hw:0.7, depth:0.7, speed:2.5, aggroRange:14, attackRange:1.0, attackDamage:2, color:0x222222, headColor:0x882222, maxHealth:16, behavior:'hostile' },
+  creeper:  { h:1.7, hw:0.4, depth:0.4, speed:1.5, aggroRange:16, attackRange:2.0, attackDamage:10,color:0x44aa44, headColor:0x44aa44, maxHealth:20, behavior:'hostile' },
+  slime:    { h:1.0, hw:0.5, depth:0.5, speed:1.2, aggroRange:10, attackRange:1.2, attackDamage:2, color:0x60c840, headColor:0x60c840, maxHealth:8, behavior:'hostile' },
+  cow:      { h:1.4, hw:0.5, depth:0.9, speed:1.0, aggroRange:0, attackRange:0, attackDamage:0, color:0x5c4033, headColor:0x4a3327, maxHealth:10, behavior:'passive' },
+  pig:      { h:0.9, hw:0.45,depth:0.7, speed:1.1, aggroRange:0, attackRange:0, attackDamage:0, color:0xffb6c1, headColor:0xf09090, maxHealth:10, behavior:'passive' },
+  sheep:    { h:1.2, hw:0.5, depth:0.85,speed:1.0, aggroRange:0, attackRange:0, attackDamage:0, color:0xdddddd, headColor:0xaaaaaa, maxHealth:10, behavior:'passive' },
 };
 
 const mobs: MobState[] = [];
@@ -41,28 +54,76 @@ let nextId = 0;
 
 export function getMobs(): MobState[] { return mobs; }
 
-export function spawnMob(type: MobType, x: number, y: number, z: number): void {
+export function spawnMob(type: MobType, x: number, y: number, z: number): MobState {
   const spec = MOB_SPECS[type];
-  mobs.push({
-    id: nextId++, type, pos:[x,y,z], vel:[0,0,0], yaw:Math.random()*Math.PI*2,
+  const mob: MobState = {
+    id: nextId++, type, behavior:spec.behavior, pos:[x,y,z], vel:[0,0,0], yaw:Math.random()*Math.PI*2,
     health:spec.maxHealth, maxHealth:spec.maxHealth,
-    state:'idle', deathTimer:0, hitFlash:0, attackCooldown:0,
-    patrolTimer:0, patrolDir:[0,0],
-  });
+    state:'idle', deathTimer:0, hitFlash:0, attackCooldown:0, patrolTimer:0,
+    patrolDir:[0,0], fleeTimer:0, stepTimer:0, dropEmitted:false,
+  };
+  mobs.push(mob);
+  return mob;
 }
 
-export function damageMob(id: number, amount: number): void {
+export function damageMob(id: number, amount: number, knockback: [number, number, number] = [0, 0, 0]): MobType | null {
   const mob = mobs.find(m => m.id === id);
-  if (!mob || mob.state === 'dead') return;
-  mob.health -= amount;
+  if (!mob || mob.state === 'dead') return null;
+  mob.health = Math.max(0, mob.health - Math.max(0, amount));
   mob.hitFlash = 0.25;
-  if (mob.health <= 0) { mob.state = 'dead'; mob.deathTimer = 1.2; mob.health = 0; }
-  else if (mob.state === 'idle' || mob.state === 'patrol') mob.state = 'aggro';
+  playMobSound('hit', mob.type, 0.12);
+  mob.vel[0] += knockback[0];
+  mob.vel[1] += Math.max(0.7, knockback[1]);
+  mob.vel[2] += knockback[2];
+  if (mob.health <= 0) {
+    mob.state = 'dead';
+    mob.deathTimer = 0.7;
+    playMobSound('death', mob.type, 0.1);
+    return mob.type;
+  }
+  if (mob.behavior === 'passive') {
+    mob.state = 'flee';
+    mob.fleeTimer = 4;
+  } else if (mob.state === 'idle' || mob.state === 'patrol') {
+    mob.state = 'aggro';
+  }
+  return null;
 }
 
 export function cleanDeadMobs(): void {
   for (let i = mobs.length - 1; i >= 0; i--) {
-    if (mobs[i].state === 'dead' && mobs[i].deathTimer <= 0) mobs.splice(i, 1);
+    if (mobs[i].state === 'dead' && mobs[i].deathTimer <= 0 && mobs[i].dropEmitted) mobs.splice(i, 1);
+  }
+}
+
+export function clearMobs(): void {
+  mobs.splice(0, mobs.length);
+  nextId = 0;
+}
+
+export function getLivingAnimalCount(): number {
+  return mobs.filter(mob => mob.behavior === 'passive' && mob.state !== 'dead').length;
+}
+
+export function getMobDrops(type: MobType): { type: BlockType; count: number }[] {
+  const randomCount = (min: number, max: number) => min + Math.floor(Math.random() * (max - min + 1));
+  switch (type) {
+    case 'cow': return [
+      { type: BlockType.RAW_BEEF, count: randomCount(1, 3) },
+      { type: BlockType.LEATHER, count: randomCount(0, 2) },
+    ].filter(drop => drop.count > 0);
+    case 'pig': return [{ type: BlockType.RAW_PORKCHOP, count: randomCount(1, 3) }];
+    case 'sheep': return [
+      { type: BlockType.RAW_MUTTON, count: randomCount(1, 2) },
+      { type: BlockType.WHITE_WOOL, count: 1 },
+    ];
+    case 'zombie': return [{ type: BlockType.ROTTEN_FLESH, count: randomCount(1, 2) }];
+    case 'skeleton': return [
+      { type: BlockType.BONE, count: randomCount(0, 2) },
+      { type: BlockType.ARROW, count: randomCount(0, 2) },
+    ].filter(drop => drop.count > 0);
+    case 'spider': return [{ type: BlockType.STRING, count: randomCount(0, 2) }].filter(drop => drop.count > 0);
+    default: return [];
   }
 }
 
@@ -76,10 +137,61 @@ export function raycastMobs(
     if (mob.state === 'dead') continue;
     const spec = MOB_SPECS[mob.type];
     const [mx,my,mz] = mob.pos;
-    const dist = rayAABB(ox,oy,oz,dx,dy,dz, mx-spec.hw,my,mz-spec.hw, mx+spec.hw,my+spec.h,mz+spec.hw);
+    const dist = rayAABB(ox,oy,oz,dx,dy,dz, mx-spec.hw,my,mz-spec.depth, mx+spec.hw,my+spec.h,mz+spec.depth);
     if (dist !== null && dist <= maxDist && (!best || dist < best.dist)) best = { id: mob.id, dist };
   }
   return best;
+}
+
+export interface MobSnapshot {
+  id: number;
+  type: MobType;
+  pos: [number, number, number];
+  yaw: number;
+  health: number;
+  state: MobState['state'];
+  deathTimer: number;
+  hitFlash: number;
+}
+
+export function createMobSnapshot(): MobSnapshot[] {
+  return mobs.map(({ id, type, pos, yaw, health, state, deathTimer, hitFlash }) => ({
+    id, type, pos: [...pos], yaw, health, state, deathTimer, hitFlash,
+  }));
+}
+
+export function applyMobSnapshot(snapshot: readonly MobSnapshot[]): void {
+  const incoming = new Set<number>();
+  for (const data of snapshot) {
+    if (!Number.isInteger(data.id) || !MOB_SPECS[data.type] ||
+        !data.pos.every(Number.isFinite) || !Number.isFinite(data.yaw) ||
+        !Number.isFinite(data.health) || !Number.isFinite(data.deathTimer)) continue;
+    incoming.add(data.id);
+    let mob = mobs.find(candidate => candidate.id === data.id);
+    if (!mob) {
+      const spec = MOB_SPECS[data.type];
+      mob = {
+        id: data.id, type: data.type, behavior: spec.behavior, pos: [...data.pos], vel: [0,0,0],
+        yaw: data.yaw, health: data.health, maxHealth: spec.maxHealth, state: data.state,
+        deathTimer: data.deathTimer, hitFlash: data.hitFlash, attackCooldown: 0,
+        patrolTimer: 0, patrolDir: [0,0], fleeTimer: 0, stepTimer: 0, dropEmitted: false,
+      };
+      mobs.push(mob);
+      nextId = Math.max(nextId, data.id + 1);
+    } else {
+      mob.type = data.type;
+      mob.behavior = MOB_SPECS[data.type].behavior;
+      mob.pos = [...data.pos];
+      mob.yaw = data.yaw;
+      mob.health = data.health;
+      mob.state = data.state;
+      mob.deathTimer = data.deathTimer;
+      mob.hitFlash = data.hitFlash;
+    }
+  }
+  for (let i = mobs.length - 1; i >= 0; i--) {
+    if (!incoming.has(mobs[i].id)) mobs.splice(i, 1);
+  }
 }
 
 function rayAABB(ox:number,oy:number,oz:number,dx:number,dy:number,dz:number,minX:number,minY:number,minZ:number,maxX:number,maxY:number,maxZ:number): number|null {

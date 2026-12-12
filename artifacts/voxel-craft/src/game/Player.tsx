@@ -10,12 +10,12 @@ import {
   getSwordDamage, isPlaceableBlock,
 } from './blocks';
 import { raycastMobs, damageMob } from './mobSystem';
-import { damageAnimal, raycastAnimals } from './Animals';
+import type { ArmorSlots } from './inventoryModel';
 import type { TouchState } from './TouchControls';
 import type { BreakingState } from './World';
 import { getMasterGain, playBlockBreakSound, primeBlockAudio } from './blockSounds';
 import { getSettings } from './settings';
-import { getAtlas } from './textures';
+import { getAtlas, getBlockDropTextures } from './textures';
 import PlayerAvatar from './PlayerAvatar';
 import type { DebugTargetBlock } from './Game';
 import type { RemotePlayerSnapshot } from './RemotePlayerAvatar';
@@ -52,6 +52,7 @@ interface PlayerProps {
   onStateChange:  (s: {
     health: number; hunger: number; saturation: number;
     hotbar: BlockType[]; selectedSlot: number;
+    armorSlots: ArmorSlots;
     pos: THREE.Vector3;
     yaw: number;
   }) => void;
@@ -60,6 +61,10 @@ interface PlayerProps {
   externalSlot:   number;
   externalHotbar: BlockType[];
   offhandValue: BlockType;
+  armorSlots: ArmorSlots;
+  authoritativeMobs: boolean;
+  onMobAttackRequest: (mobId: number, damage: number, direction: [number, number, number], ranged?: boolean) => void;
+  onFireArrow: (origin: THREE.Vector3, direction: THREE.Vector3, power: number) => void;
   armorPoints: number;
   chatOpen: boolean;
   onSwapHands: () => void;
@@ -76,12 +81,13 @@ interface PlayerProps {
   respawnTrigger?: number;
   tpRef:           React.MutableRefObject<{ x: number; y: number; z: number } | null>;
   pendingMobDamageRef: React.MutableRefObject<number>;
+  pendingKnockbackRef: React.MutableRefObject<THREE.Vector3>;
   debugTargetRef: React.MutableRefObject<DebugTargetBlock | null>;
   onDamage: (cause: string) => void;
   onConsumeFood: (type: BlockType) => boolean;
   remotePlayers: RemotePlayerSnapshot[];
   pvpEnabled: boolean;
-  onPlayerAttack: (targetPlayerId: string) => void;
+  onPlayerAttack: (targetPlayerId: string, damage?: number, ranged?: boolean) => void;
 }
 
 function collidesAt(pos: THREE.Vector3): boolean {
@@ -172,6 +178,26 @@ function getWaterPatternDataUrl(): string {
   }
 }
 
+function HeldItemModel({ type, position }: { type: BlockType; position: [number, number, number] }) {
+  const color = BLOCK_COLORS[type] ?? [0.55, 0.55, 0.55];
+  const textures = isPlaceableBlock(type) ? getBlockDropTextures(type) : null;
+  return (
+    <mesh position={position}>
+      <boxGeometry args={[0.22, 0.22, 0.22]} />
+      {textures ? (
+        <>
+          <meshStandardMaterial attach="material-0" map={textures[0]} />
+          <meshStandardMaterial attach="material-1" map={textures[0]} />
+          <meshStandardMaterial attach="material-2" map={textures[1]} />
+          <meshStandardMaterial attach="material-3" map={textures[2]} />
+          <meshStandardMaterial attach="material-4" map={textures[0]} />
+          <meshStandardMaterial attach="material-5" map={textures[0]} />
+        </>
+      ) : <meshStandardMaterial color={new THREE.Color(...color)} />}
+    </mesh>
+  );
+}
+
 function playBubblePopSound(): void {
   try {
     const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
@@ -198,12 +224,12 @@ function playBubblePopSound(): void {
 export default function Player({
   mode, healthValue, hungerValue, saturationValue, setMode, playerChunkRef, onStateChange,
   touchRef, externalSlot, externalHotbar,
-  offhandValue, armorPoints, chatOpen, onSwapHands,
+  offhandValue, armorPoints, chatOpen,     onSwapHands, armorSlots, authoritativeMobs, onMobAttackRequest, onFireArrow,
   breakingRef,
   canPlace, onBlockBreak, onBlockPlace, onWorldBlockChange, onChestOpen, onCraftingTableOpen, onFurnaceOpen,
   worldBorderEnabled = true,
   thirdPerson = false,
-  isDead = false, respawnTrigger = 0, tpRef, pendingMobDamageRef,
+  isDead = false, respawnTrigger = 0, tpRef, pendingMobDamageRef, pendingKnockbackRef,
   debugTargetRef, onDamage, onConsumeFood, remotePlayers, pvpEnabled, onPlayerAttack,
 }: PlayerProps) {
   const { camera, gl } = useThree();
@@ -211,6 +237,7 @@ export default function Player({
 
   const pos          = useRef(new THREE.Vector3(8, 80, 8));
   const vel          = useRef(new THREE.Vector3());
+  const knockbackVelocity = useRef(new THREE.Vector3());
   const yaw          = useRef(0);
   const pitch        = useRef(0);
   const grounded     = useRef(false);
@@ -244,6 +271,9 @@ export default function Player({
   const avatarRef    = useRef<THREE.Group | null>(null);
   const handsRef = useRef<THREE.Group | null>(null);
   const mainHandMeshRef = useRef<THREE.Mesh | null>(null);
+  const bowHandRef = useRef<THREE.Group | null>(null);
+  const bowChargeStartRef = useRef<number | null>(null);
+  const bowChargeRef = useRef(0);
   const swingStartRef = useRef(-Infinity);
   const lastSwingAtRef = useRef(-Infinity);
   const actionWasActiveRef = useRef(false);
@@ -358,6 +388,8 @@ export default function Player({
     lastDamageAt.current = -Infinity;
     fallStartY.current = null;
     pendingMobDamageRef.current = 0;
+    pendingKnockbackRef.current.set(0, 0, 0);
+    knockbackVelocity.current.set(0, 0, 0);
     breakPos.current = null;
     breakStart.current = 0;
     oxygenRef.current = MAX_OXYGEN;
@@ -367,7 +399,7 @@ export default function Player({
     if (waterOverlayRef.current) waterOverlayRef.current.style.display = 'none';
     if (oxygenBarRef.current) oxygenBarRef.current.style.display = 'none';
     wasUnderwaterRef.current = false;
-  }, [respawnTrigger, pendingMobDamageRef]);
+  }, [respawnTrigger, pendingMobDamageRef, pendingKnockbackRef]);
 
   const takeDamage = (amount: number, cause: string) => {
     const now = performance.now();
@@ -494,12 +526,18 @@ export default function Player({
       if (curMode === 'SURVIVAL') takeDamage(pendingDamage, 'Kampf');
       pendingMobDamageRef.current = 0;
     }
+    if (pendingKnockbackRef.current.lengthSq() > 0) {
+      knockbackVelocity.current.add(pendingKnockbackRef.current);
+      vel.current.y = Math.max(vel.current.y, pendingKnockbackRef.current.y);
+      pendingKnockbackRef.current.set(0, 0, 0);
+    }
 
     if (tpRef.current) {
       const destination = tpRef.current;
       tpRef.current = null;
       pos.current.set(destination.x, destination.y, destination.z);
       vel.current.set(0, 0, 0);
+      knockbackVelocity.current.set(0, 0, 0);
       grounded.current = false;
       breakPos.current = null;
       breakStart.current = 0;
@@ -543,8 +581,10 @@ export default function Player({
     const ml = Math.sqrt(mx*mx + mz*mz);
     if (ml > 0) { mx /= ml; mz /= ml; }
 
-    vel.current.x = mx * spd;
-    vel.current.z = mz * spd;
+    vel.current.x = mx * spd + knockbackVelocity.current.x;
+    vel.current.z = mz * spd + knockbackVelocity.current.z;
+    knockbackVelocity.current.x *= Math.exp(-5 * dt);
+    knockbackVelocity.current.z *= Math.exp(-5 * dt);
 
     if (isFlying) {
       vel.current.y = 0;
@@ -630,6 +670,12 @@ export default function Player({
         mainHandMeshRef.current.rotation.set(-0.4 * swing, 0.2 * swing, 0.9 * swing);
         mainHandMeshRef.current.position.set(0.42, -0.3 + swing * 0.12, -0.62);
       }
+      if (bowHandRef.current) {
+        const charge = bowChargeRef.current;
+        bowHandRef.current.scale.set(1 + charge * 0.08, 1 + charge * 0.08, 1 + charge * 0.08);
+        bowHandRef.current.position.set(0.42, -0.3, -0.62 + charge * 0.12);
+        bowHandRef.current.rotation.z = -charge * 0.18;
+      }
     }
 
     // Check if camera eye is submerged in water
@@ -714,6 +760,32 @@ export default function Player({
 
     const doBreak = lmbDown.current || t.doBreak;
     const doPlace = rmbDown.current || t.doPlace;
+    const activeHeldType = hotbar.current[slot.current] ?? BlockType.AIR;
+    const nowPerformance = performance.now();
+    if (activeHeldType === BlockType.BOW) {
+      if (doPlace) {
+        if (bowChargeStartRef.current === null) bowChargeStartRef.current = nowPerformance;
+        bowChargeRef.current = THREE.MathUtils.clamp((nowPerformance - bowChargeStartRef.current) / 1000, 0, 1);
+      } else if (bowChargeStartRef.current !== null) {
+        const power = THREE.MathUtils.clamp((nowPerformance - bowChargeStartRef.current) / 1000, 0.1, 1);
+        bowChargeStartRef.current = null;
+        bowChargeRef.current = 0;
+        if (curMode === 'CREATIVE' || canPlace(BlockType.ARROW)) {
+          if (curMode === 'SURVIVAL') onBlockPlace(BlockType.ARROW);
+          camera.getWorldDirection(dir3.current);
+          onFireArrow(
+            camera.position.clone().addScaledVector(dir3.current, 0.65),
+            dir3.current.clone(),
+            power,
+          );
+          swingStartRef.current = nowPerformance;
+          lastSwingAtRef.current = nowPerformance;
+        }
+      }
+    } else {
+      bowChargeStartRef.current = null;
+      bowChargeRef.current = 0;
+    }
     const actionActive = doBreak || doPlace;
     const actionNow = performance.now();
     if (actionActive && (!actionWasActiveRef.current || actionNow - lastSwingAtRef.current > 320)) {
@@ -756,42 +828,17 @@ export default function Player({
       const mobHit = doBreak
         ? raycastMobs(eyePos.current.x, eyePos.current.y, eyePos.current.z, dir3.current.x, dir3.current.y, dir3.current.z, reach)
         : null;
-      const animalHit = doBreak
-        ? raycastAnimals(eyePos.current.x, eyePos.current.y, eyePos.current.z, dir3.current.x, dir3.current.y, dir3.current.z, reach)
-        : null;
 
       const playerHit = doBreak && pvpEnabled
         ? raycastRemotePlayers(eyePos.current, dir3.current, remotePlayers, reach)
         : null;
       if (playerHit && (!ray.hit || playerHit.distance < ray.dist) &&
-          (!mobHit || playerHit.distance < mobHit.dist) &&
-          (!animalHit || playerHit.distance < animalHit.dist)) {
+          (!mobHit || playerHit.distance < mobHit.dist)) {
         breakingRef.current.active = false;
         breakPos.current = null;
         const now = Date.now();
         if (now - lastHit.current > 400) {
           onPlayerAttack(playerHit.playerId);
-          lastHit.current = now;
-        }
-      } else if (animalHit && (!ray.hit || animalHit.dist < ray.dist) && (!mobHit || animalHit.dist < mobHit.dist)) {
-        breakingRef.current.active = false;
-        breakPos.current = null;
-        breakStart.current = 0;
-        const now = Date.now();
-        if (now - lastHit.current > 400) {
-          const weapon = hotbar.current[slot.current] ?? BlockType.AIR;
-          const killedAnimal = damageAnimal(animalHit.id, curMode === 'CREATIVE' ? 10 : getSwordDamage(weapon));
-          if (killedAnimal) {
-            const meat = killedAnimal === 'cow'
-              ? BlockType.RAW_BEEF
-              : killedAnimal === 'pig'
-                ? BlockType.RAW_PORKCHOP
-                : BlockType.RAW_MUTTON;
-            onBlockBreak(meat, new THREE.Vector3(p.x, p.y + 0.6, p.z));
-            if (killedAnimal === 'cow') {
-              onBlockBreak(BlockType.LEATHER, new THREE.Vector3(p.x + 0.25, p.y + 0.6, p.z));
-            }
-          }
           lastHit.current = now;
         }
       } else if (mobHit && (!ray.hit || mobHit.dist < ray.dist)) {
@@ -800,7 +847,10 @@ export default function Player({
           const now = Date.now();
           if (now - lastHit.current > 400) {
             const weapon = hotbar.current[slot.current] ?? BlockType.AIR;
-            damageMob(mobHit.id, curMode === 'CREATIVE' ? 10 : getSwordDamage(weapon));
+            const damage = curMode === 'CREATIVE' ? 10 : getSwordDamage(weapon);
+            const direction: [number, number, number] = [dir3.current.x, 0.2, dir3.current.z];
+            if (authoritativeMobs) damageMob(mobHit.id, damage, direction);
+            else onMobAttackRequest(mobHit.id, damage, direction);
             lastHit.current = now;
           }
         }
@@ -899,6 +949,8 @@ export default function Player({
                   worldManager.setBlock(pp.x, pp.y, pp.z, blk);
                   onWorldBlockChange?.(pp.x, pp.y, pp.z, blk);
                   lastPlace.current = now;
+                  swingStartRef.current = performance.now();
+                  lastSwingAtRef.current = swingStartRef.current;
                   if (curMode === 'SURVIVAL') onBlockPlace(blk);
                 }
               }
@@ -958,6 +1010,7 @@ export default function Player({
         saturation: saturation.current,
         hotbar: hotbar.current,
         selectedSlot: slot.current,
+        armorSlots,
         pos: p.clone(),
         yaw: yaw.current,
       });
@@ -965,27 +1018,52 @@ export default function Player({
   });
 
   const heldType = externalHotbar[externalSlot] ?? BlockType.AIR;
-  const heldColor = BLOCK_COLORS[heldType] ?? [0.55, 0.55, 0.55];
-  const offhandColor = BLOCK_COLORS[offhandValue] ?? [0.55, 0.55, 0.55];
   return (
     <>
-      <PlayerAvatar groupRef={avatarRef} />
+      <PlayerAvatar groupRef={avatarRef} armorSlots={armorSlots} />
       <group ref={handsRef} visible={!thirdPerson}>
         <mesh position={[0.37, -0.48, -0.43]}>
           <boxGeometry args={[0.16, 0.32, 0.18]} />
           <meshStandardMaterial color="#b9855c" />
         </mesh>
-        {heldType !== BlockType.AIR && (
+        {heldType === BlockType.BOW && (
+          <group ref={bowHandRef} position={[0.42, -0.3, -0.62]}>
+            <mesh position={[-0.06, 0, 0]} rotation={[0, 0, -0.65]}>
+              <boxGeometry args={[0.055, 0.08, 0.42]} />
+              <meshStandardMaterial color="#75441f" />
+            </mesh>
+            <mesh position={[0.06, 0, 0]} rotation={[0, 0, 0.65]}>
+              <boxGeometry args={[0.055, 0.08, 0.42]} />
+              <meshStandardMaterial color="#a96e38" />
+            </mesh>
+            <mesh position={[0, 0, 0]}>
+              <boxGeometry args={[0.018, 0.018, 0.4]} />
+              <meshStandardMaterial color="#eee5d2" />
+            </mesh>
+          </group>
+        )}
+        {heldType !== BlockType.AIR && heldType !== BlockType.BOW && (
           <mesh ref={mainHandMeshRef} position={[0.42, -0.3, -0.62]} rotation={[0, 0, 0]}>
             <boxGeometry args={[0.22, 0.22, 0.22]} />
-            <meshStandardMaterial color={new THREE.Color(...heldColor)} />
+            {isPlaceableBlock(heldType) ? (
+              (() => {
+                const textures = getBlockDropTextures(heldType);
+                return (
+                  <>
+                    <meshStandardMaterial attach="material-0" map={textures[0]} />
+                    <meshStandardMaterial attach="material-1" map={textures[0]} />
+                    <meshStandardMaterial attach="material-2" map={textures[1]} />
+                    <meshStandardMaterial attach="material-3" map={textures[2]} />
+                    <meshStandardMaterial attach="material-4" map={textures[0]} />
+                    <meshStandardMaterial attach="material-5" map={textures[0]} />
+                  </>
+                );
+              })()
+            ) : <meshStandardMaterial color={new THREE.Color(...(BLOCK_COLORS[heldType] ?? [0.55, 0.55, 0.55]))} />}
           </mesh>
         )}
         {offhandValue !== BlockType.AIR && (
-          <mesh position={[-0.42, -0.32, -0.6]}>
-            <boxGeometry args={[0.2, 0.2, 0.2]} />
-            <meshStandardMaterial color={new THREE.Color(...offhandColor)} />
-          </mesh>
+          <HeldItemModel type={offhandValue} position={[-0.42, -0.32, -0.6]} />
         )}
       </group>
     </>
