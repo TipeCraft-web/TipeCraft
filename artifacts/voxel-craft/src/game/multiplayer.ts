@@ -18,6 +18,19 @@ export interface PlayerStateMessage {
   y: number;
   z: number;
   yaw: number;
+  mode?: 'CREATIVE' | 'SURVIVAL';
+}
+
+export interface PlayerAttackMessage {
+  type: 'player-attack';
+  targetPlayerId: string;
+}
+
+export interface PlayerDamageMessage {
+  type: 'player-damage';
+  targetPlayerId: string;
+  damage: number;
+  cause: string;
 }
 
 export interface WorldInitMessage {
@@ -66,6 +79,8 @@ export interface TimeSyncMessage {
 export type MultiplayerGameMessage =
   | BlockChangeMessage
   | PlayerStateMessage
+  | PlayerAttackMessage
+  | PlayerDamageMessage
   | WorldInitMessage
   | BlockHistoryMessage
   | ChatMessage
@@ -133,6 +148,13 @@ function isGameMessage(value: unknown): value is MultiplayerGameMessage {
   if (value.type === 'player-state') {
     return Number.isFinite(value.x) && Number.isFinite(value.y) &&
       Number.isFinite(value.z) && Number.isFinite(value.yaw);
+  }
+  if (value.type === 'player-attack') {
+    return typeof value.targetPlayerId === 'string' && value.targetPlayerId.length <= 128;
+  }
+  if (value.type === 'player-damage') {
+    return typeof value.targetPlayerId === 'string' && value.targetPlayerId.length <= 128 &&
+      Number.isFinite(value.damage) && typeof value.cause === 'string';
   }
   if (value.type === 'chat') {
     return typeof value.text === 'string' && value.text.length > 0 && value.text.length <= 300 &&

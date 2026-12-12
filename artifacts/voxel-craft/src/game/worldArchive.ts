@@ -20,6 +20,7 @@ export interface WorldArchiveGameState {
   modeLocked?: boolean;
   health: number;
   hunger: number;
+  saturation?: number;
   hotbar: number[];
   selectedSlot: number;
   counts: Record<number, number>;
@@ -113,6 +114,7 @@ function sanitizeGameState(raw: unknown): WorldArchiveGameState {
     modeLocked: typeof src.modeLocked === 'boolean' ? src.modeLocked : undefined,
     health: Math.max(1, Math.min(20, toFiniteNumber(src.health, 20))),
     hunger: Math.max(0, Math.min(20, toFiniteNumber(src.hunger, 20))),
+    saturation: Math.max(0, Math.min(20, toFiniteNumber(src.saturation, 5))),
     hotbar,
     selectedSlot: selectedSlot >= 0 && selectedSlot <= 8 ? selectedSlot : 0,
     counts,

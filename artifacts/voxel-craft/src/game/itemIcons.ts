@@ -97,6 +97,15 @@ const DIAMOND_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"
   <path fill="#ffffff" d="M5 4h2v2H5z"/>
 </svg>`;
 
+function foodSvg(main: string, light: string, shade: string): string {
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" shape-rendering="crispEdges">
+    <path fill="#292019" d="M4 1h8v2h2v3h1v5h-2v3h-3v1H5v-2H3v-3H1V6h2V3h1z"/>
+    <path fill="${main}" d="M5 2h6v2h2v3h1v3h-2v3H6v-2H4v-3H3V6h2z"/>
+    <path fill="${light}" d="M5 3h4v1h2v2H6V5H5z"/>
+    <path fill="${shade}" d="M9 10h4v2h-2v1H7v-2h2z"/>
+  </svg>`;
+}
+
 function svgDataUrl(svg: string): string {
   return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
 }
@@ -114,6 +123,16 @@ const FALLBACK_ITEM_ICONS = new Map<BlockType, string>([
   [BlockType.COAL,            svgDataUrl(COAL_SVG)],
   [BlockType.IRON_INGOT,      svgDataUrl(IRON_INGOT_SVG)],
   [BlockType.DIAMOND,         svgDataUrl(DIAMOND_SVG)],
+  [BlockType.RAW_BEEF,        svgDataUrl(foodSvg('#a83f35', '#ed7563', '#69271f'))],
+  [BlockType.COOKED_BEEF,     svgDataUrl(foodSvg('#78362a', '#b86b43', '#462018'))],
+  [BlockType.RAW_PORKCHOP,    svgDataUrl(foodSvg('#e38f96', '#ffc4bc', '#a44f59'))],
+  [BlockType.COOKED_PORKCHOP, svgDataUrl(foodSvg('#9b4e43', '#d58a60', '#572a27'))],
+  [BlockType.RAW_MUTTON,      svgDataUrl(foodSvg('#a74e43', '#e88a72', '#602b2a'))],
+  [BlockType.COOKED_MUTTON,   svgDataUrl(foodSvg('#74372f', '#bd7451', '#431f1e'))],
+  [BlockType.APPLE,           svgDataUrl(foodSvg('#ce3028', '#ff7350', '#6e1d1b'))],
+  [BlockType.BREAD,           svgDataUrl(foodSvg('#b98036', '#f0ce72', '#704522'))],
+  [BlockType.CARROT,          svgDataUrl(foodSvg('#df7624', '#ffc34c', '#83401c'))],
+  [BlockType.BAKED_POTATO,    svgDataUrl(foodSvg('#9e7447', '#d0ae74', '#59412d'))],
 ]);
 
 /**

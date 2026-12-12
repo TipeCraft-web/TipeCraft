@@ -36,12 +36,15 @@ import {
   type MultiplayerRole,
   type OnlinePlayer,
   type PlayerStateMessage,
+  type PlayerAttackMessage,
+  type PlayerDamageMessage,
   type WorldInitMessage,
 } from './multiplayer';
 import RemotePlayerAvatar, { type RemotePlayerSnapshot } from './RemotePlayerAvatar';
 import StartupSplash from './StartupSplash';
 import { ACCOUNT_TOKEN_STORAGE_KEY, type AuthAccount } from './account';
 import { HUD_PILL_STYLE } from './hudStyle';
+import DeathScreen from './DeathScreen';
 
 export enum Controls {
   forward = 'forward',
@@ -96,7 +99,7 @@ function downloadWorldFile(bytes: Uint8Array, name: string): void {
 // Spielstand für Welten, die noch nie gespeichert wurden (z. B. nur zum Exportieren)
 function defaultGameState(mode: 'CREATIVE' | 'SURVIVAL', modeLocked: boolean): WorldArchiveGameState {
   return {
-    mode, modeLocked, health: 20, hunger: 20,
+    mode, modeLocked, health: 20, hunger: 20, saturation: 5,
     hotbar: mode === 'CREATIVE' ? [...HOTBAR_CREATIVE] : Array(9).fill(0),
     selectedSlot: 0, counts: {},
     position: { x: 8, y: 80, z: 8 },
@@ -109,6 +112,7 @@ function defaultGameState(mode: 'CREATIVE' | 'SURVIVAL', modeLocked: boolean): W
 interface UIState {
   health:       number;
   hunger:       number;
+  saturation:   number;
   hotbar:       BlockType[];
   selectedSlot: number;
   pos:          { x: number; y: number; z: number };
@@ -144,6 +148,7 @@ export default function Game() {
   const [onlinePlayers, setOnlinePlayers] = useState<OnlinePlayer[]>([]);
   const onlinePlayersRef = useRef<OnlinePlayer[]>([]);
   const [remotePlayers, setRemotePlayers] = useState<RemotePlayerSnapshot[]>([]);
+  const remotePlayersRef = useRef<RemotePlayerSnapshot[]>([]);
   const [survivalRulesLocked, setSurvivalRulesLocked] = useState(false);
   const [worldRevision, setWorldRevision] = useState(0);
   const [viewDistance,   setViewDistance   ] = useState(() => getSettings().viewDistance);
@@ -163,6 +168,7 @@ export default function Game() {
   const [playersMenuOpen, setPlayersMenuOpen] = useState(false);
   const [inventoryOpen,  setInventoryOpen]  = useState(false);
   const [dead,           setDead]           = useState(false);
+  const [deathCause, setDeathCause] = useState('Unbekannt');
   const [respawnTrigger, setRespawnTrigger] = useState(0);
   const [openChest,      setOpenChest]      = useState<{ x: number; y: number; z: number } | null>(null);
   const [openCraftingTable, setOpenCraftingTable] = useState<{ x: number; y: number; z: number } | null>(null);
@@ -222,7 +228,7 @@ export default function Game() {
   }, []);
 
   const [uiState, setUiState] = useState<UIState>({
-    health: 20, hunger: 20,
+    health: 20, hunger: 20, saturation: 5,
     hotbar: [...HOTBAR_CREATIVE], selectedSlot: 0,
     pos: { x: 0, y: 0, z: 0 },
     mode: 'CREATIVE',
@@ -273,6 +279,7 @@ export default function Game() {
     fogEnabled,
   });
   multiplayerRoleRef.current = multiplayerRole;
+  remotePlayersRef.current = remotePlayers;
   uiStateRef.current = uiState;
   sessionSettingsRef.current = {
     mode: uiState.mode,
@@ -339,6 +346,7 @@ export default function Game() {
       mode: message.mode,
       health: 20,
       hunger: 20,
+      saturation: 5,
       hotbar: message.mode === 'CREATIVE' ? [...HOTBAR_CREATIVE] : [...SURVIVAL_HOTBAR],
       selectedSlot: 0,
       counts: {},
@@ -350,12 +358,78 @@ export default function Game() {
     setWorldLoading(true);
     setStarted(false);
     setDead(false);
+    setDeathCause('Unbekannt');
     setGamePaused(false);
     setMultiplayerStatus('Welt empfangen. Chunks werden lokal geladen …');
     setWorldRevision(revision => revision + 1);
   }, []);
 
-  const handleMultiplayerData = useCallback((message: MultiplayerGameMessage) => {
+  const handlePlayerAttack = useCallback((attackerId: string, targetId: string) => {
+    if (multiplayerRoleRef.current !== 'host' || multiplayerCode === '999999' ||
+        multiplayerSessionRef.current?.isServerDedicated()) return;
+    const session = multiplayerSessionRef.current;
+    if (!session || attackerId === targetId) return;
+
+    const attackerIsLocal = attackerId === session.localPlayerId;
+    const targetIsLocal = targetId === session.localPlayerId;
+    const attacker = attackerIsLocal
+      ? null
+      : remotePlayersRef.current.find(player => player.playerId === attackerId);
+    const target = targetIsLocal
+      ? null
+      : remotePlayersRef.current.find(player => player.playerId === targetId);
+    if ((!attackerIsLocal && !attacker) || (!targetIsLocal && !target)) return;
+    const attackerPosition = attacker
+      ? new THREE.Vector3(attacker.x, attacker.y, attacker.z)
+      : playerPosRef.current;
+    const targetPosition = target
+      ? new THREE.Vector3(target.x, target.y, target.z)
+      : playerPosRef.current;
+    const targetMode = targetIsLocal ? uiStateRef.current.mode : target?.mode;
+    const dx = targetPosition.x - attackerPosition.x;
+    const dy = targetPosition.y - attackerPosition.y;
+    const dz = targetPosition.z - attackerPosition.z;
+    if (targetMode !== 'SURVIVAL' || Math.hypot(dx, dy, dz) > 4 ||
+        Math.abs(dy) > 2.2) return;
+    if (attacker && attacker.yaw !== undefined) {
+      const facing = -Math.sin(attacker.yaw) * dx - Math.cos(attacker.yaw) * dz;
+      if (facing / Math.max(0.001, Math.hypot(dx, dz)) < 0.45) return;
+    }
+
+    if (targetIsLocal) {
+      pendingMobDamageRef.current += 4;
+      return;
+    }
+    const message: PlayerDamageMessage = {
+      type: 'player-damage',
+      targetPlayerId: targetId,
+      damage: 4,
+      cause: 'Kampf',
+    };
+    session.sendToAll(message);
+  }, [multiplayerCode]);
+
+  const handleMultiplayerData = useCallback((
+    sourcePeerId: string,
+    message: MultiplayerGameMessage,
+  ) => {
+    if (message.type === 'player-attack') {
+      if (multiplayerRoleRef.current === 'host') {
+        handlePlayerAttack(sourcePeerId, message.targetPlayerId);
+      }
+      return;
+    }
+    if (message.type === 'player-damage') {
+      const sourceIsHost = onlinePlayersRef.current.some(
+        player => player.peerId === sourcePeerId && player.isHost,
+      );
+      if (multiplayerRoleRef.current === 'guest' && sourceIsHost &&
+          message.targetPlayerId === multiplayerSessionRef.current?.localPlayerId &&
+          Number.isFinite(message.damage) && message.damage > 0 && message.damage <= 10) {
+        pendingMobDamageRef.current += message.damage;
+      }
+      return;
+    }
     if (message.type === 'world-init') {
       handleWorldInit(message);
       return;
@@ -403,6 +477,7 @@ export default function Game() {
         y: message.y,
         z: message.z,
         yaw: message.yaw,
+        mode: message.mode === 'SURVIVAL' ? 'SURVIVAL' : 'CREATIVE',
       };
       setRemotePlayers(previous => {
         const next = previous.filter(entry => entry.playerId !== player.playerId);
@@ -410,7 +485,7 @@ export default function Game() {
         return next;
       });
     }
-  }, [handleWorldInit]);
+  }, [handleWorldInit, handlePlayerAttack]);
 
   const createMultiplayerSession = useCallback(() => {
     if (!accountToken) throw new Error('Bitte anmelden für Multiplayer.');
@@ -457,7 +532,7 @@ export default function Game() {
       onlinePlayersRef.current = players;
       setOnlinePlayers(players);
     },
-    onData: (_peerId, message) => handleMultiplayerData(message),
+    onData: (peerId, message) => handleMultiplayerData(peerId, message),
     onError: message => {
       setMultiplayerStatus(message);
       if (multiplayerRoleRef.current === 'guest' && awaitingHostWorldRef.current) {
@@ -516,6 +591,7 @@ export default function Game() {
       modeLocked: session.modeLocked,
       health: ui.health,
       hunger: ui.hunger,
+      saturation: ui.saturation,
       hotbar: [...ui.hotbar],
       selectedSlot: ui.selectedSlot,
       counts: { ...countsRef.current },
@@ -634,6 +710,7 @@ export default function Game() {
     setGamePaused(false);
     setChatOpen(false);
     setStarted(false);
+    setDead(false);
     setOptionsOpen(false);
     setInventoryOpen(false);
     setOpenChest(null);
@@ -688,7 +765,7 @@ export default function Game() {
   }, [started, dead, gamePaused, openCraftingTable, handleInventoryToggle, handlePauseGame, handleResumeGame]);
 
   const handleStateChange = useCallback((s: {
-    health: number; hunger: number;
+    health: number; hunger: number; saturation: number;
     hotbar: BlockType[]; selectedSlot: number;
     pos: THREE.Vector3;
     yaw: number;
@@ -705,6 +782,7 @@ export default function Game() {
         y: s.pos.y,
         z: s.pos.z,
         yaw: s.yaw,
+        mode: uiStateRef.current.mode,
       };
       session.sendToAll(message);
     }
@@ -712,12 +790,13 @@ export default function Game() {
     setPlayerBlockPos(s.pos.x, s.pos.y, s.pos.z);
     // Game rendert nur neu, wenn sich etwas Sichtbares ändert (statt 10-mal pro Sekunde)
     const hunger = Math.round(s.hunger * 10) / 10;
+    const saturation = Math.round(s.saturation * 10) / 10;
     setUiState(prev => {
       if (
-        prev.health === s.health && prev.hunger === hunger &&
+        prev.health === s.health && prev.hunger === hunger && prev.saturation === saturation &&
         prev.selectedSlot === s.selectedSlot && sameHotbar(prev.hotbar, s.hotbar)
       ) return prev;
-      return { ...prev, health: s.health, hunger, hotbar: [...s.hotbar], selectedSlot: s.selectedSlot };
+      return { ...prev, health: s.health, hunger, saturation, hotbar: [...s.hotbar], selectedSlot: s.selectedSlot };
     });
   }, [applyPendingBlockHistory]);
 
@@ -732,6 +811,37 @@ export default function Game() {
     if (uiState.mode !== 'SURVIVAL' || dead || !started) return;
     pendingMobDamageRef.current += amount;
   }, [uiState.mode, dead, started]);
+
+  const handleDamageTaken = useCallback((cause: string) => {
+    setDeathCause(cause);
+  }, []);
+
+  const handleConsumeFood = useCallback((type: BlockType): boolean => {
+    const remaining = countsRef.current[type] ?? 0;
+    if (remaining <= 0) return false;
+    countsRef.current = { ...countsRef.current, [type]: remaining - 1 };
+    setUiState(previous => {
+      const hotbar = [...previous.hotbar];
+      if (remaining === 1) {
+        for (let index = 0; index < hotbar.length; index++) {
+          if (hotbar[index] === type) hotbar[index] = BlockType.AIR;
+        }
+      }
+      return { ...previous, hotbar, counts: { ...countsRef.current } };
+    });
+    return true;
+  }, []);
+
+  const handlePlayerAttackRequest = useCallback((targetPlayerId: string) => {
+    const session = multiplayerSessionRef.current;
+    if (!session || multiplayerCode === '999999' || session.isServerDedicated()) return;
+    if (multiplayerRoleRef.current === 'host') {
+      handlePlayerAttack(session.localPlayerId, targetPlayerId);
+    } else if (multiplayerRoleRef.current === 'guest') {
+      const attack: PlayerAttackMessage = { type: 'player-attack', targetPlayerId };
+      session.sendToAll(attack);
+    }
+  }, [handlePlayerAttack, multiplayerCode]);
 
   const handleSetMode = useCallback((m: 'CREATIVE' | 'SURVIVAL') => {
     if (survivalRulesLocked) return;
@@ -777,6 +887,7 @@ export default function Game() {
     nextDropIdRef.current = 1;
     setDrops([]);
     setDead(false);
+    setDeathCause('Unbekannt');
     setGamePaused(false);
     setOptionsOpen(false);
     setWorldLoadProgress(1);
@@ -785,6 +896,7 @@ export default function Game() {
       ...prev,
       health: 20,
       hunger: 20,
+      saturation: 5,
       mode,
       hotbar: mode === 'CREATIVE' ? [...HOTBAR_CREATIVE] : [...SURVIVAL_HOTBAR],
       selectedSlot: 0,
@@ -823,12 +935,14 @@ export default function Game() {
     nextDropIdRef.current = 1;
     setDrops([]);
     setDead(false);
+    setDeathCause('Unbekannt');
     setGamePaused(false);
     setOptionsOpen(false);
     setArchiveMessage('');
     setUiState({
       health: game.health,
       hunger: game.hunger,
+      saturation: game.saturation ?? 5,
       hotbar: game.hotbar as BlockType[],
       selectedSlot: game.selectedSlot,
       pos: { ...game.position },
@@ -1179,9 +1293,11 @@ export default function Game() {
   }, [openChest]);
 
   const handleRespawn = useCallback(() => {
+    document.querySelector<HTMLCanvasElement>('.game-shell canvas')?.requestPointerLock?.();
     setDead(false);
     setRespawnTrigger(t => t + 1);
-    setUiState(prev => ({ ...prev, health: 20, hunger: 20, hotbar: [...SURVIVAL_HOTBAR], counts: {} }));
+    setDeathCause('Unbekannt');
+    setUiState(prev => ({ ...prev, health: 20, hunger: 20, saturation: 5, hotbar: [...SURVIVAL_HOTBAR], counts: {} }));
     countsRef.current = {};
     setDrops([]);
   }, []);
@@ -1271,33 +1387,11 @@ export default function Game() {
 
       {/* ── Death screen ─────────────────────────────────────── */}
       {dead && (
-        <div style={{
-          position:'absolute', inset:0, zIndex:90,
-          background:'rgba(80,0,0,0.82)',
-          display:'flex', flexDirection:'column', alignItems:'center', justifyContent:'center',
-          fontFamily:'"Courier New", monospace', color:'#fff',
-          filter:'grayscale(1)',
-        }}>
-          <div style={{ fontSize:48, fontWeight:'bold', color:'#ff3333', textShadow:'0 0 30px #ff000088', letterSpacing:4, marginBottom:16 }}>
-            YOU DIED
-          </div>
-          <div style={{ fontSize:14, color:'#cc9999', marginBottom:40 }}>
-            Viel Glück beim nächsten Versuch, Abenteurer.
-          </div>
-          <div
-            data-touch-btn="1"
-            onTouchStart={e => { e.stopPropagation(); e.preventDefault(); handleRespawn(); }}
-            onClick={handleRespawn}
-            style={{
-              background:'rgba(200,40,40,0.3)', border:'2px solid #ff4444',
-              borderRadius:8, padding:'14px 48px', fontSize:20,
-              color:'#ffaaaa', letterSpacing:3, cursor:'pointer',
-              fontFamily:'"Courier New", monospace',
-            }}
-          >
-            ⟳ RESPAWN
-          </div>
-        </div>
+        <DeathScreen
+          cause={deathCause}
+          onRespawn={handleRespawn}
+          onMainMenu={handleReturnToTitle}
+        />
       )}
 
       {/* ── HUD ──────────────────────────────────────────────── */}
@@ -1562,6 +1656,9 @@ export default function Game() {
               />
               <Player
                 mode={mode}
+                healthValue={health}
+                hungerValue={hunger}
+                saturationValue={uiState.saturation}
                 setMode={handleSetMode}
                 playerChunkRef={playerChunkRef}
                 onStateChange={handleStateChange}
@@ -1582,6 +1679,12 @@ export default function Game() {
                 tpRef={tpRef}
                 pendingMobDamageRef={pendingMobDamageRef}
                 debugTargetRef={debugTargetRef}
+                onDamage={handleDamageTaken}
+                onConsumeFood={handleConsumeFood}
+                remotePlayers={remotePlayers}
+                pvpEnabled={multiplayerRole !== null && multiplayerCode !== '999999' &&
+                  !multiplayerSessionRef.current?.isServerDedicated()}
+                onPlayerAttack={handlePlayerAttackRequest}
                 thirdPerson={thirdPerson}
               />
             </>

@@ -136,6 +136,11 @@ export enum BlockType {
   // Flowing water levels (7 = steepest/highest flow, 1 = lowest edge flow)
   WATER_FLOW_7=238, WATER_FLOW_6=239, WATER_FLOW_5=240, WATER_FLOW_4=241,
   WATER_FLOW_3=242, WATER_FLOW_2=243, WATER_FLOW_1=244,
+
+  // Food items
+  RAW_BEEF=245, COOKED_BEEF=246, RAW_PORKCHOP=247, COOKED_PORKCHOP=248,
+  RAW_MUTTON=249, COOKED_MUTTON=250, APPLE=251, BREAD=252, CARROT=253,
+  BAKED_POTATO=254,
 }
 
 const h = (hex: number): [number,number,number] => [(hex>>16&255)/255, (hex>>8&255)/255, (hex&255)/255];
@@ -386,6 +391,16 @@ export const BLOCK_COLORS: Record<number, [number,number,number]> = {
   [BlockType.STONE_SWORD]: h(0x888888),
   [BlockType.IRON_SWORD]: h(0xd4d4d4),
   [BlockType.DIAMOND_SWORD]: h(0x51d9dc),
+  [BlockType.RAW_BEEF]: h(0x9b443a),
+  [BlockType.COOKED_BEEF]: h(0x6f3026),
+  [BlockType.RAW_PORKCHOP]: h(0xe38f8b),
+  [BlockType.COOKED_PORKCHOP]: h(0x9d4c40),
+  [BlockType.RAW_MUTTON]: h(0xa34b3f),
+  [BlockType.COOKED_MUTTON]: h(0x71372f),
+  [BlockType.APPLE]: h(0xd52d27),
+  [BlockType.BREAD]: h(0xc99545),
+  [BlockType.CARROT]: h(0xe88324),
+  [BlockType.BAKED_POTATO]: h(0xb68b53),
 };
 
 export const BLOCK_NAMES: Record<number, string> = {
@@ -501,12 +516,20 @@ export const BLOCK_NAMES: Record<number, string> = {
   [BlockType.IRON_PICKAXE]:'Eisenspitzhacke',[BlockType.DIAMOND_PICKAXE]:'Diamantspitzhacke',
   [BlockType.WOODEN_SWORD]:'Holzschwert',[BlockType.STONE_SWORD]:'Steinschwert',
   [BlockType.IRON_SWORD]:'Eisenschwert',[BlockType.DIAMOND_SWORD]:'Diamantschwert',
+  [BlockType.RAW_BEEF]:'Rohes Rindfleisch',[BlockType.COOKED_BEEF]:'Gebratenes Rindfleisch',
+  [BlockType.RAW_PORKCHOP]:'Rohes Schweinefleisch',[BlockType.COOKED_PORKCHOP]:'Gebratenes Schweinefleisch',
+  [BlockType.RAW_MUTTON]:'Rohes Hammelfleisch',[BlockType.COOKED_MUTTON]:'Gebratenes Hammelfleisch',
+  [BlockType.APPLE]:'Apfel',[BlockType.BREAD]:'Brot',[BlockType.CARROT]:'Karotte',
+  [BlockType.BAKED_POTATO]:'Ofenkartoffel',
 };
 
 export const ITEM_ONLY_TYPES: ReadonlySet<BlockType> = new Set([
   BlockType.STICK, BlockType.COAL, BlockType.DIAMOND, BlockType.IRON_INGOT,
   BlockType.WOODEN_PICKAXE, BlockType.STONE_PICKAXE, BlockType.IRON_PICKAXE, BlockType.DIAMOND_PICKAXE,
   BlockType.WOODEN_SWORD, BlockType.STONE_SWORD, BlockType.IRON_SWORD, BlockType.DIAMOND_SWORD,
+  BlockType.RAW_BEEF, BlockType.COOKED_BEEF, BlockType.RAW_PORKCHOP, BlockType.COOKED_PORKCHOP,
+  BlockType.RAW_MUTTON, BlockType.COOKED_MUTTON, BlockType.APPLE, BlockType.BREAD,
+  BlockType.CARROT, BlockType.BAKED_POTATO,
 ]);
 
 export function isItemOnly(type: BlockType): boolean {
