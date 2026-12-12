@@ -590,8 +590,6 @@ export default function World({
 
         // Sofort-Start: Ladebildschirm wartet nur auf den inneren Spawn-Radius
     if (isWorldLoading) {
-          // Sofort-Start: Ladebildschirm wartet nur auf den inneren Spawn-Radius
-    if (isWorldLoading) {
       const totalChunks = spawnOffsets.length;
       let loadedChunks = 0;
       for (let i = 0; i < spawnOffsets.length; i++) {
