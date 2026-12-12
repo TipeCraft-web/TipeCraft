@@ -1,4 +1,3 @@
-
 import { randomInt, randomUUID } from "node:crypto";
 import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
@@ -214,25 +213,21 @@ async function saveDedicatedWorldNow(room: Room): Promise<void> {
     }
   } catch (err) {
     logger.error({ err }, "Fehler beim Speichern der Welt in Turso");
-  } finally {
-    isSavingToDb = false;
-  }
-}
-
-    await executeTurso(
-      "INSERT INTO dedicated_worlds (code, state_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(code) DO UPDATE SET state_json = excluded.state_json, updated_at = excluded.updated_at",
-      [
-        { type: "text", value: room.code },
-        { type: "text", value: payload },
-        { type: "integer", value: String(Date.now()) },
-      ],
-    );
-    logger.debug({ savedBlocks: room.blockMap?.size ?? 0 }, "24/7 Welt in Turso gespeichert");
-   
-  } catch (err) {
-    logger.error({ err }, "Fehler beim Speichern der Welt in Turso");
-    broadcastRoomSystemMessage(room, "Fehler beim Speichern der Welt in Turso");
-
+    for (const peer of room.peers.values()) {
+      if (peer.isAdmin && peer.socket?.readyState === WebSocket.OPEN) {
+        sendJson(peer.socket, {
+          type: "game-data",
+          fromId: room.host.id,
+          data: {
+            type: "chat",
+            text: "Fehler beim Speichern der Welt in Turso",
+            sender: "Server",
+            timestamp: Date.now(),
+            systemMessage: true,
+          },
+        });
+      }
+    }
   } finally {
     isSavingToDb = false;
   }
