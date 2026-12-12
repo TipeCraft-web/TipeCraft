@@ -62,7 +62,7 @@ export default function RemotePlayerAvatar({ player }: { player: RemotePlayerSna
             <>
               <span style={{ color: '#FFD700' }}>♚ </span>
               <span style={{ color: '#00AA00' }}>{player.username}</span>
-              <span style={{ color: '#FFD700' }}> ADMIN ♚</span>
+              <span style={{ color: '#FFD700' }}> ♚ ADMIN</span>
             </>
           ) : player.username}
         </span>
