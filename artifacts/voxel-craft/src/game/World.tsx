@@ -588,7 +588,9 @@ export default function World({
       }
     }
 
-    // Sofort-Start: Ladebildschirm wartet nur auf den inneren Spawn-Radius
+        // Sofort-Start: Ladebildschirm wartet nur auf den inneren Spawn-Radius
+    if (isWorldLoading) {
+          // Sofort-Start: Ladebildschirm wartet nur auf den inneren Spawn-Radius
     if (isWorldLoading) {
       const totalChunks = spawnOffsets.length;
       let loadedChunks = 0;
@@ -603,11 +605,13 @@ export default function World({
         onWorldLoadProgress(loadedChunks, totalChunks);
       }
 
-      if (loadedChunks === totalChunks && readyWorldRevisionRef.current !== worldRevision) {
+      if (loadedChunks === totalChunks) {
         readyWorldRevisionRef.current = worldRevision;
+        lastLoadProgressRef.current = -1;
         onWorldReady();
       }
     }
+
   });
 
   useEffect(() => {
