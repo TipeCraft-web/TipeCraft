@@ -625,7 +625,7 @@ export function attachMultiplayerSignaling(server: Server): WebSocketServer {
     perMessageDeflate: false,
   });
 
-  server.on("upgrade", (request: IncomingMessage, socket, head) => {
+   server.on("upgrade", (request: IncomingMessage, socket, head) => {
     const url = new URL(request.url ?? "/", "http://localhost");
     if (url.pathname !== "/api/multiplayer") {
       rejectUpgrade(socket, 404, "Not Found");
@@ -644,13 +644,17 @@ export function attachMultiplayerSignaling(server: Server): WebSocketServer {
       return;
     }
 
-    void getUserByToken(token).then((user) => {
-      if (!user) {
-        rejectUpgrade(socket, 401, "Account erforderlich");
-        return;
-      }
+    webSocketServer.handleUpgrade(request, socket, head, (webSocket) => {
+      void getUserByToken(token).then((user) => {
+        if (!user) {
+          sendJson(webSocket, {
+            type: "error",
+            message: "Bitte melde dich zuerst mit deinem Account an.",
+          });
+          webSocket.close(1008, "Account erforderlich");
+          return;
+        }
 
-      webSocketServer.handleUpgrade(request, socket, head, (webSocket) => {
         if (role === "host") {
           if (rooms.size >= MAX_ACTIVE_ROOMS) {
             sendJson(webSocket, {
@@ -766,7 +770,7 @@ export function attachMultiplayerSignaling(server: Server): WebSocketServer {
 
   webSocketServer.on("close", () => {
     clearInterval(cleanupTimer);
-clearInterval(periodicSaveTimer);
-});
-return webSocketServer;
+    clearInterval(periodicSaveTimer);
+  });
+  return webSocketServer;
 }
