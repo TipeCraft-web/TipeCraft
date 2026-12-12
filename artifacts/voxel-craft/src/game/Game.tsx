@@ -268,16 +268,20 @@ export default function Game() {
       counts: {},
       pos: spawn,
     }));
-    awaitingHostWorldRef.current = false;
+       awaitingHostWorldRef.current = false;
     setAwaitingHostWorld(false);
     setWorldLoadProgress(1);
-    setWorldLoading(true);
+    setWorldLoading(false);
     setStarted(false);
     setDead(false);
     setGamePaused(false);
     setMultiplayerStatus('Welt empfangen. Chunks werden lokal geladen …');
     setWorldRevision(revision => revision + 1);
+    window.setTimeout(() => {
+      setWorldLoading(true);
+    }, 50);
   }, []);
+
       
 
   const handleMultiplayerData = useCallback((message: MultiplayerGameMessage) => {
