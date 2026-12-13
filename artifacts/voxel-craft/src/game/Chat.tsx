@@ -26,11 +26,13 @@ interface Props {
   isAdmin?: boolean;
   players?: OnlinePlayer[];
   onPlayersMenuOpenChange?: (open: boolean) => void;
+  onKillEntities?: () => number | void;
 }
 
 const HELP = [
   '/tp <x> <y> <z>  — Teleport',
   '/spawn            — Zum Spawn teleportieren',
+  '/kill             — Alle Entities töten',
   '/time day         — Tag setzen',
   '/time night       — Nacht setzen',
   '/weather clear    — Sonne',
@@ -55,6 +57,7 @@ export default function Chat({
   isAdmin = false,
   players = [],
   onPlayersMenuOpenChange,
+  onKillEntities,
 }: Props) {
   const [input,    setInput]    = useState('');
   const [playersOpen, setPlayersOpen] = useState(false);
@@ -185,6 +188,21 @@ export default function Chat({
     } else if (cmd === '/spawn') {
       tpRef.current = { x: 3, y: 120, z: 3 };
       addMsg('✓ Zum Spawn teleportiert (3 120 3)', '#5cb85c');
+    } else if (cmd === '/kill') {
+      const winApi = window as unknown as { __killEntities?: () => number | void };
+      const killFn = onKillEntities ?? winApi.__killEntities;
+      window.dispatchEvent(new CustomEvent('tipecraft-kill-entities'));
+      if (killFn) {
+        const count = killFn();
+        addMsg(
+          typeof count === 'number'
+            ? `☠ ${count} Entitys getötet.`
+            : '☠ Alle Entitys getötet.',
+          '#ff6666'
+        );
+      } else {
+        addMsg('☠ Befehl zum Töten aller Entitys ausgeführt.', '#ff6666');
+      }
     } else if (cmd === '/rtp') {
       let found = false;
       for (let attempt = 0; attempt < 25; attempt++) {
@@ -256,7 +274,7 @@ export default function Chat({
     } else {
       addMsg(`Unbekannter Befehl: ${cmd} — /help`, '#ff8888');
     }
-  }, [tpRef, dayTimeRef, onSetMode, commandsEnabled, addMsg, playerName, isAdmin, onPlayersMenuOpenChange]);
+  }, [tpRef, dayTimeRef, onSetMode, commandsEnabled, addMsg, playerName, isAdmin, onPlayersMenuOpenChange, onKillEntities]);
 
   const submit = useCallback(() => {
     const txt = input.trim();
