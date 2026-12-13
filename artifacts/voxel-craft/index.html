@@ -56,7 +56,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
   </head>
-      <script>
+          <script>
       document.addEventListener('click', () => {
         if (!document.fullscreenElement) {
           document.documentElement.requestFullscreen().catch((err) => {
@@ -68,54 +68,11 @@
 
     <script>
       (function () {
-        // Prüft, ob man sich im Hauptmenü / in der Weltauswahl befindet (NICHT im Spiel, Pause-Menü oder Chat)
-        function isMainMenu() {
-          const root = document.getElementById('root');
-          if (!root) return true;
-
-          const hasCanvas = root.querySelector('canvas') !== null;
-          const text = (root.textContent || '').toUpperCase();
-
-          // Typische Begriffe aus dem Pause-Menü oder Chat im laufenden Spiel
-          const inGameUiKeywords = [
-            'WEITERSPIELEN',
-            'RESUME',
-            'ZURÜCK ZUM SPIEL',
-            'BACK TO GAME',
-            'WELT VERLASSEN',
-            'SAVE & QUIT',
-            'SPEICHERN & BEENDEN',
-            'DISCONNECT',
-            'TRENNEN'
-          ];
-
-          if (inGameUiKeywords.some((word) => text.includes(word))) {
-            return false;
-          }
-
-          // Typische Begriffe, die es nur im Hauptmenü / der Welterstellung gibt
-          const mainMenuKeywords = [
-            'SINGLEPLAYER',
-            'MULTIPLAYER',
-            'VERLINKUNGEN',
-            'WELT ERSTELLEN',
-            'NEUE WELT',
-            'CREATE WORLD',
-            'WELT LADEN',
-            'LOAD WORLD',
-            'SERVER BEITRETEN',
-            'JOIN SERVER'
-          ];
-
-          // Wenn noch kein Spiel-Canvas geladen ist -> wir sind im Hauptmenü
-          if (!hasCanvas) return true;
-
-          // Falls das Canvas im Hintergrund gerendert wird, prüfen wir auf Hauptmenü-Texte
-          return mainMenuKeywords.some((word) => text.includes(word));
-        }
-
+        // Sobald ein <canvas> im #root existiert, bist du in einer Welt (inkl. Pause & Chat)
         function isPlaying() {
-          return !isMainMenu();
+          const root = document.getElementById('root');
+          if (!root) return false;
+          return root.querySelector('canvas') !== null;
         }
 
         // 1. Leertaste & Pfeiltasten nur im aktiven Spiel abfangen
@@ -135,7 +92,7 @@
           }
         }, { passive: false });
 
-        // Aktualisiert den Status sofort beim Wechsel zwischen Hauptmenü und Welt
+        // Aktualisiert die Klasse sofort, wenn das Canvas erstellt oder entfernt wird
         function updateGameState() {
           document.body.classList.toggle('is-playing', isPlaying());
         }
@@ -155,14 +112,16 @@
       }
 
       /* Sperrt das Scrollen, sobald man im Spiel ist (inkl. Pause-Menü & Chat) */
-      body.is-playing {
+      body.is-playing,
+      body:has(#root canvas) {
         overflow: hidden;
         height: 100%;
         touch-action: none;
       }
 
-      /* Blendet den Beschreibungstext im Spiel, Pause-Menü und Chat komplett aus */
-      body.is-playing .game-info {
+      /* Blendet den Beschreibungstext sofort aus, sobald ein Spiel-Canvas existiert */
+      body.is-playing .game-info,
+      body:has(#root canvas) .game-info {
         display: none !important;
       }
 
