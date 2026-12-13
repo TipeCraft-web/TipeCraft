@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { BlockType, isSolid } from './blocks';
+import { BlockType, isSolid, isPlaceableBlock } from './blocks';
 import { getBlockDropTextures } from './textures';
 import { worldManager } from './worldGen';
+import { ItemSprite } from './ItemSprite';
 
 const DROP_GRAVITY = 22;
 const DROP_HALF_SIZE = 0.17;
@@ -20,10 +21,9 @@ interface ItemDropsProps {
   onCollect: (drop: DroppedItem) => boolean;
 }
 
-function DroppedBlock({ drop, meshRef }: {
-  drop: DroppedItem;
-  meshRef: (mesh: THREE.Mesh | null) => void;
-}) {
+type ObjRef = (obj: THREE.Object3D | null) => void;
+
+function DroppedBlock({ drop, meshRef }: { drop: DroppedItem; meshRef: ObjRef }) {
   const [side, top, down] = getBlockDropTextures(drop.type);
   const geometry = useMemo(() => new THREE.BoxGeometry(0.34, 0.34, 0.34), []);
   const materials = useMemo(() => [
@@ -51,8 +51,19 @@ function DroppedBlock({ drop, meshRef }: {
   );
 }
 
+// Items (Werkzeuge, Essen, Barren …): flach mit Dicke, dreht sich und wippt wie in Minecraft
+function DroppedSprite({ drop, meshRef }: { drop: DroppedItem; meshRef: ObjRef }) {
+  return (
+    <group ref={meshRef} position={[drop.position.x, drop.position.y + 0.28, drop.position.z]}>
+      <group>
+        <ItemSprite type={drop.type} size={0.34} />
+      </group>
+    </group>
+  );
+}
+
 export default function ItemDrops({ drops, playerPosRef, onCollect }: ItemDropsProps) {
-  const meshRefs = useRef(new Map<number, THREE.Mesh>());
+  const meshRefs = useRef(new Map<number, THREE.Object3D>());
   const verticalVelocity = useRef(new Map<number, number>());
   const collectedIds = useRef(new Set<number>());
   const tempPlayer = useRef(new THREE.Vector3());
@@ -70,7 +81,7 @@ export default function ItemDrops({ drops, playerPosRef, onCollect }: ItemDropsP
     }
   }, [drops]);
 
-  useFrame((_, delta) => {
+  useFrame((state, delta) => {
     const dt = Math.min(delta, 0.05);
     tempPlayer.current.copy(playerPosRef.current);
     for (const drop of drops) {
@@ -78,6 +89,9 @@ export default function ItemDrops({ drops, playerPosRef, onCollect }: ItemDropsP
       if (!mesh) continue;
 
       mesh.rotation.y += delta * 2.4;
+      const inner = mesh.children[0];
+      if (inner) inner.position.y = Math.sin(state.clock.elapsedTime * 2.2 + drop.id) * 0.04;
+
       let velocity = verticalVelocity.current.get(drop.id) ?? 0;
       const blockX = Math.floor(drop.position.x);
       const blockZ = Math.floor(drop.position.z);
@@ -112,16 +126,15 @@ export default function ItemDrops({ drops, playerPosRef, onCollect }: ItemDropsP
 
   return (
     <group>
-      {drops.map(drop => (
-        <DroppedBlock
-          key={drop.id}
-          drop={drop}
-          meshRef={mesh => {
-            if (mesh) meshRefs.current.set(drop.id, mesh);
-            else meshRefs.current.delete(drop.id);
-          }}
-        />
-      ))}
+      {drops.map(drop => {
+        const setRef: ObjRef = obj => {
+          if (obj) meshRefs.current.set(drop.id, obj);
+          else meshRefs.current.delete(drop.id);
+        };
+        return isPlaceableBlock(drop.type)
+          ? <DroppedBlock key={drop.id} drop={drop} meshRef={setRef} />
+          : <DroppedSprite key={drop.id} drop={drop} meshRef={setRef} />;
+      })}
     </group>
   );
 }
