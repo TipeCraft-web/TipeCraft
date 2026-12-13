@@ -1,3 +1,4 @@
 User-agent: *
 Allow: /
-Sitemap: https://tipe-craft--tbctnnwmh9jkjhh.replit.app/sitemap.xml
+
+Sitemap: https://tipecraft.onrender.com/sitemap.xml
