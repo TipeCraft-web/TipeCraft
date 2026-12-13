@@ -23,7 +23,7 @@ import { advanceHunger, applyNaturalRegeneration, damageHealth, eatFood, getFall
 import { playDamageFeedback, playEatingSound } from './survivalAudio';
 import { reduceDamageByArmor } from './inventoryModel';
 
-const SPEED              = 5;
+const SPEED              = 1000;
 const CREATIVE_SPEED     = 8;
 const FLY_SPEED          = 12;
 const SWIM_SPEED         = 5.5;
