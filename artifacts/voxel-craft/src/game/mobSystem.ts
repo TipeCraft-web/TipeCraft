@@ -1,6 +1,5 @@
-import { BlockType, isWaterBlock } from './blocks';
+import { BlockType } from './blocks';
 import { playMobSound } from './mobAudio';
-import { SEA_LEVEL, worldManager } from './worldGen';
 
 export type MobType = 'zombie' | 'skeleton' | 'spider' | 'creeper' | 'slime' | 'cow' | 'pig' | 'sheep';
 export type MobBehavior = 'passive' | 'hostile';
@@ -36,10 +35,8 @@ export interface MobState {
   hopTimer: number;
   losTimer: number;
   hasLos: boolean;
-  /** Remaining burn time in seconds (0 = not burning). */
-  burnTimer: number;
-  /** Internal timer for periodic fire damage. */
-  burnTickTimer: number;
+  burning: boolean;
+  skyTimer: number;
 }
 
 export interface MobSpec {
@@ -54,12 +51,11 @@ export interface MobSpec {
   headColor: number;
   maxHealth: number;
   behavior: MobBehavior;
-  burnsInDaylight?: boolean;
 }
 
 export const MOB_SPECS: Record<MobType, MobSpec> = {
-  zombie:   { h:1.9, hw:0.4, depth:0.4, speed:1.5, aggroRange:16, attackRange:1.2, attackDamage:3, color:0x3a7a3a, headColor:0x4a9a4a, maxHealth:20, behavior:'hostile', burnsInDaylight: true },
-  skeleton: { h:1.9, hw:0.35,depth:0.35,speed:1.7, aggroRange:20, attackRange:14,  attackDamage:3, color:0xc8c8c8, headColor:0xdddddd, maxHealth:20, behavior:'hostile', burnsInDaylight: true },
+  zombie:   { h:1.9, hw:0.4, depth:0.4, speed:1.5, aggroRange:16, attackRange:1.2, attackDamage:3, color:0x3a7a3a, headColor:0x4a9a4a, maxHealth:20, behavior:'hostile' },
+  skeleton: { h:1.9, hw:0.35,depth:0.35,speed:1.7, aggroRange:20, attackRange:14,  attackDamage:3, color:0xc8c8c8, headColor:0xdddddd, maxHealth:20, behavior:'hostile' },
   spider:   { h:0.8, hw:0.7, depth:0.7, speed:2.5, aggroRange:14, attackRange:1.0, attackDamage:2, color:0x222222, headColor:0x882222, maxHealth:16, behavior:'hostile' },
   creeper:  { h:1.7, hw:0.4, depth:0.4, speed:1.5, aggroRange:16, attackRange:2.0, attackDamage:10,color:0x44aa44, headColor:0x44aa44, maxHealth:20, behavior:'hostile' },
   slime:    { h:1.0, hw:0.5, depth:0.5, speed:1.2, aggroRange:10, attackRange:1.2, attackDamage:2, color:0x60c840, headColor:0x60c840, maxHealth:8, behavior:'hostile' },
@@ -81,8 +77,7 @@ function makeMob(id: number, type: MobType, pos: [number, number, number], yaw: 
     state: 'idle', deathTimer: 0, hitFlash: 0, attackCooldown: 0, patrolTimer: 0,
     patrolDir: [0, 0], fleeTimer: 0, stepTimer: 0, dropEmitted: false,
     fuse: 0, onGround: false, strafeDir: 1, strafeTimer: 0, stuckTimer: 0,
-    memTimer: 0, target: [pos[0], pos[2]], hopTimer: 0, losTimer: 0, hasLos: false,
-    burnTimer: 0, burnTickTimer: 0,
+    memTimer: 0, target: [pos[0], pos[2]], hopTimer: 0, losTimer: 0, hasLos: false, burning: false, skyTimer: 0,
   };
 }
 
@@ -105,7 +100,7 @@ export function damageMob(id: number, amount: number, knockback: [number, number
     mob.state = 'dead';
     mob.deathTimer = 0.7;
     mob.fuse = 0;
-    mob.burnTimer = 0;
+    mob.burning = false;
     playMobSound('death', mob.type, 0.1);
     return mob.type;
   }
@@ -117,63 +112,6 @@ export function damageMob(id: number, amount: number, knockback: [number, number
     if (mob.state === 'idle' || mob.state === 'patrol') mob.state = 'aggro';
   }
   return null;
-}
-
-function isMobInWater(mob: MobState): boolean {
-  const mx = Math.floor(mob.pos[0]);
-  const my = Math.floor(mob.pos[1] + 0.2);
-  const mz = Math.floor(mob.pos[2]);
-  return isWaterBlock(worldManager.getBlock(mx, my, mz));
-}
-
-function isMobExposedToSky(mob: MobState): boolean {
-  const mx = Math.floor(mob.pos[0]);
-  const mz = Math.floor(mob.pos[2]);
-  const startY = Math.floor(mob.pos[1] + MOB_SPECS[mob.type].h);
-  const maxY = Math.min(startY + 40, SEA_LEVEL + 90);
-
-  for (let y = startY; y <= maxY; y++) {
-    const block = worldManager.getBlock(mx, y, mz);
-    if (block !== 0 && !isWaterBlock(block)) {
-      return false;
-    }
-  }
-  return true;
-}
-
-export function updateMobsBurning(dt: number, dayTime: number): void {
-  const angle = (dayTime - 0.25) * Math.PI * 2;
-  const isDay = Math.sin(angle) > 0.05;
-  const isRaining = (window as unknown as { __getWeather?: () => string }).__getWeather?.() === 'rain';
-
-  for (const mob of mobs) {
-    if (mob.state === 'dead') {
-      mob.burnTimer = 0;
-      continue;
-    }
-
-    if (isMobInWater(mob)) {
-      mob.burnTimer = 0;
-      mob.burnTickTimer = 0;
-      continue;
-    }
-
-    const spec = MOB_SPECS[mob.type];
-    if (isDay && !isRaining && spec.burnsInDaylight && isMobExposedToSky(mob)) {
-      mob.burnTimer = Math.max(mob.burnTimer, 3.0);
-    }
-
-    if (mob.burnTimer > 0) {
-      mob.burnTimer = Math.max(0, mob.burnTimer - dt);
-      mob.burnTickTimer += dt;
-      if (mob.burnTickTimer >= 1.0) {
-        mob.burnTickTimer -= 1.0;
-        damageMob(mob.id, 1, [0, 0, 0]);
-      }
-    } else {
-      mob.burnTickTimer = 0;
-    }
-  }
 }
 
 export function cleanDeadMobs(): void {
@@ -258,12 +196,12 @@ export interface MobSnapshot {
   deathTimer: number;
   hitFlash: number;
   fuse?: number;
-  burnTimer?: number;
+  burning?: boolean;
 }
 
 export function createMobSnapshot(): MobSnapshot[] {
-  return mobs.map(({ id, type, pos, yaw, health, state, deathTimer, hitFlash, fuse, burnTimer }) => ({
-    id, type, pos: [...pos], yaw, health, state, deathTimer, hitFlash, fuse, burnTimer,
+  return mobs.map(({ id, type, pos, yaw, health, state, deathTimer, hitFlash, fuse, burning }) => ({
+    id, type, pos: [...pos], yaw, health, state, deathTimer, hitFlash, fuse, burning,
   }));
 }
 
@@ -282,7 +220,7 @@ export function applyMobSnapshot(snapshot: readonly MobSnapshot[]): void {
       mob.deathTimer = data.deathTimer;
       mob.hitFlash = data.hitFlash;
       mob.fuse = data.fuse ?? 0;
-      mob.burnTimer = data.burnTimer ?? 0;
+      mob.burning = data.burning ?? false;
       mobs.push(mob);
       nextId = Math.max(nextId, data.id + 1);
     } else {
@@ -295,7 +233,7 @@ export function applyMobSnapshot(snapshot: readonly MobSnapshot[]): void {
       mob.deathTimer = data.deathTimer;
       mob.hitFlash = data.hitFlash;
       mob.fuse = data.fuse ?? 0;
-      mob.burnTimer = data.burnTimer ?? 0;
+      mob.burning = data.burning ?? false;
     }
   }
   for (let i = mobs.length - 1; i >= 0; i--) {
