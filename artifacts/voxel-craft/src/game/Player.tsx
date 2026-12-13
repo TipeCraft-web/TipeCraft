@@ -24,8 +24,8 @@ import { playDamageFeedback, playEatingSound } from './survivalAudio';
 import { reduceDamageByArmor } from './inventoryModel';
 
 const SPEED              = 5;
-const CREATIVE_SPEED     = 8;
-const FLY_SPEED          = 100000;
+const CREATIVE_SPEED     = 10000;
+const FLY_SPEED          = 12;
 const SWIM_SPEED         = 5.5;
 const JUMP_FORCE         = 7;
 const SWIM_UP_SPEED      = 4.6;
