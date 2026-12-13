@@ -238,7 +238,7 @@ export default function Game() {
 
   useEffect(() => {
     const onDebugToggle = (event: KeyboardEvent) => {
-      if ((event.code !== 'F3' && event.code !== 'KeyD') || event.repeat || !started || dead) return;
+      if ((event.code !== 'F3' && event.code !== 'Keyz') || event.repeat || !started || dead) return;
       const activeElement = document.activeElement;
       const isTyping = activeElement instanceof HTMLElement && (
         activeElement.isContentEditable ||
@@ -1806,7 +1806,7 @@ export default function Game() {
               ...HUD_PILL_STYLE,
               pointerEvents: 'auto', cursor: 'pointer',
             }}
-          >📦 Bag</button>
+          >Inventory</button>
           {!gamePaused && !survivalRulesLocked && (
             <div
               data-touch-btn="1"
@@ -1863,7 +1863,7 @@ export default function Game() {
                   ...HUD_PILL_STYLE,
                   cursor: 'pointer', pointerEvents: 'auto',
                 }}
-              >💬 CHAT</button>
+              > CHAT</button>
             </>
           )}
           </div>
