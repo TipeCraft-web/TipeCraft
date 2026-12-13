@@ -115,14 +115,20 @@
           }
         });
 
-        // 2. Mausrad nur im aktiven Spiel blockieren (in den Welteinstellungen bleibt es frei)
+                // 2. Mausrad nur im aktiven Spiel blockieren (in den Welteinstellungen bleibt es frei)
         window.addEventListener('wheel', function (e) {
           if (isPlaying()) {
             e.preventDefault();
           }
         }, { passive: false });
+
+        // NEU: Setzt oder entfernt 'is-playing' automatisch, sobald du eine Welt betrittst oder verlässt
+        setInterval(function () {
+          document.body.classList.toggle('is-playing', isPlaying());
+        }, 250);
       })();
     </script>
+
 
 
 
@@ -140,6 +146,17 @@
         overflow: hidden;
         height: 100%;
       }
+      /* Sperrt das Scrollen nur, wenn aktiv gespielt wird */
+body.is-playing {
+  overflow: hidden;
+  height: 100%;
+}
+
+/* NEU: Blendet den Infotext während des Spiels komplett aus */
+body.is-playing .game-info {
+  display: none;
+}
+
 
       /* Macht den Infotext unter dem Spiel sauber lesbar */
       .game-info {
