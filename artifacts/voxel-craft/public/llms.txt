@@ -1,0 +1,8 @@
+# TipeCraft
+
+> TipeCraft ist ein kostenloses 3D-Voxel-Sandboxspiel direkt im Browser mit Kreativ- und Survival-Modus sowie Online-Multiplayer.
+>Es ist von Minecraft inspiriert und gratis
+
+## Links
+- [TipeCraft direkt im Browser spielen](https://tipecraft.onrender.com)
+- [Quellcode und Releases auf GitHub](https://github.com/TipeCraft-web/TipeCraft)
