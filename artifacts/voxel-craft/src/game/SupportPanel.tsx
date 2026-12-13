@@ -31,6 +31,7 @@ export default function SupportPanel({ account, token, onClose }: Props) {
   const [category, setCategory] = useState('Sonstiges');
   const [message, setMessage] = useState('');
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
+  const [showForm, setShowForm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
@@ -60,6 +61,7 @@ export default function SupportPanel({ account, token, onClose }: Props) {
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (busy) return;
     setBusy(true);
     setError('');
     setSuccess('');
@@ -70,12 +72,13 @@ export default function SupportPanel({ account, token, onClose }: Props) {
           'Content-Type': 'application/json',
           ...(account && token ? { Authorization: `Bearer ${token}` } : {}),
         },
-        body: JSON.stringify({ username, category, message }),
+        body: JSON.stringify({ username: username.trim(), category, message: message.trim() }),
       });
       const data = await response.json() as ApiResponse;
       const createdTicket = data.ticket;
       if (!response.ok || !createdTicket) throw new Error(data.error || 'Die Anfrage konnte nicht gesendet werden.');
       setMessage('');
+      setShowForm(false);
       setSuccess('Deine Anfrage wurde gesendet.');
       if (account) setTickets(previous => [createdTicket, ...previous]);
     } catch (reason) {
@@ -113,46 +116,70 @@ export default function SupportPanel({ account, token, onClose }: Props) {
           {privacyNotice}
         </div>
 
-        <form ref={formRef} onSubmit={event => { void submit(event); }} style={{ display: 'grid', gap: 12 }}>
-          <label style={{ display: 'grid', gap: 6, fontSize: 12, letterSpacing: 1 }}>
-            KATEGORIE
-            <select value={category} onChange={event => setCategory(event.target.value)} style={fieldStyle}>
-              <option>Account löschen</option>
-              <option>Bug melden</option>
-              <option>Spieler melden</option>
-              <option>Sonstiges</option>
-            </select>
-          </label>
-          <label style={{ display: 'grid', gap: 6, fontSize: 12, letterSpacing: 1 }}>
-            BENUTZERNAME
-            <input
-              value={username}
-              onChange={event => setUsername(event.target.value)}
-              style={fieldStyle}
-              required
-              maxLength={32}
-              readOnly={Boolean(account)}
-              autoComplete="nickname"
-            />
-          </label>
-          <label style={{ display: 'grid', gap: 6, fontSize: 12, letterSpacing: 1 }}>
-            NACHRICHT ({message.length}/1000)
-            <textarea
-              value={message}
-              onChange={event => setMessage(event.target.value)}
-              style={{ ...fieldStyle, minHeight: 110, resize: 'vertical', lineHeight: 1.5 }}
-              required
-              maxLength={1000}
-            />
-          </label>
+        {!showForm ? (
           <Btn
-            label={busy ? 'WIRD GESENDET …' : 'ANFRAGE ABSENDEN'}
+            label="NEUE ANFRAGE STELLEN"
             variant="primary"
-            disabled={busy || !message.trim()}
-            onAction={() => formRef.current?.requestSubmit()}
+            onAction={() => {
+              setSuccess('');
+              setError('');
+              setShowForm(true);
+            }}
             style={{ width: '100%', padding: '13px 10px' }}
           />
-        </form>
+        ) : (
+          <form ref={formRef} onSubmit={event => { void submit(event); }} style={{ display: 'grid', gap: 12 }}>
+            <label style={{ display: 'grid', gap: 6, fontSize: 12, letterSpacing: 1 }}>
+              KATEGORIE
+              <select value={category} onChange={event => setCategory(event.target.value)} style={fieldStyle}>
+                <option value="Account löschen">Account löschen</option>
+                <option value="Bug melden">Bug melden</option>
+                <option value="Spieler melden">Spieler melden</option>
+                <option value="Sonstiges">Sonstiges</option>
+              </select>
+            </label>
+            <label style={{ display: 'grid', gap: 6, fontSize: 12, letterSpacing: 1 }}>
+              BENUTZERNAME
+              <input
+                value={username}
+                onChange={event => setUsername(event.target.value)}
+                style={fieldStyle}
+                required
+                maxLength={32}
+                readOnly={Boolean(account)}
+                autoComplete="nickname"
+              />
+            </label>
+            <label style={{ display: 'grid', gap: 6, fontSize: 12, letterSpacing: 1 }}>
+              NACHRICHT ({message.length}/1000)
+              <textarea
+                value={message}
+                onChange={event => setMessage(event.target.value)}
+                style={{ ...fieldStyle, minHeight: 110, resize: 'vertical', lineHeight: 1.5 }}
+                required
+                maxLength={1000}
+              />
+            </label>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: 10 }}>
+              <Btn
+                label="ABBRECHEN"
+                disabled={busy}
+                onAction={() => {
+                  setShowForm(false);
+                  setError('');
+                }}
+                style={{ width: '100%', padding: '13px 10px' }}
+              />
+              <Btn
+                label={busy ? 'WIRD GESENDET …' : 'ANFRAGE ABSENDEN'}
+                variant="primary"
+                disabled={busy || !message.trim() || !username.trim()}
+                onAction={() => formRef.current?.requestSubmit()}
+                style={{ width: '100%', padding: '13px 10px' }}
+              />
+            </div>
+          </form>
+        )}
 
         {error && <p role="alert" style={{ color: '#ffb2a5', fontSize: 12 }}>{error}</p>}
         {success && <p role="status" style={{ color: '#b8ee9a', fontSize: 12 }}>{success}</p>}
