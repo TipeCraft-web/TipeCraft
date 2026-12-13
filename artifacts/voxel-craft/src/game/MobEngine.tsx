@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { BlockType, isSolid } from './blocks';
+import { BlockType, isSolid, isWaterBlock } from './blocks';
 import {
   applyMobSnapshot, cleanDeadMobs, clearMobs, createMobSnapshot, getLivingAnimalCount, getMobDrops,
-  getMobs, getProjectiles, MAX_PROJECTILES, MOB_SPECS, spawnArrow, spawnMob, updateMobsBurning,
+  getMobs, getProjectiles, MAX_PROJECTILES, MOB_SPECS, spawnArrow, spawnMob,
   type MobSpec, type MobState, type MobType,
 } from './mobSystem';
 import { getMobTexture } from './mobTextures';
@@ -16,7 +16,21 @@ const GRAVITY = 18;
 const ARROW_G = 12;
 const MAX_HOSTILES = 20;
 const PASSIVE_COUNT = 12;
-const ZERO: Vec3 =;
+const ZERO: Vec3 = [0, 0, 0];
+
+// Hostile types that burn in daylight (remove a type to make it sun-proof) and damage per second.
+const BURNS_IN_DAYLIGHT = new Set<MobType>(['zombie', 'skeleton', 'creeper', 'spider', 'slime']);
+const BURN_DPS = 2;
+
+function skyExposed(mob: MobState, spec: MobSpec): boolean {
+  const x = Math.floor(mob.pos[0]);
+  const z = Math.floor(mob.pos[2]);
+  const y0 = Math.floor(mob.pos[1] + spec.h) + 1;
+  for (let y = y0; y < y0 + 64; y++) {
+    if (isSolid(worldManager.getBlock(x, y, z))) return false;
+  }
+  return true;
+}
 
 function randomUnit(seed: number): number {
   const value = Math.sin(seed * 9301 + 49297) * 233280;
@@ -28,6 +42,39 @@ function findGround(x: number, z: number, startY: number): number | null {
     if (isSolid(worldManager.getBlock(Math.floor(x), y, Math.floor(z)))) return y + 1;
   }
   return null;
+}
+
+// Light-emitting blocks (name -> light level). Names that don't exist in your BlockType are ignored.
+const EMITTER_LEVELS: Record<string, number> = {
+  TORCH: 14, WALL_TORCH: 14, GLOWSTONE: 15, LAVA: 15, SEA_LANTERN: 15, LANTERN: 15,
+  JACK_O_LANTERN: 15, REDSTONE_LAMP: 15, FIRE: 15, SHROOMLIGHT: 15,
+};
+const EMITTERS = new Map<number, number>();
+for (const [name, level] of Object.entries(EMITTER_LEVELS)) {
+  const id = (BlockType as unknown as Record<string, number | undefined>)[name];
+  if (typeof id === 'number') EMITTERS.set(id, level);
+}
+
+/** True if block light at this cell is 0 (light drops by 1 per block of distance). */
+function isDarkSpot(x: number, y: number, z: number): boolean {
+  if (EMITTERS.size === 0) return true;
+  const bx = Math.floor(x);
+  const by = Math.floor(y);
+  const bz = Math.floor(z);
+  const R = 14;
+  for (let dx = -R; dx <= R; dx++) {
+    for (let dy = -R; dy <= R; dy++) {
+      const dxy = Math.abs(dx) + Math.abs(dy);
+      if (dxy >= R) continue;
+      for (let dz = -R; dz <= R; dz++) {
+        const d = dxy + Math.abs(dz);
+        if (d >= R) continue;
+        const level = EMITTERS.get(worldManager.getBlock(bx + dx, by + dy, bz + dz));
+        if (level !== undefined && level - d > 0) return false;
+      }
+    }
+  }
+  return true;
 }
 
 function turnToward(current: number, target: number, maxStep: number): number {
@@ -44,9 +91,10 @@ function turnToward(current: number, target: number, maxStep: number): number {
 function MobModel({ mob, playerPos }: { mob: MobState; playerPos: THREE.Vector3 }) {
   const rootRef = useRef<THREE.Group>(null);
   const partRefs = useRef<(THREE.Group | null)[]>([]);
-  const fireGroupRef = useRef<THREE.Group>(null);
   const materials = useRef<THREE.MeshLambertMaterial[]>([]);
   const anim = useRef({ phase: 0, time: 0, speed: 0, lastX: mob.pos[0], lastZ: mob.pos[2], head: 0, flash: -1 });
+  const flameRef = useRef<THREE.Group>(null);
+  const flameMeshes = useRef<(THREE.Mesh | null)[]>([]);
   const model = MOB_MODELS[mob.type];
   const texture = getMobTexture(mob.type);
   const spec = MOB_SPECS[mob.type];
@@ -80,6 +128,7 @@ function MobModel({ mob, playerPos }: { mob: MobState; playerPos: THREE.Vector3 
         root.scale.set(1, 1, 1);
       }
     }
+
     // Walk cycle driven by real movement (mob.vel only holds knockback).
     const moved = Math.hypot(mob.pos[0] - a.lastX, mob.pos[2] - a.lastZ) / dt;
     a.lastX = mob.pos[0];
@@ -141,13 +190,23 @@ function MobModel({ mob, playerPos }: { mob: MobState; playerPos: THREE.Vector3 
       group.rotation.set(rx, ry, rz);
     });
 
-    // Fire animation when mob is burning
-    if (fireGroupRef.current) {
-      const burning = mob.burnTimer > 0 && mob.state !== 'dead';
-      fireGroupRef.current.visible = burning;
-      if (burning) {
-        fireGroupRef.current.rotation.y = a.time * 4;
-        fireGroupRef.current.scale.y = 0.85 + Math.sin(a.time * 18) * 0.2;
+    // Flames while burning
+    const flames = flameRef.current;
+    if (flames) {
+      const on = mob.burning && mob.state !== 'dead';
+      flames.visible = on;
+      if (on) {
+        flameMeshes.current.forEach((flame, i) => {
+          if (!flame) return;
+          const t = (a.time * 1.6 + i * 0.37) % 1;
+          const ang = i * 2.4 + a.time * 2;
+          flame.position.set(
+            Math.sin(ang) * spec.hw * 0.9,
+            0.1 + t * spec.h,
+            Math.cos(ang) * Math.min(spec.hw, spec.depth) * 0.9,
+          );
+          flame.scale.setScalar(1 - t * 0.7);
+        });
       }
     }
 
@@ -195,24 +254,13 @@ function MobModel({ mob, playerPos }: { mob: MobState; playerPos: THREE.Vector3 
           </group>
         ))}
       </group>
-      <group ref={fireGroupRef} position={[0, spec.h * 0.45, 0]} visible={false}>
-        {Array.from({ length: 6 }, (_, i) => {
-          const angle = (i / 6) * Math.PI * 2;
-          const r = spec.hw * 0.85;
-          return (
-            <mesh
-              key={i}
-              position={[
-                Math.cos(angle) * r,
-                ((i % 3) - 1) * (spec.h * 0.18),
-                Math.sin(angle) * r,
-              ]}
-            >
-              <boxGeometry args={[0.16, spec.h * 0.35, 0.16]} />
-              <meshBasicMaterial color={i % 2 === 0 ? '#ff6a00' : '#ffd000'} transparent opacity={0.85} />
-            </mesh>
-          );
-        })}
+      <group ref={flameRef} visible={false}>
+        {Array.from({ length: 8 }, (_, i) => (
+          <mesh key={i} ref={node => { flameMeshes.current[i] = node; }}>
+            <boxGeometry args={[0.16, 0.16, 0.16]} />
+            <meshBasicMaterial color={i % 2 === 0 ? '#ff8a1a' : '#ffd23a'} />
+          </mesh>
+        ))}
       </group>
       {mob.state === 'dead' && mob.deathTimer < 0.58 && mob.deathTimer > 0 && (
         <group position={[0, bodyY, 0]}>
@@ -267,6 +315,7 @@ function Arrows() {
     </>
   );
 }
+
 // ---------------------------------------------------------------------------
 // AI
 // ---------------------------------------------------------------------------
@@ -276,6 +325,8 @@ interface Ctx {
   player: THREE.Vector3;
   survival: boolean;
   night: boolean;
+  sunUp: boolean;
+  raining: boolean;
   mobs: MobState[];
   damagePlayer: (amount: number) => void;
   explode: (position: THREE.Vector3, radius: number) => void;
@@ -316,7 +367,7 @@ function wander(mob: MobState, spec: MobSpec, mobs: MobState[] | null): [number,
     mob.patrolTimer = 2 + Math.random() * 4;
     if (Math.random() < 0.4) {
       mob.state = 'idle';
-      mob.patrolDir =;
+      mob.patrolDir = [0, 0];
     } else {
       let angle = Math.random() * Math.PI * 2;
       if (mobs) {
@@ -335,7 +386,7 @@ function wander(mob: MobState, spec: MobSpec, mobs: MobState[] | null): [number,
       mob.state = 'patrol';
     }
   }
-  if (mob.state === 'idle') return;
+  if (mob.state === 'idle') return [0, 0, 0];
   return [mob.patrolDir[0], mob.patrolDir[1], spec.speed * 0.55];
 }
 
@@ -393,7 +444,6 @@ function explodeCreeper(mob: MobState, spec: MobSpec, dist: number, dy: number, 
   playMobSound('death', 'creeper', 0.4);
   mob.health = 0;
   mob.fuse = 0;
-  mob.burnTimer = 0;
   mob.state = 'dead';
   mob.deathTimer = 0;
   mob.dropEmitted = true;
@@ -408,13 +458,36 @@ function updateMob(mob: MobState, c: Ctx): void {
   const dist = Math.hypot(dx, dz);
   const hostile = mob.behavior === 'hostile';
 
-  // Despawn: fell out of the world, too far away, or non-burning hostile left over after the night.
+  // Despawn: fell out of the world, too far away, or hostile left over after the night.
   if (mob.pos[1] < WORLD_MIN_Y - 8 ||
-      (hostile && (dist > 56 || (!c.night && !spec.burnsInDaylight && dist > 14 && mob.memTimer <= 0 && Math.random() < dt * 0.25)))) {
+      (hostile && (dist > 56 || (!c.night && !BURNS_IN_DAYLIGHT.has(mob.type) && dist > 14 && mob.memTimer <= 0 && Math.random() < dt * 0.25)))) {
     mob.state = 'dead';
     mob.deathTimer = 0;
     mob.dropEmitted = true;
     return;
+  }
+
+  // Daylight: exposed hostiles catch fire and take damage until they die; water or shade puts it out.
+  if (hostile && BURNS_IN_DAYLIGHT.has(mob.type)) {
+    mob.skyTimer -= dt;
+    if (mob.skyTimer <= 0) {
+      mob.skyTimer = 0.25;
+      const wet = isWaterBlock(worldManager.getBlock(Math.floor(mob.pos[0]), Math.floor(mob.pos[1] + 0.3), Math.floor(mob.pos[2])));
+      mob.burning = c.sunUp && !c.raining && !wet && skyExposed(mob, spec);
+      if (mob.burning) mob.hitFlash = Math.max(mob.hitFlash, 0.12);
+    }
+    if (mob.burning) {
+      mob.health -= BURN_DPS * dt;
+      if (mob.health <= 0) {
+        mob.health = 0;
+        mob.burning = false;
+        mob.fuse = 0;
+        mob.state = 'dead';
+        mob.deathTimer = 0.7;
+        playMobSound('death', mob.type, 0.1);
+        return;
+      }
+    }
   }
 
   let dirX = 0;
@@ -540,45 +613,46 @@ function updateMob(mob: MobState, c: Ctx): void {
       }
     } else {
       if (mob.fuse > 0) mob.fuse = Math.max(0, mob.fuse - dt * 1.5);
-const w = wander(mob, spec, null);
-dirX = w[0];
-dirZ = w[1];
-speed = w[2];
-faceX = dirX;
-faceZ = dirZ;
-if (mob.type === 'slime') {
-if (speed > 0 && mob.onGround && mob.hopTimer <= 0) {
-mob.vel[1] = 6;
-mob.vel[0] = dirX * 2.6;
-mob.vel[2] = dirZ * 2.6;
-mob.hopTimer = 1.5 + Math.random() * 1.5;
-}
-speed = 0;
-}
-}
-} else if (mob.fleeTimer > 0) {
-// Panicking animal: runs away from the player and zigzags.
-mob.state = 'flee';
-if (mob.strafeTimer <= 0) {
-mob.strafeDir = Math.random() < 0.5 ? 1 : -1;
-mob.strafeTimer = 0.5 + Math.random() * 0.6;
-}
-const ax = dist > 0.1 ? -dx / dist : Math.cos(mob.yaw);
-const az = dist > 0.1 ? -dz / dist : Math.sin(mob.yaw);
-dirX = ax - az * mob.strafeDir * 0.5;
-dirZ = az + ax * mob.strafeDir * 0.5;
-faceX = dirX;
-faceZ = dirZ;
-speed = spec.speed * 1.8;
-} else {
-const w = wander(mob, spec, c.mobs);
-dirX = w[0];
-dirZ = w[1];
-speed = w[2];
-faceX = dirX;
-faceZ = dirZ;
-}
-// Keep a little distance to other mobs.
+      const w = wander(mob, spec, null);
+      dirX = w[0];
+      dirZ = w[1];
+      speed = w[2];
+      faceX = dirX;
+      faceZ = dirZ;
+      if (mob.type === 'slime') {
+        if (speed > 0 && mob.onGround && mob.hopTimer <= 0) {
+          mob.vel[1] = 6;
+          mob.vel[0] = dirX * 2.6;
+          mob.vel[2] = dirZ * 2.6;
+          mob.hopTimer = 1.5 + Math.random() * 1.5;
+        }
+        speed = 0;
+      }
+    }
+  } else if (mob.fleeTimer > 0) {
+    // Panicking animal: runs away from the player and zigzags.
+    mob.state = 'flee';
+    if (mob.strafeTimer <= 0) {
+      mob.strafeDir = Math.random() < 0.5 ? 1 : -1;
+      mob.strafeTimer = 0.5 + Math.random() * 0.6;
+    }
+    const ax = dist > 0.1 ? -dx / dist : Math.cos(mob.yaw);
+    const az = dist > 0.1 ? -dz / dist : Math.sin(mob.yaw);
+    dirX = ax - az * mob.strafeDir * 0.5;
+    dirZ = az + ax * mob.strafeDir * 0.5;
+    faceX = dirX;
+    faceZ = dirZ;
+    speed = spec.speed * 1.8;
+  } else {
+    const w = wander(mob, spec, c.mobs);
+    dirX = w[0];
+    dirZ = w[1];
+    speed = w[2];
+    faceX = dirX;
+    faceZ = dirZ;
+  }
+
+  // Keep a little distance to other mobs.
   if (speed > 0) {
     for (const other of c.mobs) {
       if (other === mob || other.state === 'dead') continue;
@@ -693,7 +767,7 @@ export default function MobEngine({
     spawnTimer.current -= dt;
     const hostiles = mobs.filter(mob => mob.behavior === 'hostile' && mob.state !== 'dead').length;
     if (night && spawnTimer.current <= 0 && hostiles < MAX_HOSTILES) {
-      spawnTimer.current = 4 + Math.random() * 4;
+      spawnTimer.current = 0.3; // quick retry if the spot is lit
       const angle = Math.random() * Math.PI * 2;
       const distance = 16 + Math.random() * 10;
       const x = playerPos.x + Math.cos(angle) * distance;
@@ -701,12 +775,17 @@ export default function MobEngine({
       const types: MobType[] = ['zombie', 'zombie', 'skeleton', 'creeper', 'spider', 'slime'];
       const type = types[Math.floor(Math.random() * types.length)];
       const count = type === 'zombie' && Math.random() < 0.5 ? 2 + Math.floor(Math.random() * 2) : 1;
+      let spawned = false;
       for (let i = 0; i < count; i++) {
         const sx = x + (Math.random() - 0.5) * 3;
         const sz = z + (Math.random() - 0.5) * 3;
         const ground = findGround(sx, sz, playerPos.y + 8);
-        if (ground !== null) spawnMob(type, sx, ground, sz);
+        if (ground !== null && isDarkSpot(sx, ground, sz)) {
+          spawnMob(type, sx, ground, sz);
+          spawned = true;
+        }
       }
+      if (spawned) spawnTimer.current = 4 + Math.random() * 4;
     }
 
     // Replenish animals slowly.
@@ -724,6 +803,8 @@ export default function MobEngine({
     }
 
     const survival = playerMode === 'SURVIVAL';
+    const sunUp = dayTimeRef.current > 0.28 && dayTimeRef.current < 0.72;
+    const raining = (window as unknown as { __getWeather?: () => string }).__getWeather?.() === 'rain';
 
     // Arrows
     const arrows = getProjectiles();
@@ -749,14 +830,13 @@ export default function MobEngine({
       if (remove || arrow.life <= 0) arrows.splice(i, 1);
     }
 
-    // Burn undead mobs in daylight
-    updateMobsBurning(dt, dayTimeRef.current);
-
     const ctx: Ctx = {
       dt,
       player: playerPos,
       survival,
       night,
+      sunUp,
+      raining,
       mobs,
       damagePlayer: onPlayerDamage,
       explode: (position, radius) => onExplosion?.(position, radius),
