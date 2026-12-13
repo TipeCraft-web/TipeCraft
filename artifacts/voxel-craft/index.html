@@ -50,7 +50,7 @@
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="TipeCraft: 3D-Voxel-Sandbox direkt im Browser" />
     <meta name="twitter:description" content="Erkunde Biome, baue Blöcke ab, craft Werkzeuge und spiele allein oder online in deiner eigenen Voxel-Welt." />
-    <meta name="twitter:image" content="https://tipe-craft--tbctnnwmh9jkjhh.replit.app/opengraph.jpg" />
+    <meta name="twitter:image" content="https://tipecraft.onrender.com/opengraph.jpg" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -155,6 +155,11 @@ body.is-playing {
 body.is-playing .game-info {
   display: none;
 }
+      #root {
+  min-height: 100vh;  /* Fallback für sehr alte Browser */
+  min-height: 100dvh; /* Passt sich auf Mobile dynamisch der Browser-Leiste an */
+}
+
 
 
       /* Macht den Infotext unter dem Spiel sauber lesbar */
