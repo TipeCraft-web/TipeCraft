@@ -1,4 +1,3 @@
-
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { worldManager, SEA_LEVEL, WORLD_MAX_Y } from './worldGen';
 import { activeMultiplayerSession, type MultiplayerGameMessage, type OnlinePlayer } from './multiplayer';
@@ -31,6 +30,7 @@ interface Props {
 
 const HELP = [
   '/tp <x> <y> <z>  — Teleport',
+  '/spawn            — Zum Spawn teleportieren',
   '/time day         — Tag setzen',
   '/time night       — Nacht setzen',
   '/weather clear    — Sonne',
@@ -41,7 +41,6 @@ const HELP = [
   '/rtp              — Zufälliger Teleport',
   '/players          — Spieler in dieser Welt anzeigen',
   '/msg <Spieler> <Nachricht> — Private Nachricht senden',
-
 ];
 
 export default function Chat({
@@ -70,9 +69,10 @@ export default function Chat({
   ]);
   const inputRef  = useRef<HTMLInputElement>(null);
   const listRef   = useRef<HTMLDivElement>(null);
+  const isAtBottomRef = useRef(true);
 
   const addMsg = useCallback((text: string, color = '#fff', italic = false) => {
-    setMessages(prev => [...prev.slice(-19), { text, color, ts: Date.now(), italic }]);
+    setMessages(prev => [...prev.slice(-49), { text, color, ts: Date.now(), italic }]);
   }, []);
 
   const addPlayerMessage = useCallback((
@@ -82,7 +82,7 @@ export default function Chat({
     color: string,
     isWhisper = false,
   ) => {
-    setMessages(prev => [...prev.slice(-19), {
+    setMessages(prev => [...prev.slice(-49), {
       text: '',
       color,
       ts: Date.now(),
@@ -182,27 +182,30 @@ export default function Chat({
       if (isNaN(x) || isNaN(y) || isNaN(z)) { addMsg('Fehler: /tp <x> <y> <z>', '#ff6666'); return; }
       tpRef.current = { x, y, z };
       addMsg(`✓ Teleportiert zu ${x} ${y} ${z}`, '#5cb85c');
+    } else if (cmd === '/spawn') {
+      tpRef.current = { x: 3, y: 120, z: 3 };
+      addMsg('✓ Zum Spawn teleportiert (3 120 3)', '#5cb85c');
     } else if (cmd === '/rtp') {
-  let found = false;
-  for (let attempt = 0; attempt < 25; attempt++) {
-    const rx = Math.floor((Math.random() - 0.5) * 4000); // Bereich -2000 bis +2000
-    const rz = Math.floor((Math.random() - 0.5) * 4000);
-    worldManager.getOrGenerateChunk(Math.floor(rx / 16), Math.floor(rz / 16));
-    for (let y = WORLD_MAX_Y - 2; y >= SEA_LEVEL; y--) {
-      const block = worldManager.getBlock(rx, y, rz);
-      // 0 = AIR, 8/9 = WATER (je nach blocks.ts; sicherheitshalber nur über SEA_LEVEL landen)
-      if (block !== 0 && block !== 8 && block !== 9) {
-        tpRef.current = { x: rx + 0.5, y: y + 2, z: rz + 0.5 };
-        addMsg(`🎲 Zufällig teleportiert zu ${rx} ${y + 2} ${rz}`, '#5cb85c');
-        found = true;
-        break;
+      let found = false;
+      for (let attempt = 0; attempt < 25; attempt++) {
+        const rx = Math.floor((Math.random() - 0.5) * 4000); // Bereich -2000 bis +2000
+        const rz = Math.floor((Math.random() - 0.5) * 4000);
+        worldManager.getOrGenerateChunk(Math.floor(rx / 16), Math.floor(rz / 16));
+        for (let y = WORLD_MAX_Y - 2; y >= SEA_LEVEL; y--) {
+          const block = worldManager.getBlock(rx, y, rz);
+          // 0 = AIR, 8/9 = WATER (je nach blocks.ts; sicherheitshalber nur über SEA_LEVEL landen)
+          if (block !== 0 && block !== 8 && block !== 9) {
+            tpRef.current = { x: rx + 0.5, y: y + 2, z: rz + 0.5 };
+            addMsg(`🎲 Zufällig teleportiert zu ${rx} ${y + 2} ${rz}`, '#5cb85c');
+            found = true;
+            break;
+          }
+        }
+        if (found) break;
       }
-    }
-    if (found) break;
-  }
-  if (!found) {
-    addMsg('Kein sicherer Landeplatz gefunden – bitte nochmal /rtp versuchen.', '#ff8888');
-  }  
+      if (!found) {
+        addMsg('Kein sicherer Landeplatz gefunden – bitte nochmal /rtp versuchen.', '#ff8888');
+      }  
     } else if (cmd === '/time') {
       const t = parts[1]?.toLowerCase();
       if (t === 'day' || t === 'tag') {
@@ -258,6 +261,7 @@ export default function Chat({
   const submit = useCallback(() => {
     const txt = input.trim();
     if (!txt) { onOpenChange(false); setInput(''); return; }
+    isAtBottomRef.current = true;
     if (txt.startsWith('/')) {
       runCommand(txt);
     } else {
@@ -267,7 +271,7 @@ export default function Chat({
     }
     setInput('');
     onOpenChange(false);
-  }, [input, runCommand, addMsg, addPlayerMessage, onOpenChange, playerName, isAdmin]);
+  }, [input, runCommand, addPlayerMessage, onOpenChange, playerName, isAdmin]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -275,6 +279,7 @@ export default function Chat({
       const isTyping = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA';
       if ((e.key === 't' || e.key === 'T') && !isTyping) {
         e.preventDefault();
+        isAtBottomRef.current = true;
         onOpenChange(true);
         setTimeout(() => inputRef.current?.focus(), 50);
       }
@@ -291,9 +296,17 @@ export default function Chat({
     return () => window.removeEventListener('keydown', onKey);
   }, [open, onOpenChange, playersOpen, onPlayersMenuOpenChange]);
 
+  const handleScroll = useCallback(() => {
+    const el = listRef.current;
+    if (!el) return;
+    isAtBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 16;
+  }, []);
+
   useEffect(() => {
-    if (listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight;
-  }, [messages]);
+    if (listRef.current && (isAtBottomRef.current || !open)) {
+      listRef.current.scrollTop = listRef.current.scrollHeight;
+    }
+  }, [messages, open]);
 
   const now = Date.now();
   const visible = open ? messages : messages.filter(m => now - m.ts < 7000);
@@ -311,22 +324,27 @@ export default function Chat({
       maxWidth: 420,
     }}>
       {/* Message list */}
-      <div ref={listRef} style={{
-        display: 'flex', flexDirection: 'column', gap: 2,
-        maxHeight: open ? 180 : 'auto',
-        overflowY: open ? 'auto' : 'hidden',
-        pointerEvents: 'none',
-      }}>
+      <div
+        ref={listRef}
+        onScroll={handleScroll}
+        onWheel={e => e.stopPropagation()}
+        style={{
+          display: 'flex', flexDirection: 'column', gap: 2,
+          maxHeight: open ? 180 : 'auto',
+          overflowY: open ? 'auto' : 'hidden',
+          overscrollBehavior: 'contain',
+          pointerEvents: open ? 'auto' : 'none',
+        }}
+      >
         {visible.map((m, i) => {
           const age  = (now - m.ts) / 1000;
           const fade = !open && age > 5 ? Math.max(0, 1 - (age - 5) / 2) : 1;
           return (
             <div key={i} style={{
-              background: 'rgba(0,0,0,0.55)', padding: '2px 8px', borderRadius: 3,
+              background: 'rgba(0,0,0,0.55)', padding: '2px 8px', borderRadius: 0,
               fontSize: 12, color: m.color, opacity: fade,
               fontStyle: m.italic ? 'italic' : 'normal',
               maxWidth: 400, wordBreak: 'break-word',
-              pointerEvents: 'none',
               backdropFilter: 'blur(2px)',
             }}>
               {m.chatSender ? (
