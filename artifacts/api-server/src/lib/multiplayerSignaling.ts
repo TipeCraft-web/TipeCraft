@@ -19,6 +19,14 @@ import {
 
 type PeerRole = "host" | "guest";
 
+interface PeerState {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  mode: "CREATIVE" | "SURVIVAL";
+}
+
 interface RoomPeer {
   id: string;
   role: PeerRole;
@@ -27,6 +35,9 @@ interface RoomPeer {
   username: string;
   isAdmin: boolean;
   connectedAt: number;
+  /** Letzte bekannte Position/Modus (nur im 24/7-Raum, für PvP-Prüfung) */
+  state?: PeerState;
+  lastAttackAt?: number;
 }
 
 interface BlockChange {
@@ -357,6 +368,62 @@ function broadcastDedicated(
   }
 }
 
+/**
+ * PvP im 24/7-Raum: Der Server prüft Reichweite, Blickrichtung und Schlagfrequenz
+ * anhand der zuletzt gemeldeten Positionen und verteilt den Schaden an alle.
+ * Das Ziel muss im Survival-Modus sein.
+ */
+function handleDedicatedPlayerAttack(
+  room: Room,
+  attacker: RoomPeer,
+  msg: Record<string, unknown>,
+): void {
+  if (typeof msg.targetPlayerId !== "string") return;
+  const target = room.peers.get(msg.targetPlayerId);
+  if (!target || target.id === attacker.id || !target.socket) return;
+  const a = attacker.state;
+  const t = target.state;
+  if (!a || !t || t.mode !== "SURVIVAL") return;
+
+  const ranged = msg.ranged === true;
+  const now = Date.now();
+  if (now - (attacker.lastAttackAt ?? 0) < (ranged ? 250 : 380)) return;
+  attacker.lastAttackAt = now;
+
+  const rawDamage =
+    typeof msg.damage === "number" && Number.isFinite(msg.damage) ? msg.damage : 4;
+  const damage = Math.min(8, Math.max(1, rawDamage));
+
+  const dx = t.x - a.x;
+  const dy = t.y - a.y;
+  const dz = t.z - a.z;
+  if (Math.hypot(dx, dy, dz) > (ranged ? 36 : 4) || Math.abs(dy) > (ranged ? 24 : 2.2)) return;
+  if (!ranged) {
+    const facing = -Math.sin(a.yaw) * dx - Math.cos(a.yaw) * dz;
+    if (facing / Math.max(0.001, Math.hypot(dx, dz)) < 0.45) return;
+  }
+
+  const horizontal = Math.hypot(dx, dz) || 1;
+  const strength = ranged ? 3.5 : 2.2;
+  const damageMessage = {
+    type: "player-damage",
+    targetPlayerId: target.id,
+    damage,
+    cause: ranged ? "Pfeil" : "Kampf",
+    knockback: [
+      (dx / horizontal) * strength,
+      ranged ? 0.65 : 0.35,
+      (dz / horizontal) * strength,
+    ],
+  };
+  // An alle: das Ziel bekommt den Schaden, alle anderen sehen den Treffer-Blitz
+  for (const peer of room.peers.values()) {
+    if (peer.socket) {
+      sendJson(peer.socket, { type: "game-data", fromId: room.host.id, data: damageMessage });
+    }
+  }
+}
+
 function getOnlinePlayers(room: Room): Array<{
   peerId: string;
   username: string;
@@ -647,6 +714,21 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
     ) {
       const gameMsg = packet.data as Record<string, unknown>;
       if (gameMsg.type === "player-state") {
+        // Position/Modus für die serverseitige PvP-Prüfung merken
+        if (
+          typeof gameMsg.x === "number" && Number.isFinite(gameMsg.x) &&
+          typeof gameMsg.y === "number" && Number.isFinite(gameMsg.y) &&
+          typeof gameMsg.z === "number" && Number.isFinite(gameMsg.z) &&
+          typeof gameMsg.yaw === "number" && Number.isFinite(gameMsg.yaw)
+        ) {
+          peer.state = {
+            x: gameMsg.x,
+            y: gameMsg.y,
+            z: gameMsg.z,
+            yaw: gameMsg.yaw,
+            mode: gameMsg.mode === "SURVIVAL" ? "SURVIVAL" : "CREATIVE",
+          };
+        }
         const normalized = {
           ...gameMsg,
           playerId: peer.id,
@@ -654,6 +736,8 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
           isAdmin: peer.isAdmin,
         };
         broadcastDedicated(room, peer.id, normalized);
+      } else if (gameMsg.type === "player-attack") {
+        handleDedicatedPlayerAttack(room, peer, gameMsg);
       } else if (gameMsg.type === "block-change") {
         if (
           room.blockMap &&
