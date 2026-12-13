@@ -56,52 +56,66 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
   </head>
-  <body>
-    <script>
-  document.addEventListener('click', () => {
-    if (!document.fullscreenElement) {
-      document.documentElement.requestFullscreen().catch((err) => {
-        console.log('Vollbild konnte nicht gestartet werden:', err);
-      });
-    }
-  }, { once: true });
-</script>
+      <script>
+      document.addEventListener('click', () => {
+        if (!document.fullscreenElement) {
+          document.documentElement.requestFullscreen().catch((err) => {
+            console.log('Vollbild konnte nicht gestartet werden:', err);
+          });
+        }
+      }, { once: true });
+    </script>
 
     <script>
       (function () {
-        // Prüft, ob gerade ein Menü offen ist (Hauptmenü, Welterstellung, Optionen, Multiplayer)
-        function isMenuOpen() {
+        // Prüft, ob man sich im Hauptmenü / in der Weltauswahl befindet (NICHT im Spiel, Pause-Menü oder Chat)
+        function isMainMenu() {
           const root = document.getElementById('root');
           if (!root) return true;
-          const text = root.textContent || '';
 
-          // Typische Begriffe aus deinen Menüs & der Welterstellung
-          const menuKeywords = [
+          const hasCanvas = root.querySelector('canvas') !== null;
+          const text = (root.textContent || '').toUpperCase();
+
+          // Typische Begriffe aus dem Pause-Menü oder Chat im laufenden Spiel
+          const inGameUiKeywords = [
+            'WEITERSPIELEN',
+            'RESUME',
+            'ZURÜCK ZUM SPIEL',
+            'BACK TO GAME',
+            'WELT VERLASSEN',
+            'SAVE & QUIT',
+            'SPEICHERN & BEENDEN',
+            'DISCONNECT',
+            'TRENNEN'
+          ];
+
+          if (inGameUiKeywords.some((word) => text.includes(word))) {
+            return false;
+          }
+
+          // Typische Begriffe, die es nur im Hauptmenü / der Welterstellung gibt
+          const mainMenuKeywords = [
             'SINGLEPLAYER',
             'MULTIPLAYER',
-            'OPTIONS',
             'VERLINKUNGEN',
             'WELT ERSTELLEN',
             'NEUE WELT',
             'CREATE WORLD',
-            'SPIELMODUS',
-            'KREATIV',
-            'SURVIVAL',
-            'SICHTWEITE',
-            'ZURÜCK',
-            'BACK'
+            'WELT LADEN',
+            'LOAD WORLD',
+            'SERVER BEITRETEN',
+            'JOIN SERVER'
           ];
 
-          return menuKeywords.some(function (word) {
-            return text.toUpperCase().includes(word);
-          });
+          // Wenn noch kein Spiel-Canvas geladen ist -> wir sind im Hauptmenü
+          if (!hasCanvas) return true;
+
+          // Falls das Canvas im Hintergrund gerendert wird, prüfen wir auf Hauptmenü-Texte
+          return mainMenuKeywords.some((word) => text.includes(word));
         }
 
         function isPlaying() {
-          if (document.pointerLockElement) return true;
-          const root = document.getElementById('root');
-          if (!root) return false;
-          return !isMenuOpen() && root.querySelector('canvas') !== null;
+          return !isMainMenu();
         }
 
         // 1. Leertaste & Pfeiltasten nur im aktiven Spiel abfangen
@@ -114,22 +128,22 @@
           }
         });
 
-                // 2. Mausrad nur im aktiven Spiel blockieren (in den Welteinstellungen bleibt es frei)
+        // 2. Mausrad nur im Spiel blockieren (im Hauptmenü bleibt Scrollen zum Infotext frei)
         window.addEventListener('wheel', function (e) {
           if (isPlaying()) {
             e.preventDefault();
           }
         }, { passive: false });
 
-        // NEU: Setzt oder entfernt 'is-playing' automatisch, sobald du eine Welt betrittst oder verlässt
-        setInterval(function () {
+        // Aktualisiert den Status sofort beim Wechsel zwischen Hauptmenü und Welt
+        function updateGameState() {
           document.body.classList.toggle('is-playing', isPlaying());
-        }, 250);
+        }
+
+        updateGameState();
+        setInterval(updateGameState, 100);
       })();
     </script>
-
-
-
 
     <style>
       html, body {
@@ -140,29 +154,24 @@
         font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
       }
 
-      /* Sperrt das Scrollen nur, wenn aktiv gespielt wird */
+      /* Sperrt das Scrollen, sobald man im Spiel ist (inkl. Pause-Menü & Chat) */
       body.is-playing {
         overflow: hidden;
         height: 100%;
+        touch-action: none;
       }
-      /* Sperrt das Scrollen nur, wenn aktiv gespielt wird */
-body.is-playing {
-  overflow: hidden;
-  height: 100%;
-}
 
-/* NEU: Blendet den Infotext während des Spiels komplett aus */
-body.is-playing .game-info {
-  display: none;
-}
+      /* Blendet den Beschreibungstext im Spiel, Pause-Menü und Chat komplett aus */
+      body.is-playing .game-info {
+        display: none !important;
+      }
+
       #root {
-  min-height: 100vh;  /* Fallback für sehr alte Browser */
-  min-height: 100dvh; /* Passt sich auf Mobile dynamisch der Browser-Leiste an */
-}
+        min-height: 100vh;
+        min-height: 100dvh;
+      }
 
-
-
-      /* Macht den Infotext unter dem Spiel sauber lesbar */
+      /* Macht den Infotext unter dem Hauptmenü sauber lesbar */
       .game-info {
         max-width: 820px;
         margin: 0 auto;
