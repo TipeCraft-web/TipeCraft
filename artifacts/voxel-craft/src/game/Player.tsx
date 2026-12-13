@@ -795,22 +795,36 @@ export default function Player({
     }
     actionWasActiveRef.current = actionActive;
     const heldFood = hotbar.current[slot.current] ?? BlockType.AIR;
-    const foodUsed = doPlace && curMode === 'SURVIVAL' && isFood(heldFood) &&
-      hunger.current < 20 && performance.now() - lastPlace.current > 250 &&
-      onConsumeFood(heldFood);
-    if (foodUsed) {
-      const updated = eatFood({
-        health: health.current,
-        hunger: hunger.current,
-        saturation: saturation.current,
-      }, heldFood);
-      if (updated) {
-        hunger.current = updated.hunger;
-        saturation.current = updated.saturation;
-        lastPlace.current = performance.now();
-        playEatingSound();
-      }
-    }
+  // ✅ KORRIGIERT:
+const nowMs = Date.now();
+const foodUsed = doPlace && curMode === 'SURVIVAL' && isFood(heldFood) &&
+  hunger.current < 20 && nowMs - lastPlace.current > 250 &&
+  onConsumeFood(heldFood);
+
+if (foodUsed) {
+  const updated = eatFood({
+    health: health.current,
+    hunger: hunger.current,
+    saturation: saturation.current,
+  }, heldFood);
+  if (updated) {
+    hunger.current = updated.hunger;
+    saturation.current = updated.saturation;
+    lastPlace.current = nowMs;
+    playEatingSound();
+    onStateChange({
+      health: health.current,
+      hunger: hunger.current,
+      saturation: saturation.current,
+      hotbar: hotbar.current,
+      selectedSlot: slot.current,
+      armorSlots,
+      pos: p.clone(),
+      yaw: yaw.current,
+    });
+  }
+}
+
     if (!doBreak || curMode !== 'SURVIVAL') breakingRef.current.active = false;
 
     if (locked || doBreak || doPlace || doAttack || getSettings().showStats) {
