@@ -131,7 +131,7 @@ function svgDataUrl(svg: string): string {
   return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
 }
 
-const FALLBACK_ITEM_ICONS = new Map<BlockType, string>([
+export const FALLBACK_ITEM_ICONS = new Map<BlockType, string>([
   [BlockType.WOODEN_PICKAXE,  svgDataUrl(pickaxeSvg(TOOL_PALETTES[BlockType.WOODEN_PICKAXE]!))],
   [BlockType.STONE_PICKAXE,   svgDataUrl(pickaxeSvg(TOOL_PALETTES[BlockType.STONE_PICKAXE]!))],
   [BlockType.IRON_PICKAXE,    svgDataUrl(pickaxeSvg(TOOL_PALETTES[BlockType.IRON_PICKAXE]!))],

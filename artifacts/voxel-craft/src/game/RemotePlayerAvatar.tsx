@@ -1,4 +1,4 @@
-import { useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { Html } from '@react-three/drei';
 import * as THREE from 'three';
@@ -15,6 +15,9 @@ export interface RemotePlayerSnapshot {
   yaw: number;
   mode?: 'CREATIVE' | 'SURVIVAL';
   armor?: ArmorSlots;
+  pitch?: number;
+  swing?: number;
+  held?: number;
 }
 
 export default function RemotePlayerAvatar({ player }: { player: RemotePlayerSnapshot }) {
@@ -22,6 +25,18 @@ export default function RemotePlayerAvatar({ player }: { player: RemotePlayerSna
   const target = useRef(new THREE.Vector3(player.x, player.y, player.z));
   const targetYaw = useRef(player.yaw);
   const initialized = useRef(false);
+  const hitUntil = useRef(0);
+  const flashing = useRef(false);
+
+  // Treffer-Feedback: rotes Aufblitzen + kurzes Wackeln
+  useEffect(() => {
+    const onHit = (event: Event) => {
+      const detail = (event as CustomEvent<{ playerId: string }>).detail;
+      if (detail?.playerId === player.playerId) hitUntil.current = performance.now() + 280;
+    };
+    window.addEventListener('tipecraft-player-hit', onHit);
+    return () => window.removeEventListener('tipecraft-player-hit', onHit);
+  }, [player.playerId]);
   const initialPosition = useMemo(
     () => [player.x, player.y, player.z] as [number, number, number],
     [],
@@ -40,6 +55,16 @@ export default function RemotePlayerAvatar({ player }: { player: RemotePlayerSna
       return;
     }
 
+    const hitActive = performance.now() < hitUntil.current;
+    if (hitActive !== flashing.current) {
+      flashing.current = hitActive;
+      group.traverse(obj => {
+        const mat = (obj as THREE.Mesh).material;
+        if (mat instanceof THREE.MeshStandardMaterial) mat.emissive.set(hitActive ? 0xaa0000 : 0x000000);
+      });
+    }
+    group.rotation.z = hitActive ? Math.sin(performance.now() * 0.06) * 0.12 : 0;
+
     const blend = 1 - Math.exp(-delta * 14);
     group.position.lerp(target.current, blend);
     const yawDelta = Math.atan2(
@@ -51,7 +76,7 @@ export default function RemotePlayerAvatar({ player }: { player: RemotePlayerSna
 
   return (
     <group ref={groupRef} position={initialPosition}>
-      <PlayerAvatar visible armorSlots={player.armor} />
+      <PlayerAvatar visible remote armorSlots={player.armor} pitch={player.pitch} swingSignal={player.swing} heldType={player.held} />
       <Html position={[0, 2.2, 0]} center distanceFactor={12} style={{ pointerEvents: 'none' }}>
         <span style={{
           display: 'block', width: 'max-content',

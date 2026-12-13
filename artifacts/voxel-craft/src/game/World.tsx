@@ -474,10 +474,12 @@ export default function World({
         if (chunkMap.current.has(key) || pendingJobsRef.current.has(key)) continue;
 
         const dot = (offset.x * dirX + offset.z * dirZ) * offset.invDist;
-        const score = offset.distSq - dot * 12;
+        // Chunks hinter dem Spieler (außerhalb des Sichtfelds) werden erst zuletzt geladen
+        const behindPenalty = dot < -0.35 && offset.distSq > 9 ? 1000 : 0;
+        const score = offset.distSq - dot * 12 + behindPenalty;
         candidates.push({ key, score });
 
-        if (candidates.length >= 48) break;
+        if (candidates.length >= 128) break;
       }
 
       candidates.sort((a, b) => a.score - b.score);

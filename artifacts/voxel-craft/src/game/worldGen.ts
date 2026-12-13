@@ -882,6 +882,36 @@ class WorldManager {
     if (nextMin < previous) this.chunkRenderMinY.set(key, nextMin);
   }
 
+  /**
+   * Alle Blöcke eines geladenen Chunks, die von der frisch generierten Welt abweichen
+   * (= Änderungen des Spielers, auch aus gespeicherten Welten).
+   */
+  getEditedBlocksOfChunk(key: string): { x: number; y: number; z: number; blockType: number }[] {
+    const data = this.chunks.get(key);
+    if (!data) return [];
+    const [cxStr, czStr] = key.split(',');
+    const cx = Number(cxStr), cz = Number(czStr);
+    const base = generateChunk(cx, cz, this.worldType);
+    // beide Seiten gleich behandeln (tiefe Schichten werden sonst nur einseitig gefüllt)
+    hydrateDeepUnderground(cx, cz, data);
+    hydratedChunks.delete(key);
+    hydrateDeepUnderground(cx, cz, base);
+    const out: { x: number; y: number; z: number; blockType: number }[] = [];
+    const strideZ = CHUNK_SIZE * WORLD_HEIGHT;
+    for (let i = 0; i < data.length; i++) {
+      if (data[i] === base[i]) continue;
+      const lx = i % CHUNK_SIZE;
+      const y = Math.floor(i / CHUNK_SIZE) % WORLD_HEIGHT + WORLD_MIN_Y;
+      const lz = Math.floor(i / strideZ);
+      out.push({ x: cx * CHUNK_SIZE + lx, y, z: cz * CHUNK_SIZE + lz, blockType: data[i] });
+    }
+    return out;
+  }
+
+  getLoadedChunkKeys(): string[] {
+    return [...this.chunks.keys()];
+  }
+
   getOrGenerateChunk(cx: number, cz: number): ChunkData {
     const key = getChunkKey(cx, cz);
     let chunk = this.chunks.get(key);

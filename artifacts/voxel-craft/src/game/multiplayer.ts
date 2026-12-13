@@ -22,6 +22,10 @@ export interface PlayerStateMessage {
   yaw: number;
   mode?: 'CREATIVE' | 'SURVIVAL';
   armor?: (number | null)[];
+  /** Blickneigung, Schlag-Zähler und Item in der Hand für die Darstellung bei anderen Spielern */
+  pitch?: number;
+  swing?: number;
+  held?: number;
 }
 
 export interface MobStateMessage {
@@ -182,6 +186,9 @@ function isGameMessage(value: unknown): value is MultiplayerGameMessage {
   if (value.type === 'player-state') {
     return Number.isFinite(value.x) && Number.isFinite(value.y) &&
       Number.isFinite(value.z) && Number.isFinite(value.yaw) &&
+      (value.pitch === undefined || Number.isFinite(value.pitch)) &&
+      (value.swing === undefined || Number.isInteger(value.swing)) &&
+      (value.held === undefined || Number.isInteger(value.held)) &&
       (value.armor === undefined || (Array.isArray(value.armor) && value.armor.length === 4 &&
         value.armor.every(type => type === null || Number.isInteger(type))));
   }
@@ -267,6 +274,10 @@ export class MultiplayerSession {
 
   getRole(): MultiplayerRole | null {
     return this.role;
+  }
+
+  getHostId(): string | null {
+    return this.hostId;
   }
 
   isServerDedicated(): boolean {

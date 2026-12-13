@@ -1,255 +1,282 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { BlockType, BLOCK_NAMES } from './blocks';
+import { blockSwatch } from './Inventory';
+import {
+  addItems, getMaxStackSize, type InventorySlot,
+} from './inventoryModel';
+import {
+  COOK_SECONDS, FUEL_SECONDS, SMELT_RECIPES, canPlaceIn, clickStack, tickFurnace,
+  type FurnaceContents, type SlotKind,
+} from './furnaceModel';
 
-export interface FurnaceContents {
-  ironOre: number;
-  coal: number;
-  ironIngots: number;
-  foodInput?: Record<number, number>;
-  cookedFoods?: Record<number, number>;
-}
+export type { FurnaceContents } from './furnaceModel';
 
 interface FurnaceUIProps {
-  mode: 'CREATIVE' | 'SURVIVAL';
-  counts: Record<number, number>;
+  /** bereits migriert und aufgeholt (siehe Game.handleFurnaceOpen) */
   contents: FurnaceContents;
-  onChange: (contents: FurnaceContents, counts: Record<number, number>) => void;
+  inventorySlots: InventorySlot[];
+  /** Nutzer-Aktion: Ofen + Inventar ändern sich */
+  onChange: (contents: FurnaceContents, inventorySlots: InventorySlot[]) => void;
+  /** reine Simulation (kein Re-Render des Spiels) */
+  onSimulate: (contents: FurnaceContents) => void;
   onClose: () => void;
 }
 
-const buttonStyle: React.CSSProperties = {
-  minHeight: 42,
-  padding: '8px 12px',
-  border: '2px solid #222',
-  borderRadius: 3,
-  background: '#777',
-  color: '#fff',
-  fontFamily: '"Courier New", monospace',
-  fontWeight: 700,
-  cursor: 'pointer',
-  touchAction: 'manipulation',
-};
+const SLOT = 44;
 
-export default function FurnaceUI({
-  mode,
-  counts,
-  contents,
-  onChange,
-  onClose,
-}: FurnaceUIProps) {
-  const creative = mode === 'CREATIVE';
-  const foodInput = contents.foodInput ?? {};
-  const cookedFoods = contents.cookedFoods ?? {};
-  const foodRecipes = [
-    { raw: BlockType.RAW_BEEF, cooked: BlockType.COOKED_BEEF },
-    { raw: BlockType.RAW_PORKCHOP, cooked: BlockType.COOKED_PORKCHOP },
-    { raw: BlockType.RAW_MUTTON, cooked: BlockType.COOKED_MUTTON },
-  ];
-  const canAddOre = creative || (counts[BlockType.IRON_ORE] ?? 0) > 0;
-  const canAddCoal = creative || (counts[BlockType.COAL] ?? 0) > 0;
-  const canSmelt = contents.ironOre > 0 && contents.coal > 0 && contents.ironIngots < 64;
-  const canCookFood = contents.coal > 0 && foodRecipes.some(recipe =>
-    (foodInput[recipe.raw] ?? 0) > 0 && (cookedFoods[recipe.cooked] ?? 0) < 64,
+function Slot({
+  stack, kind, onDown, onHover, highlight,
+}: {
+  stack: InventorySlot;
+  kind: SlotKind;
+  onDown: (e: React.PointerEvent) => void;
+  onHover: (stack: InventorySlot) => void;
+  highlight?: boolean;
+}) {
+  return (
+    <div
+      role="button"
+      data-touch-btn="1"
+      data-kind={kind}
+      onPointerDown={onDown}
+      onPointerEnter={() => onHover(stack)}
+      onPointerLeave={() => onHover(null)}
+      onContextMenu={e => e.preventDefault()}
+      style={{
+        width: SLOT, height: SLOT, boxSizing: 'border-box', flexShrink: 0, position: 'relative',
+        background: highlight ? '#a9a9a9' : '#8b8b8b',
+        borderTop: '2px solid #373737', borderLeft: '2px solid #373737',
+        borderBottom: '2px solid #fff', borderRight: '2px solid #fff',
+        display: 'flex', alignItems: 'center', justifyContent: 'center',
+        cursor: 'pointer', userSelect: 'none', WebkitUserSelect: 'none', touchAction: 'none',
+      }}
+    >
+      {stack && (
+        <>
+          <div style={blockSwatch(stack.type, 30)} />
+          {stack.count > 1 && (
+            <span style={{
+              position: 'absolute', right: 2, bottom: 0, color: '#fff', fontWeight: 700, fontSize: 13,
+              textShadow: '1px 1px 0 #3f3f3f', fontFamily: '"Courier New", monospace', pointerEvents: 'none',
+            }}>{stack.count}</span>
+          )}
+        </>
+      )}
+    </div>
   );
+}
 
-  const addItem = (item: BlockType) => {
-    const nextCounts = { ...counts };
-    if (!creative) {
-      nextCounts[item] = Math.max(0, (nextCounts[item] ?? 0) - 1);
-      if (nextCounts[item] === 0) delete nextCounts[item];
+function Flame({ fraction }: { fraction: number }) {
+  return (
+    <svg width="28" height="32" viewBox="0 0 14 16" style={{ imageRendering: 'pixelated' }}>
+      <defs><clipPath id="flame-fill"><rect x="0" y={16 - 16 * fraction} width="14" height={16 * fraction} /></clipPath></defs>
+      <path d="M7 0 C9 4 13 6 13 11 C13 14 10 16 7 16 C4 16 1 14 1 11 C1 8 3 7 4 5 C5 7 6 7 6 6 C6 4 6 2 7 0Z" fill="#3b3b3b" />
+      <path clipPath="url(#flame-fill)" d="M7 0 C9 4 13 6 13 11 C13 14 10 16 7 16 C4 16 1 14 1 11 C1 8 3 7 4 5 C5 7 6 7 6 6 C6 4 6 2 7 0Z" fill="#ff8a1c" />
+    </svg>
+  );
+}
+
+function Arrow({ fraction }: { fraction: number }) {
+  return (
+    <svg width="44" height="32" viewBox="0 0 22 16">
+      <defs><clipPath id="arrow-fill"><rect x="0" y="0" width={22 * fraction} height="16" /></clipPath></defs>
+      <path d="M0 5 H13 V0 L22 8 L13 16 V11 H0Z" fill="#3b3b3b" />
+      <path clipPath="url(#arrow-fill)" d="M0 5 H13 V0 L22 8 L13 16 V11 H0Z" fill="#f4f4f4" />
+    </svg>
+  );
+}
+
+export default function FurnaceUI({ contents, inventorySlots, onChange, onSimulate, onClose }: FurnaceUIProps) {
+  const [furnace, setFurnace] = useState<FurnaceContents>(contents);
+  const [slots, setSlots] = useState<InventorySlot[]>(inventorySlots);
+  const [cursor, setCursor] = useState<InventorySlot>(null);
+  const [hover, setHover] = useState<InventorySlot>(null);
+  const mouse = useRef({ x: 0, y: 0 });
+  const cursorEl = useRef<HTMLDivElement>(null);
+
+  const live = useRef({ furnace, slots, cursor, onChange, onSimulate });
+  live.current = { furnace, slots, cursor, onChange, onSimulate };
+
+  // Simulation solange das Fenster offen ist (lokal, ohne das ganze Spiel neu zu rendern)
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setFurnace(previous => {
+        const next = tickFurnace(previous, Math.min(0.5, (Date.now() - (previous.lastTick ?? Date.now())) / 1000));
+        live.current.onSimulate(next);
+        return next;
+      });
+    }, 100);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Beim Schließen (auch per Esc) landet der Cursor-Stack wieder im Inventar
+  useEffect(() => () => {
+    const { furnace: f, slots: s, cursor: c, onChange: commit } = live.current;
+    const merged = c ? addItems(s, c.type, c.count).slots : s;
+    commit(f, merged);
+  }, []);
+
+  useEffect(() => {
+    const move = (e: PointerEvent) => {
+      mouse.current = { x: e.clientX, y: e.clientY };
+      if (cursorEl.current) cursorEl.current.style.transform = `translate(${e.clientX + 6}px, ${e.clientY + 6}px)`;
+    };
+    window.addEventListener('pointermove', move);
+    return () => window.removeEventListener('pointermove', move);
+  }, []);
+
+  const commit = useCallback((nextFurnace: FurnaceContents, nextSlots: InventorySlot[], nextCursor: InventorySlot) => {
+    setFurnace(nextFurnace);
+    setSlots(nextSlots);
+    setCursor(nextCursor);
+    live.current.onChange(nextFurnace, nextSlots);
+  }, []);
+
+  const handleDown = (kind: SlotKind, index: number) => (e: React.PointerEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const button: 0 | 2 = e.button === 2 ? 2 : 0;
+
+    // Shift-Klick: schnell verschieben
+    if (e.shiftKey && button === 0) {
+      const source: InventorySlot = kind === 'inventory' ? slots[index] : (furnace[kind] ?? null);
+      if (!source) return;
+      let nextSlots = [...slots];
+      let nextFurnace = { ...furnace };
+      if (kind === 'inventory') {
+        const target: 'input' | 'fuel' | 'inv' =
+          SMELT_RECIPES.has(source.type) ? 'input' : FUEL_SECONDS.has(source.type) ? 'fuel' : 'inv';
+        if (target === 'inv') {
+          // zwischen Hotbar und Hauptinventar verschieben
+          const range = index < 9 ? [9, 36] : [0, 9];
+          const moving = { ...source };
+          nextSlots[index] = null;
+          for (let i = range[0]; i < range[1] && moving.count > 0; i++) {
+            const s = nextSlots[i];
+            if (s && s.type === moving.type && s.count < getMaxStackSize(s.type)) {
+              const moved = Math.min(moving.count, getMaxStackSize(s.type) - s.count);
+              nextSlots[i] = { ...s, count: s.count + moved }; moving.count -= moved;
+            }
+          }
+          for (let i = range[0]; i < range[1] && moving.count > 0; i++) {
+            if (!nextSlots[i]) { nextSlots[i] = { ...moving }; moving.count = 0; }
+          }
+          if (moving.count > 0) nextSlots[index] = moving;
+        } else {
+          const res = clickStack((nextFurnace[target] ?? null), source, 0, target);
+          // Merge-Logik: nur wenn gleicher Typ oder leer
+          const cur = nextFurnace[target];
+          if (!cur || cur.type === source.type) {
+            const room = getMaxStackSize(source.type) - (cur?.count ?? 0);
+            const moved = Math.min(room, source.count);
+            if (moved > 0) {
+              nextFurnace[target] = { type: source.type, count: (cur?.count ?? 0) + moved };
+              nextSlots[index] = source.count - moved > 0 ? { ...source, count: source.count - moved } : null;
+            }
+          }
+          void res;
+        }
+      } else {
+        const added = addItems(nextSlots, source.type, source.count);
+        nextSlots = added.slots;
+        nextFurnace = { ...nextFurnace, [kind]: added.remainder > 0 ? { ...source, count: added.remainder } : null };
+      }
+      commit(nextFurnace, nextSlots, cursor);
+      return;
     }
-    const nextContents = { ...contents };
-    if (item === BlockType.IRON_ORE) nextContents.ironOre += 1;
-    else nextContents.coal += 1;
-    onChange(nextContents, nextCounts);
-  };
 
-  const smelt = () => {
-    if (!canSmelt) return;
-    onChange({
-      ...contents,
-      ironOre: contents.ironOre - 1,
-      coal: contents.coal - 1,
-      ironIngots: contents.ironIngots + 1,
-    }, { ...counts });
-  };
-
-  const collectIngots = () => {
-    if (contents.ironIngots <= 0) return;
-    const nextCounts = { ...counts, [BlockType.IRON_INGOT]: (counts[BlockType.IRON_INGOT] ?? 0) + contents.ironIngots };
-    onChange({ ...contents, ironIngots: 0 }, nextCounts);
-  };
-
-  const addFood = (raw: BlockType) => {
-    if (!creative && (counts[raw] ?? 0) <= 0) return;
-    const nextCounts = { ...counts };
-    if (!creative) {
-      nextCounts[raw] = Math.max(0, (nextCounts[raw] ?? 0) - 1);
-      if (nextCounts[raw] === 0) delete nextCounts[raw];
+    if (kind === 'inventory') {
+      const res = clickStack(slots[index], cursor, button, 'inventory');
+      const nextSlots = [...slots];
+      nextSlots[index] = res.slot;
+      commit(furnace, nextSlots, res.cursor);
+    } else {
+      const res = clickStack((furnace[kind] ?? null), cursor, button, kind);
+      commit({ ...furnace, [kind]: res.slot }, slots, res.cursor);
     }
-    onChange({
-      ...contents,
-      foodInput: { ...foodInput, [raw]: (foodInput[raw] ?? 0) + 1 },
-    }, nextCounts);
   };
 
-  const cookFood = () => {
-    if (!canCookFood) return;
-    const recipe = foodRecipes.find(item =>
-      (foodInput[item.raw] ?? 0) > 0 && (cookedFoods[item.cooked] ?? 0) < 64,
-    );
-    if (!recipe) return;
-    const nextFoodInput = { ...foodInput, [recipe.raw]: foodInput[recipe.raw] - 1 };
-    if (nextFoodInput[recipe.raw] === 0) delete nextFoodInput[recipe.raw];
-    onChange({
-      ...contents,
-      coal: contents.coal - 1,
-      foodInput: nextFoodInput,
-      cookedFoods: { ...cookedFoods, [recipe.cooked]: (cookedFoods[recipe.cooked] ?? 0) + 1 },
-    }, { ...counts });
-  };
+  const burning = (furnace.burnLeft ?? 0) > 0;
+  const flameFraction = burning && furnace.burnTotal ? Math.max(0.05, (furnace.burnLeft ?? 0) / furnace.burnTotal) : 0;
+  const arrowFraction = Math.min(1, (furnace.cook ?? 0) / COOK_SECONDS);
 
-  const collectFood = () => {
-    const nextCounts = { ...counts };
-    let collected = false;
-    for (const recipe of foodRecipes) {
-      const amount = cookedFoods[recipe.cooked] ?? 0;
-      if (amount === 0) continue;
-      nextCounts[recipe.cooked] = (nextCounts[recipe.cooked] ?? 0) + amount;
-      collected = true;
-    }
-    if (collected) onChange({ ...contents, cookedFoods: {} }, nextCounts);
-  };
-
-  const touchAction = (action: () => void) => (event: React.TouchEvent<HTMLButtonElement>) => {
-    event.stopPropagation();
-    event.preventDefault();
-    action();
-  };
+  const hotbarRow = slots.slice(0, 9);
+  const rows = [slots.slice(9, 18), slots.slice(18, 27), slots.slice(27, 36)];
 
   return (
     <div
       data-no-look="1"
       onClick={onClose}
-      onTouchStart={event => event.stopPropagation()}
+      onContextMenu={e => e.preventDefault()}
       style={{
-        position: 'fixed',
-        inset: 0,
-        zIndex: 75,
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        padding: 16,
-        background: 'rgba(0,0,0,0.78)',
-        touchAction: 'none',
+        position: 'fixed', inset: 0, zIndex: 75, display: 'flex', alignItems: 'center', justifyContent: 'center',
+        background: 'rgba(0,0,0,0.72)', touchAction: 'none',
       }}
     >
       <section
         data-no-look="1"
-        onClick={event => event.stopPropagation()}
-        onTouchStart={event => event.stopPropagation()}
+        onClick={e => e.stopPropagation()}
         style={{
-          width: 'min(440px, 96vw)',
-          padding: 18,
-          border: '3px solid #222',
-          background: '#b7b7b7',
-          boxShadow: '0 8px 30px #0009',
-          color: '#111',
-          fontFamily: '"Courier New", monospace',
+          padding: '10px 14px 14px', background: '#c6c6c6', color: '#404040',
+          borderTop: '3px solid #fff', borderLeft: '3px solid #fff',
+          borderBottom: '3px solid #555', borderRight: '3px solid #555',
+          outline: '3px solid #000', fontFamily: '"Courier New", monospace', maxWidth: '98vw',
+          boxShadow: '0 10px 40px #000a',
         }}
       >
-        <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-          <strong style={{ fontSize: 20, letterSpacing: 2 }}>OFEN</strong>
-          <button
-            type="button"
-            aria-label="Ofen schließen"
-            data-touch-btn="1"
-            onTouchStart={touchAction(onClose)}
-            onClick={onClose}
-            style={{ ...buttonStyle, minHeight: 34, padding: '2px 10px' }}
-          >✕</button>
-        </header>
+        <div style={{ fontWeight: 700, fontSize: 15, marginBottom: 6 }}>Ofen</div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8, marginBottom: 12 }}>
-          <div style={{ padding: 10, minHeight: 74, background: '#555', color: '#fff', textAlign: 'center' }}>
-            <div style={{ fontSize: 10, marginBottom: 8 }}>ERZ</div>
-            <b>{BLOCK_NAMES[BlockType.IRON_ORE]} × {contents.ironOre}</b>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 14, margin: '4px 0 14px' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2 }}>
+            <Slot stack={furnace.input ?? null} kind="input" onDown={handleDown('input', 0)} onHover={setHover} />
+            <Flame fraction={flameFraction} />
+            <Slot stack={furnace.fuel ?? null} kind="fuel" onDown={handleDown('fuel', 0)} onHover={setHover} />
           </div>
-          <div style={{ padding: 10, minHeight: 74, background: '#555', color: '#fff', textAlign: 'center' }}>
-            <div style={{ fontSize: 10, marginBottom: 8 }}>BRENNSTOFF</div>
-            <b>{BLOCK_NAMES[BlockType.COAL]} × {contents.coal}</b>
-          </div>
-          <div style={{ padding: 10, minHeight: 74, background: '#555', color: '#fff', textAlign: 'center' }}>
-            <div style={{ fontSize: 10, marginBottom: 8 }}>ERGEBNIS</div>
-            <b>{BLOCK_NAMES[BlockType.IRON_INGOT]} × {contents.ironIngots}</b>
+          <Arrow fraction={arrowFraction} />
+          <div style={{ padding: 6, background: '#8b8b8b', borderTop: '2px solid #373737', borderLeft: '2px solid #373737', borderBottom: '2px solid #fff', borderRight: '2px solid #fff' }}>
+            <Slot stack={furnace.output ?? null} kind="output" onDown={handleDown('output', 0)} onHover={setHover} />
           </div>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-          <button
-            type="button"
-            data-touch-btn="1"
-            disabled={!canAddOre}
-            onTouchStart={touchAction(() => addItem(BlockType.IRON_ORE))}
-            onClick={() => addItem(BlockType.IRON_ORE)}
-            style={{ ...buttonStyle, opacity: canAddOre ? 1 : 0.5 }}
-          >Eisenerz einlegen</button>
-          <button
-            type="button"
-            data-touch-btn="1"
-            disabled={!canAddCoal}
-            onTouchStart={touchAction(() => addItem(BlockType.COAL))}
-            onClick={() => addItem(BlockType.COAL)}
-            style={{ ...buttonStyle, opacity: canAddCoal ? 1 : 0.5 }}
-          >Brennstoff einlegen</button>
-          <button
-            type="button"
-            data-touch-btn="1"
-            disabled={!canSmelt}
-            onTouchStart={touchAction(smelt)}
-            onClick={smelt}
-            style={{ ...buttonStyle, background: '#8a642a', opacity: canSmelt ? 1 : 0.5 }}
-          >Ofen</button>
-          <button
-            type="button"
-            data-touch-btn="1"
-            disabled={contents.ironIngots === 0}
-            onTouchStart={touchAction(collectIngots)}
-            onClick={collectIngots}
-            style={{ ...buttonStyle, background: '#526e45', opacity: contents.ironIngots ? 1 : 0.5 }}
-          >Geschmolzenes aufnehmen</button>
-          {foodRecipes.map(recipe => (
-            <button
-              key={recipe.raw}
-              type="button"
-              data-touch-btn="1"
-              disabled={!creative && (counts[recipe.raw] ?? 0) === 0}
-              onTouchStart={touchAction(() => addFood(recipe.raw))}
-              onClick={() => addFood(recipe.raw)}
-              style={{ ...buttonStyle, opacity: creative || (counts[recipe.raw] ?? 0) > 0 ? 1 : 0.5 }}
-            >{BLOCK_NAMES[recipe.raw]} einlegen · {foodInput[recipe.raw] ?? 0}</button>
+        <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 4 }}>Inventar</div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 0 }}>
+          {rows.map((row, r) => (
+            <div key={r} style={{ display: 'flex' }}>
+              {row.map((stack, c) => {
+                const index = 9 + r * 9 + c;
+                return <Slot key={index} stack={stack} kind="inventory" onDown={handleDown('inventory', index)} onHover={setHover} />;
+              })}
+            </div>
           ))}
-          <button
-            type="button"
-            data-touch-btn="1"
-            disabled={!canCookFood}
-            onTouchStart={touchAction(cookFood)}
-            onClick={cookFood}
-            style={{ ...buttonStyle, background: '#8a642a', opacity: canCookFood ? 1 : 0.5 }}
-          >Fleisch braten</button>
-          <button
-            type="button"
-            data-touch-btn="1"
-            disabled={!Object.values(cookedFoods).some(amount => amount > 0)}
-            onTouchStart={touchAction(collectFood)}
-            onClick={collectFood}
-            style={{ ...buttonStyle, background: '#526e45' }}
-          >Gebratenes Essen aufnehmen</button>
         </div>
-
-        <p style={{ margin: '14px 0 0', fontSize: 11, lineHeight: 1.5 }}>
-          Eisen und rohes Fleisch werden mit Kohle verarbeitet. Jede Aktion verbraucht ein Item und eine Kohle.
-        </p>
+        <div style={{ display: 'flex', marginTop: 8 }}>
+          {hotbarRow.map((stack, index) => (
+            <Slot key={index} stack={stack} kind="inventory" onDown={handleDown('inventory', index)} onHover={setHover} />
+          ))}
+        </div>
+        <div style={{ height: 16, marginTop: 6, fontSize: 12 }}>
+          {hover ? (BLOCK_NAMES[hover.type] ?? '?') : ''}
+        </div>
       </section>
+
+      {cursor && (
+        <div
+          ref={cursorEl}
+          style={{
+            position: 'fixed', left: 0, top: 0, pointerEvents: 'none', zIndex: 90,
+            transform: `translate(${mouse.current.x + 6}px, ${mouse.current.y + 6}px)`,
+          }}
+        >
+          <div style={blockSwatch(cursor.type, 30)} />
+          {cursor.count > 1 && (
+            <span style={{
+              position: 'absolute', right: -2, bottom: -2, color: '#fff', fontWeight: 700, fontSize: 13,
+              textShadow: '1px 1px 0 #3f3f3f', fontFamily: '"Courier New", monospace',
+            }}>{cursor.count}</span>
+          )}
+        </div>
+      )}
     </div>
   );
 }
+void canPlaceIn; void BlockType;

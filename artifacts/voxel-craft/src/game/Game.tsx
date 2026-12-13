@@ -19,6 +19,7 @@ import Chat from './Chat';
 import ItemDrops, { type DroppedItem } from './ItemDrops';
 import CraftingTable from './CraftingTable';
 import FurnaceUI, { type FurnaceContents } from './FurnaceUI';
+import { catchUpFurnace, migrateFurnace, createFurnace } from './furnaceModel';
 import { createWorldArchiveAsync, readWorldArchive, type WorldArchive, type WorldArchiveGameState } from './worldArchive';
 import StartMenu, { type CreateWorldOptions, type MenuScreen, type WorldListState } from './StartMenu';
 import PauseMenu, { SaveIndicator, type SaveState } from './PauseMenu';
@@ -305,6 +306,7 @@ export default function Game() {
   const nextArrowIdRef = useRef(1);
   const chestsRef      = useRef<Map<string, BlockType[]>>(new Map());
   const furnacesRef    = useRef<Map<string, FurnaceContents>>(new Map());
+  const lastPvpAttackRef = useRef(new Map<string, number>());
   // Shared refs for Chat <-> Player/DayNight communication
   const tpRef          = useRef<{ x: number; y: number; z: number } | null>(null);
   const pendingMobDamageRef = useRef(0);
@@ -491,6 +493,10 @@ export default function Game() {
     const session = multiplayerSessionRef.current;
     if (!session || attackerId === targetId) return;
 
+    const nowAttack = performance.now();
+    if (nowAttack - (lastPvpAttackRef.current.get(attackerId) ?? 0) < (ranged ? 250 : 380)) return;
+    lastPvpAttackRef.current.set(attackerId, nowAttack);
+
     const attackerIsLocal = attackerId === session.localPlayerId;
     const targetIsLocal = targetId === session.localPlayerId;
     const attacker = attackerIsLocal
@@ -542,6 +548,7 @@ export default function Game() {
       ],
     };
     session.sendToAll(message);
+    window.dispatchEvent(new CustomEvent('tipecraft-player-hit', { detail: { playerId: targetId } }));
   }, [multiplayerCode]);
 
   const handleMultiplayerData = useCallback((
@@ -572,9 +579,14 @@ export default function Game() {
       return;
     }
     if (message.type === 'player-damage') {
+      if (message.targetPlayerId !== multiplayerSessionRef.current?.localPlayerId) {
+        window.dispatchEvent(new CustomEvent('tipecraft-player-hit', { detail: { playerId: message.targetPlayerId } }));
+      }
+      // Auf dem 24/7-Server entscheidet der Server über Treffer
       const sourceIsHost = onlinePlayersRef.current.some(
         player => player.peerId === sourcePeerId && player.isHost,
-      );
+      ) || (multiplayerSessionRef.current?.isServerDedicated() === true &&
+        sourcePeerId === multiplayerSessionRef.current.getHostId());
       if (multiplayerRoleRef.current === 'guest' && sourceIsHost &&
           message.targetPlayerId === multiplayerSessionRef.current?.localPlayerId &&
           Number.isFinite(message.damage) && message.damage > 0 && message.damage <= 10) {
@@ -632,6 +644,9 @@ export default function Game() {
         y: message.y,
         z: message.z,
         yaw: message.yaw,
+        pitch: message.pitch,
+        swing: message.swing,
+        held: message.held !== undefined && isValidItemType(message.held) ? message.held : undefined,
         mode: message.mode === 'SURVIVAL' ? 'SURVIVAL' : 'CREATIVE',
         armor: message.armor?.reduce((slots, type, index) => {
           if (typeof type === 'number' && isValidItemType(type) && getArmorSlot(type) === index) {
@@ -647,6 +662,49 @@ export default function Game() {
       });
     }
   }, [handleWorldInit, handlePlayerAttack]);
+
+  /**
+   * Schickt neuen Mitspielern ALLE Änderungen der Host-Welt (auch aus dem gespeicherten Spielstand,
+   * nicht nur die in dieser Sitzung gebauten Blöcke). Zeitscheibenweise, damit das Spiel nicht hängt.
+   */
+  const sendWorldEditsToPeer = useCallback(async (peerId: string) => {
+    const send = (changes: BlockChangeMessage[]) => {
+      for (let index = 0; index < changes.length; index += 200) {
+        multiplayerSessionRef.current?.sendToPlayer(peerId, {
+          type: 'block-history',
+          changes: changes.slice(index, index + 200),
+        });
+      }
+    };
+    const seen = new Set<string>();
+    const MAX_EDITS = 100_000;
+    let total = 0;
+    // 1) Live-Änderungen dieser Sitzung (neuester Stand)
+    const live = [...blockHistoryRef.current.values()];
+    for (const change of live) seen.add(`${change.x},${change.y},${change.z}`);
+    send(live);
+    total += live.length;
+    // 2) Änderungen aus dem gespeicherten/geladenen Spielstand (Diff zur generierten Welt)
+    const keys = worldManager.getLoadedChunkKeys();
+    let batch: BlockChangeMessage[] = [];
+    let sliceStart = performance.now();
+    for (const key of keys) {
+      if (multiplayerRoleRef.current !== 'host' || total >= MAX_EDITS) break;
+      for (const edit of worldManager.getEditedBlocksOfChunk(key)) {
+        const id = `${edit.x},${edit.y},${edit.z}`;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        batch.push({ type: 'block-change', ...edit });
+        total++;
+      }
+      if (batch.length >= 1000) { send(batch); batch = []; }
+      if (performance.now() - sliceStart > 8) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        sliceStart = performance.now();
+      }
+    }
+    send(batch);
+  }, []);
 
   const createMultiplayerSession = useCallback(() => {
     if (!accountToken) throw new Error('Bitte anmelden für Multiplayer.');
@@ -676,13 +734,7 @@ export default function Game() {
           z: playerPosRef.current.z,
         },
       });
-      const changes = [...blockHistoryRef.current.values()];
-      for (let index = 0; index < changes.length; index += 200) {
-        multiplayerSessionRef.current?.sendToPlayer(peerId, {
-          type: 'block-history',
-          changes: changes.slice(index, index + 200),
-        });
-      }
+      void sendWorldEditsToPeer(peerId);
       multiplayerSessionRef.current?.sendToPlayer(peerId, {
         type: 'mob-state',
         mobs: createMobSnapshot(),
@@ -949,6 +1001,9 @@ export default function Game() {
     armorSlots: ArmorSlots;
     pos: THREE.Vector3;
     yaw: number;
+    pitch: number;
+    swing: number;
+    held: number;
   }) => {
     playerPosRef.current.copy(s.pos);
     // Block-Änderungen auch auf neu nachgeladene Chunks beim Herumlaufen anwenden
@@ -964,6 +1019,9 @@ export default function Game() {
         yaw: s.yaw,
         mode: uiStateRef.current.mode,
         armor: s.armorSlots.map(stack => stack?.type ?? null),
+        pitch: s.pitch,
+        swing: s.swing,
+        held: s.held,
       };
       session.sendToAll(message);
     }
@@ -1021,12 +1079,13 @@ export default function Game() {
 
   const handlePlayerAttackRequest = useCallback((targetPlayerId: string, damage = 4, ranged = false) => {
     const session = multiplayerSessionRef.current;
-    if (!session || multiplayerCode === '999999' || session.isServerDedicated()) return;
+    if (!session) return;
     if (multiplayerRoleRef.current === 'host') {
       handlePlayerAttack(session.localPlayerId, targetPlayerId, damage, ranged);
     } else if (multiplayerRoleRef.current === 'guest') {
       const attack: PlayerAttackMessage = { type: 'player-attack', targetPlayerId, damage, ranged };
       session.sendToAll(attack);
+      window.dispatchEvent(new CustomEvent('tipecraft-player-hit', { detail: { playerId: targetPlayerId } }));
     }
   }, [handlePlayerAttack, multiplayerCode]);
 
@@ -1430,9 +1489,16 @@ export default function Game() {
 
   const onCollectDrop = useCallback((drop: DroppedItem): boolean => {
     const previous = uiStateRef.current;
-    const added = addItems(previous.inventorySlots, drop.type, 1);
-    if (added.remainder > 0) return false;
-    setDrops(prev => prev.filter(item => item.id !== drop.id));
+    const amount = drop.count ?? 1;
+    const added = addItems(previous.inventorySlots, drop.type, amount);
+    if (added.remainder >= amount) return false; // Inventar voll
+    if (added.remainder > 0) {
+      // teilweise aufgenommen: Rest bleibt liegen
+      setDrops(prev => prev.map(item => item.id === drop.id ? { ...item, count: added.remainder } : item));
+      drop.count = added.remainder;
+    } else {
+      setDrops(prev => prev.filter(item => item.id !== drop.id));
+    }
     countsRef.current = countInventory(added.slots);
     const next = {
       ...previous,
@@ -1442,7 +1508,46 @@ export default function Game() {
     };
     uiStateRef.current = next;
     setUiState(next);
-    return true;
+    return added.remainder === 0;
+  }, []);
+
+  const onExpireDrop = useCallback((drop: DroppedItem) => {
+    setDrops(prev => prev.filter(item => item.id !== drop.id));
+  }, []);
+
+  /** Q: 1 Item werfen, Strg+Q: ganzen Stack – wie in Minecraft. */
+  const handleDropItem = useCallback((
+    slotIndex: number,
+    whole: boolean,
+    origin: THREE.Vector3,
+    direction: THREE.Vector3,
+  ) => {
+    const previous = uiStateRef.current;
+    const stack = previous.inventorySlots[slotIndex];
+    if (!stack || previous.mode === undefined) return;
+    const amount = whole ? stack.count : 1;
+    if (previous.mode === 'SURVIVAL') {
+      const slots = [...previous.inventorySlots];
+      slots[slotIndex] = stack.count - amount > 0 ? { ...stack, count: stack.count - amount } : null;
+      countsRef.current = countInventory(slots);
+      const next = {
+        ...previous,
+        inventorySlots: slots,
+        hotbar: slots.slice(0, 9).map(item => item?.type ?? BlockType.AIR),
+        counts: { ...countsRef.current },
+      };
+      uiStateRef.current = next;
+      setUiState(next);
+    }
+    const speed = 4.4;
+    setDrops(prev => [...prev, {
+      id: nextDropIdRef.current++,
+      type: stack.type,
+      count: amount,
+      position: { x: origin.x, y: origin.y - 0.55, z: origin.z },
+      velocity: [direction.x * speed, direction.y * speed + 1.8, direction.z * speed],
+      pickupDelay: 1.6,
+    }]);
   }, []);
 
   const onBlockPlace = useCallback((type: BlockType) => {
@@ -1540,8 +1645,18 @@ export default function Game() {
   const handleFurnaceOpen = useCallback((x: number, y: number, z: number) => {
     document.exitPointerLock?.();
     const key = `${x},${y},${z}`;
-    if (!furnacesRef.current.has(key)) {
-      furnacesRef.current.set(key, { ironOre: 0, coal: 0, ironIngots: 0 });
+    const stored = furnacesRef.current.get(key) ?? createFurnace();
+    const { contents, leftovers } = migrateFurnace(stored);
+    furnacesRef.current.set(key, catchUpFurnace(contents));
+    if (leftovers.length > 0) {
+      // alte Spielstände: überschüssige Items zurück ins Inventar
+      let slots = uiStateRef.current.inventorySlots;
+      for (const item of leftovers) slots = addItems(slots, item.type, item.count).slots;
+      countsRef.current = countInventory(slots);
+      const next = { ...uiStateRef.current, inventorySlots: slots,
+        hotbar: slots.slice(0, 9).map(s => s?.type ?? BlockType.AIR), counts: { ...countsRef.current } };
+      uiStateRef.current = next;
+      setUiState(next);
     }
     setOpenFurnace({ x, y, z });
     setOpenChest(null);
@@ -1551,23 +1666,24 @@ export default function Game() {
 
   const handleFurnaceChange = useCallback((
     contents: FurnaceContents,
-    newCounts: Record<number, number>,
+    inventorySlots: InventorySlot[],
   ) => {
     if (!openFurnace) return;
-    const previous = uiStateRef.current;
-    const inventorySlots = inventoryWithCounts(previous.inventorySlots, newCounts);
-    if (!inventorySlots) return;
     furnacesRef.current.set(`${openFurnace.x},${openFurnace.y},${openFurnace.z}`, contents);
-    countsRef.current = { ...newCounts };
-    setUiState(prev => {
-      const hotbar = [...prev.hotbar];
-      if (prev.mode === 'SURVIVAL') {
-        for (let i = 0; i < hotbar.length; i++) {
-          if (hotbar[i] !== BlockType.AIR && !newCounts[hotbar[i]]) hotbar[i] = BlockType.AIR;
-        }
-      }
-      return { ...prev, hotbar, inventorySlots, counts: { ...newCounts } };
-    });
+    countsRef.current = countInventory(inventorySlots);
+    const next = {
+      ...uiStateRef.current,
+      inventorySlots,
+      counts: { ...countsRef.current },
+      hotbar: inventorySlots.slice(0, 9).map(s => s?.type ?? BlockType.AIR),
+    };
+    uiStateRef.current = next;
+    setUiState(next);
+  }, [openFurnace]);
+
+  const handleFurnaceSimulate = useCallback((contents: FurnaceContents) => {
+    if (!openFurnace) return;
+    furnacesRef.current.set(`${openFurnace.x},${openFurnace.y},${openFurnace.z}`, contents);
   }, [openFurnace]);
 
   const handleChestChange = useCallback((newContents: BlockType[], newCounts: Record<number, number>) => {
@@ -1902,10 +2018,11 @@ export default function Game() {
       )}
       {openFurnace && (
         <FurnaceUI
-          mode={mode}
-          counts={counts}
-          contents={furnacesRef.current.get(`${openFurnace.x},${openFurnace.y},${openFurnace.z}`) ?? { ironOre: 0, coal: 0, ironIngots: 0 }}
+          key={`${openFurnace.x},${openFurnace.y},${openFurnace.z}`}
+          inventorySlots={uiState.inventorySlots}
+          contents={furnacesRef.current.get(`${openFurnace.x},${openFurnace.y},${openFurnace.z}`) ?? createFurnace()}
           onChange={handleFurnaceChange}
+          onSimulate={handleFurnaceSimulate}
           onClose={() => setOpenFurnace(null)}
         />
       )}
@@ -1960,14 +2077,13 @@ export default function Game() {
             />
           )}
           <WorldBorderVisual enabled={worldBorderEnabled} playerPosRef={playerPosRef} />
-          <ItemDrops drops={drops} playerPosRef={playerPosRef} onCollect={onCollectDrop} />
+          <ItemDrops drops={drops} playerPosRef={playerPosRef} onCollect={onCollectDrop} onExpire={onExpireDrop} />
           {started && arrowShots.map(shot => (
             <ArrowProjectile
               key={shot.id}
               shot={shot}
               players={remotePlayers}
-              pvpEnabled={multiplayerRole !== null && multiplayerCode !== '999999' &&
-                !multiplayerSessionRef.current?.isServerDedicated()}
+              pvpEnabled={multiplayerRole !== null}
               onMobHit={(mobId, damage, direction) => handleMobAttackRequest(mobId, damage, direction, true)}
               onPlayerHit={(playerId, damage) => handlePlayerAttackRequest(playerId, damage, true)}
               onExpire={handleArrowExpire}
@@ -2031,9 +2147,9 @@ export default function Game() {
                 onDamage={handleDamageTaken}
                 onConsumeFood={handleConsumeFood}
                 remotePlayers={remotePlayers}
-                pvpEnabled={multiplayerRole !== null && multiplayerCode !== '999999' &&
-                  !multiplayerSessionRef.current?.isServerDedicated()}
+                pvpEnabled={multiplayerRole !== null}
                 onPlayerAttack={handlePlayerAttackRequest}
+                onDropItem={handleDropItem}
                 thirdPerson={thirdPerson}
               />
             </>

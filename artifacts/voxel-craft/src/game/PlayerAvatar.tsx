@@ -3,11 +3,19 @@ import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { BlockType } from './blocks';
 import type { ArmorSlots } from './inventoryModel';
+import { ItemSprite } from './ItemSprite';
+import { getBlockDropTextures } from './textures';
+import { isPlaceableBlock } from './blocks';
 
 interface Props {
   groupRef?: MutableRefObject<THREE.Group | null>;
   visible?: boolean;
   armorSlots?: ArmorSlots;
+  /** true = fremder Spieler: keine lokale Maus-/Kamera-Steuerung, Werte kommen per Props */
+  remote?: boolean;
+  pitch?: number;
+  swingSignal?: number;
+  heldType?: number;
 }
 
 const skin = '#b88360';
@@ -74,7 +82,31 @@ function getArmorStyle(type: BlockType) {
   };
 }
 
-export default function PlayerAvatar({ groupRef, visible = false, armorSlots }: Props) {
+function AvatarHeldItem({ type }: { type: BlockType }) {
+  if (isPlaceableBlock(type)) {
+    const t = getBlockDropTextures(type);
+    return (
+      <mesh rotation={[0, 0.6, 0]}>
+        <boxGeometry args={[0.28, 0.28, 0.28]} />
+        <meshLambertMaterial attach="material-0" map={t[0]} />
+        <meshLambertMaterial attach="material-1" map={t[0]} />
+        <meshLambertMaterial attach="material-2" map={t[1]} />
+        <meshLambertMaterial attach="material-3" map={t[2]} />
+        <meshLambertMaterial attach="material-4" map={t[0]} />
+        <meshLambertMaterial attach="material-5" map={t[0]} />
+      </mesh>
+    );
+  }
+  return (
+    <group rotation={[0, Math.PI / 2, -0.8]}>
+      <ItemSprite type={type} size={0.62} />
+    </group>
+  );
+}
+
+export default function PlayerAvatar({
+  groupRef, visible = false, armorSlots, remote = false, pitch, swingSignal, heldType,
+}: Props) {
   const internalGroupRef = useRef<THREE.Group | null>(null);
   const rootRef = groupRef ?? internalGroupRef;
 
@@ -91,7 +123,19 @@ export default function PlayerAvatar({ groupRef, visible = false, armorSlots }: 
   const mouseDownRef = useRef(false);
 
   // Lauscht selbstständig auf Klicks (Abbauen / Platzieren / Angreifen)
+  const pitchPropRef = useRef(pitch ?? 0);
+  pitchPropRef.current = pitch ?? 0;
+  const lastSwingSignal = useRef<number | undefined>(undefined);
   useEffect(() => {
+    if (!remote || swingSignal === undefined) return;
+    if (lastSwingSignal.current !== undefined && swingSignal !== lastSwingSignal.current) {
+      swingStartRef.current = performance.now();
+    }
+    lastSwingSignal.current = swingSignal;
+  }, [remote, swingSignal]);
+
+  useEffect(() => {
+    if (remote) return; // fremde Avatare reagieren nicht auf meine Klicks
     const onMouseDown = (e: MouseEvent) => {
       if (e.button === 0 || e.button === 2) {
         mouseDownRef.current = true;
@@ -110,7 +154,7 @@ export default function PlayerAvatar({ groupRef, visible = false, armorSlots }: 
       window.removeEventListener('mousedown', onMouseDown);
       window.removeEventListener('mouseup', onMouseUp);
     };
-  }, []);
+  }, [remote]);
 
   const helmet = armorSlots?.[0]?.type;
   const chestplate = armorSlots?.[1]?.type;
@@ -192,7 +236,9 @@ export default function PlayerAvatar({ groupRef, visible = false, armorSlots }: 
 
     // Kopf folgt dem Pitch der Kamera
     if (headPivotRef.current) {
-      headPivotRef.current.rotation.x = THREE.MathUtils.clamp(state.camera.rotation.x, -1.2, 1.2);
+      headPivotRef.current.rotation.x = THREE.MathUtils.clamp(
+        remote ? -pitchPropRef.current : state.camera.rotation.x, -1.2, 1.2,
+      );
     }
   });
 
@@ -253,6 +299,11 @@ export default function PlayerAvatar({ groupRef, visible = false, armorSlots }: 
         <Cube position={[0, -0.48, 0]} size={[0.24, 0.48, 0.24]} color={skin} />
         {chestStyle && (
           <Cube position={[0, -0.12, 0]} size={[0.28, 0.28, 0.28]} color={chestStyle.trim} metalness={chestStyle.metalness} roughness={chestStyle.roughness} />
+        )}
+        {heldType !== undefined && heldType > BlockType.AIR && (
+          <group position={[0, -0.72, -0.18]}>
+            <AvatarHeldItem type={heldType as BlockType} />
+          </group>
         )}
       </group>
       {/* === KOPF & STEVE-GESICHT (Nacken-Gelenk bei y = 1.44) === */}

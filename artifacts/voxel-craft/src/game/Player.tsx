@@ -17,6 +17,7 @@ import { getMasterGain, playBlockBreakSound, primeBlockAudio } from './blockSoun
 import { getSettings } from './settings';
 import { getAtlas, getBlockDropTextures } from './textures';
 import PlayerAvatar from './PlayerAvatar';
+import { ItemSprite } from './ItemSprite';
 import type { DebugTargetBlock } from './Game';
 import type { RemotePlayerSnapshot } from './RemotePlayerAvatar';
 import { advanceHunger, applyNaturalRegeneration, damageHealth, eatFood, getFallDamage, isFood } from './survivalSystem';
@@ -55,6 +56,9 @@ interface PlayerProps {
     armorSlots: ArmorSlots;
     pos: THREE.Vector3;
     yaw: number;
+    pitch: number;
+    swing: number;
+    held: number;
   }) => void;
   touchRef:       React.MutableRefObject<TouchState>;
   breakingRef:    React.MutableRefObject<BreakingState>;
@@ -88,6 +92,8 @@ interface PlayerProps {
   remotePlayers: RemotePlayerSnapshot[];
   pvpEnabled: boolean;
   onPlayerAttack: (targetPlayerId: string, damage?: number, ranged?: boolean) => void;
+  /** Q = 1 Item, Strg+Q = ganzer Stack. Origin/Richtung für den Wurf. */
+  onDropItem: (slotIndex: number, whole: boolean, origin: THREE.Vector3, direction: THREE.Vector3) => void;
 }
 
 function collidesAt(pos: THREE.Vector3): boolean {
@@ -178,23 +184,26 @@ function getWaterPatternDataUrl(): string {
   }
 }
 
-function HeldItemModel({ type, position }: { type: BlockType; position: [number, number, number] }) {
-  const color = BLOCK_COLORS[type] ?? [0.55, 0.55, 0.55];
-  const textures = isPlaceableBlock(type) ? getBlockDropTextures(type) : null;
+function HeldItemModel({ type }: { type: BlockType }) {
+  if (isPlaceableBlock(type)) {
+    const t = getBlockDropTextures(type);
+    return (
+      <mesh rotation={[0.15, -0.65, 0]}>
+        <boxGeometry args={[0.26, 0.26, 0.26]} />
+        <meshLambertMaterial attach="material-0" map={t[0]} />
+        <meshLambertMaterial attach="material-1" map={t[0]} />
+        <meshLambertMaterial attach="material-2" map={t[1]} />
+        <meshLambertMaterial attach="material-3" map={t[2]} />
+        <meshLambertMaterial attach="material-4" map={t[0]} />
+        <meshLambertMaterial attach="material-5" map={t[0]} />
+      </mesh>
+    );
+  }
+  // Werkzeuge/Items: 1-Pixel-dickes Sprite, leicht gekippt wie in Minecraft
   return (
-    <mesh position={position}>
-      <boxGeometry args={[0.22, 0.22, 0.22]} />
-      {textures ? (
-        <>
-          <meshStandardMaterial attach="material-0" map={textures[0]} />
-          <meshStandardMaterial attach="material-1" map={textures[0]} />
-          <meshStandardMaterial attach="material-2" map={textures[1]} />
-          <meshStandardMaterial attach="material-3" map={textures[2]} />
-          <meshStandardMaterial attach="material-4" map={textures[0]} />
-          <meshStandardMaterial attach="material-5" map={textures[0]} />
-        </>
-      ) : <meshStandardMaterial color={new THREE.Color(...color)} />}
-    </mesh>
+    <group rotation={[0.1, -0.55, -0.35]}>
+      <ItemSprite type={type} size={0.62} />
+    </group>
   );
 }
 
@@ -230,7 +239,7 @@ export default function Player({
   worldBorderEnabled = true,
   thirdPerson = false,
   isDead = false, respawnTrigger = 0, tpRef, pendingMobDamageRef, pendingKnockbackRef,
-  debugTargetRef, onDamage, onConsumeFood, remotePlayers, pvpEnabled, onPlayerAttack,
+  debugTargetRef, onDamage, onConsumeFood, remotePlayers, pvpEnabled, onPlayerAttack, onDropItem,
 }: PlayerProps) {
   const { camera, gl } = useThree();
   const [, getKeys] = useKeyboardControls<Controls>();
@@ -270,7 +279,19 @@ export default function Player({
   const isDeadRef    = useRef(isDead);
   const avatarRef    = useRef<THREE.Group | null>(null);
   const handsRef = useRef<THREE.Group | null>(null);
-  const mainHandMeshRef = useRef<THREE.Mesh | null>(null);
+  const rigRef = useRef<THREE.Group | null>(null);
+  const swingCountRef = useRef(0);
+  const chatOpenRef = useRef(chatOpen);
+  chatOpenRef.current = chatOpen;
+  const onDropItemRef = useRef(onDropItem);
+  onDropItemRef.current = onDropItem;
+  const lastDropAtRef = useRef(0);
+  const tossStartRef = useRef(-Infinity);
+  const equipRef = useRef(1);
+  const lastHeldRef = useRef<BlockType>(BlockType.AIR);
+  const bobPhaseRef = useRef(0);
+  const bobAmtRef = useRef(0);
+  const swayRef = useRef({ x: 0, y: 0, lastYaw: 0, lastPitch: 0, lastX: 0, lastZ: 0, speed: 0 });
   const bowHandRef = useRef<THREE.Group | null>(null);
   const bowChargeStartRef = useRef<number | null>(null);
   const bowChargeRef = useRef(0);
@@ -488,6 +509,18 @@ export default function Player({
         e.preventDefault();
         onSwapHands();
       }
+      if (e.code === 'KeyQ' && !isTyping && !chatOpenRef.current &&
+          document.pointerLockElement === gl.domElement) {
+        e.preventDefault();
+        const nowDrop = performance.now();
+        if (nowDrop - lastDropAtRef.current > 180) {
+          lastDropAtRef.current = nowDrop;
+          const dirDrop = new THREE.Vector3();
+          camera.getWorldDirection(dirDrop);
+          onDropItemRef.current(slot.current, e.ctrlKey, eyePos.current.clone(), dirDrop);
+          tossStartRef.current = nowDrop;
+        }
+      }
       const n = parseInt(e.code.replace('Digit',''));
       if (n >= 1 && n <= 9) slot.current = n - 1;
       if (e.code === 'Space' && modeRef.current === 'CREATIVE') {
@@ -664,16 +697,50 @@ export default function Player({
     if (handsRef.current) {
       handsRef.current.position.copy(camera.position);
       handsRef.current.quaternion.copy(camera.quaternion);
-      const elapsed = (performance.now() - swingStartRef.current) / 260;
-      const swing = elapsed >= 0 && elapsed <= 1 ? Math.sin(elapsed * Math.PI) : 0;
-      if (mainHandMeshRef.current) {
-        mainHandMeshRef.current.rotation.set(-0.4 * swing, 0.2 * swing, 0.9 * swing);
-        mainHandMeshRef.current.position.set(0.42, -0.3 + swing * 0.12, -0.62);
+      const nowAnim = performance.now();
+      const rig = rigRef.current;
+      const sw = swayRef.current;
+      const pAnim = pos.current;
+      const speedH = dt > 0 ? Math.hypot(pAnim.x - sw.lastX, pAnim.z - sw.lastZ) / dt : 0;
+      sw.lastX = pAnim.x; sw.lastZ = pAnim.z;
+      sw.speed += (Math.min(speedH, 12) - sw.speed) * Math.min(1, dt * 10);
+      const heldNow = hotbar.current[slot.current] ?? BlockType.AIR;
+      if (heldNow !== lastHeldRef.current) { lastHeldRef.current = heldNow; equipRef.current = 0; }
+      equipRef.current = Math.min(1, equipRef.current + dt / 0.24);
+      const eq = 1 - Math.pow(1 - equipRef.current, 3);
+      const walking = grounded.current && !flying.current ? Math.min(1.5, sw.speed / 4.3) : 0;
+      bobAmtRef.current += (walking - bobAmtRef.current) * Math.min(1, dt * 8);
+      bobPhaseRef.current += sw.speed * dt * 2.1;
+      const bobX = Math.sin(bobPhaseRef.current) * 0.016 * bobAmtRef.current;
+      const bobY = -Math.abs(Math.cos(bobPhaseRef.current)) * 0.022 * bobAmtRef.current;
+      const dYaw = Math.atan2(Math.sin(yaw.current - sw.lastYaw), Math.cos(yaw.current - sw.lastYaw));
+      const dPitch = pitch.current - sw.lastPitch;
+      sw.lastYaw = yaw.current; sw.lastPitch = pitch.current;
+      const follow = Math.min(1, dt * 9);
+      sw.x += (THREE.MathUtils.clamp(dYaw * 0.9, -0.09, 0.09) - sw.x) * follow;
+      sw.y += (THREE.MathUtils.clamp(-dPitch * 0.9, -0.09, 0.09) - sw.y) * follow;
+      const swingT = (nowAnim - swingStartRef.current) / 300;
+      const s = swingT >= 0 && swingT <= 1 ? swingT : 0;
+      const sq = Math.sqrt(s);
+      const tossT = (nowAnim - tossStartRef.current) / 240;
+      const toss = tossT >= 0 && tossT <= 1 ? Math.sin(tossT * Math.PI) : 0;
+      const sprintTilt = sw.speed > 5.4 && grounded.current ? 1 : 0;
+      if (rig) {
+        rig.position.set(
+          0.4 + bobX - sw.x - Math.sin(sq * Math.PI) * 0.34,
+          -0.55 + bobY + sw.y + Math.sin(sq * Math.PI * 2) * 0.16 - (1 - eq) * 0.6 + Math.sin(nowAnim * 0.0013) * 0.004,
+          -0.3 - Math.sin(s * Math.PI) * 0.22 - toss * 0.16,
+        );
+        rig.rotation.set(
+          -Math.sin(sq * Math.PI) * 1.2 + toss * 0.45 + (1 - eq) * 0.6 - sprintTilt * 0.18 - sw.y * 0.8,
+          Math.sin(s * s * Math.PI) * -0.35 + sw.x * 1.2,
+          Math.sin(s * Math.PI) * -0.3 + sw.x * 0.8,
+        );
       }
       if (bowHandRef.current) {
         const charge = bowChargeRef.current;
-        bowHandRef.current.scale.set(1 + charge * 0.08, 1 + charge * 0.08, 1 + charge * 0.08);
-        bowHandRef.current.position.set(0.42, -0.3, -0.62 + charge * 0.12);
+        bowHandRef.current.scale.setScalar(1 + charge * 0.08);
+        bowHandRef.current.position.set(0.02, 0.25, -0.32 + charge * 0.12);
         bowHandRef.current.rotation.z = -charge * 0.18;
       }
     }
@@ -779,7 +846,7 @@ export default function Player({
             dir3.current.clone(),
             power,
           );
-          swingStartRef.current = nowPerformance;
+          { swingStartRef.current = nowPerformance; swingCountRef.current++; }
           lastSwingAtRef.current = nowPerformance;
         }
       }
@@ -790,7 +857,7 @@ export default function Player({
     const actionActive = doBreak || doPlace;
     const actionNow = performance.now();
     if (actionActive && (!actionWasActiveRef.current || actionNow - lastSwingAtRef.current > 320)) {
-      swingStartRef.current = actionNow;
+      { swingStartRef.current = actionNow; swingCountRef.current++; }
       lastSwingAtRef.current = actionNow;
     }
     actionWasActiveRef.current = actionActive;
@@ -821,6 +888,9 @@ if (foodUsed) {
       armorSlots,
       pos: p.clone(),
       yaw: yaw.current,
+      pitch: pitch.current,
+      swing: swingCountRef.current,
+      held: hotbar.current[slot.current] ?? BlockType.AIR,
     });
   }
 }
@@ -853,7 +923,10 @@ if (foodUsed) {
         breakPos.current = null;
         const now = Date.now();
         if (now - lastHit.current > 400) {
-          onPlayerAttack(playerHit.playerId);
+          const pvpWeapon = hotbar.current[slot.current] ?? BlockType.AIR;
+          onPlayerAttack(playerHit.playerId, curMode === 'CREATIVE' ? 4 : Math.max(1, getSwordDamage(pvpWeapon)));
+          { swingStartRef.current = performance.now(); swingCountRef.current++; }
+          lastSwingAtRef.current = swingStartRef.current;
           lastHit.current = now;
         }
       } else if (mobHit && (!ray.hit || mobHit.dist < ray.dist)) {
@@ -964,7 +1037,7 @@ if (foodUsed) {
                   worldManager.setBlock(pp.x, pp.y, pp.z, blk);
                   onWorldBlockChange?.(pp.x, pp.y, pp.z, blk);
                   lastPlace.current = now;
-                  swingStartRef.current = performance.now();
+                  { swingStartRef.current = performance.now(); swingCountRef.current++; }
                   lastSwingAtRef.current = swingStartRef.current;
                   if (curMode === 'SURVIVAL') onBlockPlace(blk);
                 }
@@ -1028,6 +1101,9 @@ if (foodUsed) {
         armorSlots,
         pos: p.clone(),
         yaw: yaw.current,
+        pitch: pitch.current,
+        swing: swingCountRef.current,
+        held: hotbar.current[slot.current] ?? BlockType.AIR,
       });
     }
   });
@@ -1035,50 +1111,39 @@ if (foodUsed) {
   const heldType = externalHotbar[externalSlot] ?? BlockType.AIR;
   return (
     <>
-      <PlayerAvatar groupRef={avatarRef} armorSlots={armorSlots} />
+      <PlayerAvatar groupRef={avatarRef} armorSlots={armorSlots} heldType={heldType} />
       <group ref={handsRef} visible={!thirdPerson}>
-        <mesh position={[0.37, -0.48, -0.43]}>
-          <boxGeometry args={[0.16, 0.32, 0.18]} />
-          <meshStandardMaterial color="#b9855c" />
-        </mesh>
-        {heldType === BlockType.BOW && (
-          <group ref={bowHandRef} position={[0.42, -0.3, -0.62]}>
-            <mesh position={[-0.06, 0, 0]} rotation={[0, 0, -0.65]}>
-              <boxGeometry args={[0.055, 0.08, 0.42]} />
-              <meshStandardMaterial color="#75441f" />
-            </mesh>
-            <mesh position={[0.06, 0, 0]} rotation={[0, 0, 0.65]}>
-              <boxGeometry args={[0.055, 0.08, 0.42]} />
-              <meshStandardMaterial color="#a96e38" />
-            </mesh>
-            <mesh position={[0, 0, 0]}>
-              <boxGeometry args={[0.018, 0.018, 0.4]} />
-              <meshStandardMaterial color="#eee5d2" />
-            </mesh>
-          </group>
-        )}
-        {heldType !== BlockType.AIR && heldType !== BlockType.BOW && (
-          <mesh ref={mainHandMeshRef} position={[0.42, -0.3, -0.62]} rotation={[0, 0, 0]}>
-            <boxGeometry args={[0.22, 0.22, 0.22]} />
-            {isPlaceableBlock(heldType) ? (
-              (() => {
-                const textures = getBlockDropTextures(heldType);
-                return (
-                  <>
-                    <meshStandardMaterial attach="material-0" map={textures[0]} />
-                    <meshStandardMaterial attach="material-1" map={textures[0]} />
-                    <meshStandardMaterial attach="material-2" map={textures[1]} />
-                    <meshStandardMaterial attach="material-3" map={textures[2]} />
-                    <meshStandardMaterial attach="material-4" map={textures[0]} />
-                    <meshStandardMaterial attach="material-5" map={textures[0]} />
-                  </>
-                );
-              })()
-            ) : <meshStandardMaterial color={new THREE.Color(...(BLOCK_COLORS[heldType] ?? [0.55, 0.55, 0.55]))} />}
+        <group ref={rigRef} position={[0.4, -0.55, -0.3]}>
+          <mesh position={[-0.03, 0.07, -0.13]} rotation={[0.4, 0, 0]}>
+            <boxGeometry args={[0.14, 0.14, 0.55]} />
+            <meshStandardMaterial color="#b9855c" />
           </mesh>
-        )}
+          {heldType === BlockType.BOW && (
+            <group ref={bowHandRef} position={[0.02, 0.25, -0.32]}>
+              <mesh position={[-0.06, 0, 0]} rotation={[0, 0, -0.65]}>
+                <boxGeometry args={[0.055, 0.08, 0.42]} />
+                <meshStandardMaterial color="#75441f" />
+              </mesh>
+              <mesh position={[0.06, 0, 0]} rotation={[0, 0, 0.65]}>
+                <boxGeometry args={[0.055, 0.08, 0.42]} />
+                <meshStandardMaterial color="#a96e38" />
+              </mesh>
+              <mesh>
+                <boxGeometry args={[0.018, 0.018, 0.4]} />
+                <meshStandardMaterial color="#eee5d2" />
+              </mesh>
+            </group>
+          )}
+          {heldType !== BlockType.AIR && heldType !== BlockType.BOW && (
+            <group position={[0.02, 0.22, -0.3]}>
+              <HeldItemModel type={heldType} />
+            </group>
+          )}
+        </group>
         {offhandValue !== BlockType.AIR && (
-          <HeldItemModel type={offhandValue} position={[-0.42, -0.32, -0.6]} />
+          <group position={[-0.42, -0.32, -0.6]}>
+            <HeldItemModel type={offhandValue} />
+          </group>
         )}
       </group>
     </>
