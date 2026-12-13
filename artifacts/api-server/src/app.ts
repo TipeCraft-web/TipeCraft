@@ -8,6 +8,11 @@ import path from "path";
 const app: Express = express();
 app.set("trust proxy", 1);
 
+// 👇 HIER einfügen (vor pinoHttp, damit die Logs sauber bleiben)
+app.get("/health", (_req, res) => {
+  res.status(200).send("OK");
+});
+
 app.get("/sitemap.xml", (_req, res) => {
   res.header("Content-Type", "application/xml");
   res.send('<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://sitemaps.org"><url><loc>https://onrender.com</loc><lastmod>2026-09-17</lastmod><changefreq>weekly</changefreq><priority>1.0</priority></url></urlset>');
