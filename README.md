@@ -36,8 +36,7 @@ The project is cross-platform optimized and runs smoothly in web browsers, as a 
 
 - [ ] Set up Google Site Indexing (`sitemap.xml`, `robots.txt` & Google Search Console for `tipecraft.onrender.com`)
 - [ ] Better GUI (cleaner HUD, inventory & menus)
-- [ ] Fix: Prevent X-ray when stuck inside blocks (display block overlay)
-- [ ] Fix: Block mobile scrolling to the website description during gameplay (`touch-action: none`)
+- [ ] Fix: Prevent X-ray when stuck inside blocks (display block overlay
 - [ ] Fix: Render desktop Windows icons sharply and properly
 - [ ] Fix: Enforce world border server-/host-side in web worlds (not bypassable client-side)
 - [ ] Fix: Resolve random crashes caused by memory leaks (`geometry.dispose()` / `material.dispose()`)
@@ -104,7 +103,6 @@ Das Projekt ist plattformübergreifend optimiert und läuft flüssig im Webbrows
 - [ ] Google Site Indexierung einrichten (`sitemap.xml`, `robots.txt` & Google Search Console für `tipecraft.onrender.com`)
 - [ ] Besseres GUI (übersichtlicheres HUD, Inventar & Menüs)
 - [ ] Fix: X-Ray verhindern, wenn man in Blöcken steckt (Block-Overlay einblenden)
-- [ ] Fix: Mobile Scrollen zur Website-Beschreibung während des Spiels blockieren (`touch-action: none`)
 - [ ] Fix: Verbuggten Loading-Screen auf Mobile bei Web-Welten beheben (Timeout & Abbrechen-Button)
 - [ ] Fix: Desktop-Windows-Icons scharf und korrekt rendern
 - [ ] Fix: Worldborder in Web-Welten server-/hostseitig absichern (nicht clientseitig umgehbar)
