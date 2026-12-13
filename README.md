@@ -58,7 +58,7 @@ The project is cross-platform optimized and runs smoothly in web browsers, as a 
 - [ ] Mod support *(if technically feasible via plugin/script API)*
 
 ## after more than 1000 players
-- [ ] Add Legal Notice / Imprint (with parents as legal guardians), Privacy Policy & Terms of Service to the website
+- [ ] Add Legal Notice / Imprint  Privacy Policy & Terms of Service to the website
 - [ ] Set up shop system (cosmetics, voluntary donations & 1-click server hosting only)
 - [ ] Introduce ranks: **Premium** (monthly subscription) & **VIP** (one-time annual pass) with chat colors & lobby flight
 - [ ] Add transparency notice in the shop (*"At least 25% of revenue goes toward maintenance & further development"* incl. estimation footnote)
@@ -127,7 +127,7 @@ Das Projekt ist plattformübergreifend optimiert und läuft flüssig im Webbrows
 - [ ] Mod-Support *(falls technisch über Plugin-/Script-API möglich)*
 
 ##  Ab 1'000 Spielern 
-- [ ] Impressum (mit Eltern als gesetzliche Vertreter), Datenschutzerklärung & Nutzungsbedingungen auf der Website einbinden
+- [ ] Impressum , Datenschutzerklärung & Nutzungsbedingungen auf der Website einbinden
 - [ ] Shop-System einrichten (nur Cosmetics, freiwillige Spenden & 1-Klick-Server-Hosting)
 - [ ] Ränge einführen: **Premium** (monatliches Abo) & **VIP** (einmaliger Jahrespass) mit Chat-Farben & Lobby-Fliegen
 - [ ] Transparenz-Hinweis im Shop einbauen (*„Mindestens 25 %* der Einnahmen fliessen in Instandhaltung & Weiterentwicklung“* inkl. Schätzungs-Fussnote)
