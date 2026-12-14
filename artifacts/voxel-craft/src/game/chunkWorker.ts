@@ -1,7 +1,4 @@
 
-
-
- 
 import { buildChunkGeometryData } from './chunkMeshing';
 import type { ChunkBuildResponse, ChunkBuildTask } from './chunkWorkerProtocol';
 import { DEFAULT_CHUNK_RENDER_MIN_Y, getChunkKey, worldManager, type WorldChunkSnapshot } from './worldGen';
