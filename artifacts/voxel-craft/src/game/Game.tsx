@@ -304,7 +304,7 @@ export default function Game() {
   const countsRef      = useRef<Record<number, number>>(countInventory(uiState.inventorySlots));
   const nextDropIdRef  = useRef(1);
   const nextArrowIdRef = useRef(1);
-  const chestsRef      = useRef<Map<string, BlockType[]>>(new Map());
+  const chestsRef      = useRef<Map<string, InventorySlot[]>>(new Map());
   const furnacesRef    = useRef<Map<string, FurnaceContents>>(new Map());
   const lastPvpAttackRef = useRef(new Map<string, number>());
   // Shared refs for Chat <-> Player/DayNight communication
@@ -819,7 +819,7 @@ export default function Game() {
       viewDistance: session.viewDistance,
       fogEnabled: session.fogEnabled,
       worldBorderEnabled: session.worldBorderEnabled,
-      chests: [...chestsRef.current.entries()].map(([key, contents]) => [key, [...contents]]),
+      chests: [...chestsRef.current.entries()].map(([key, contents]) => [key, contents.map(s => (s ? { type: s.type, count: s.count } : null))]),
       furnaces: [...furnacesRef.current.entries()].map(([key, contents]) => [key, { ...contents }]),
     };
   }, []);
@@ -987,13 +987,15 @@ export default function Game() {
         e.preventDefault();
         if (e.repeat) return;
         if (openCraftingTable) setOpenCraftingTable(null);
+        else if (openChest) setOpenChest(null);
+        else if (openFurnace) setOpenFurnace(null);
         else handleInventoryToggle();
       }
       if (e.code === 'Escape') { handleInventoryClose(); setOpenChest(null); setOpenCraftingTable(null); setOpenFurnace(null); }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [started, dead, gamePaused, openCraftingTable, handleInventoryToggle, handleInventoryClose, handlePauseGame, handleResumeGame]);
+  }, [started, dead, gamePaused, openCraftingTable, openChest, openFurnace, handleInventoryToggle, handleInventoryClose, handlePauseGame, handleResumeGame]);
 
   const handleStateChange = useCallback((s: {
     health: number; hunger: number; saturation: number;
@@ -1177,7 +1179,14 @@ export default function Game() {
     setSurvivalRulesLocked(modeLocked);
     setWorldBorderEnabled(game.worldBorderEnabled);
     countsRef.current = { ...game.counts };
-    chestsRef.current = new Map(game.chests.map(([key, contents]) => [key, contents as BlockType[]]));
+    chestsRef.current = new Map(game.chests.map(([key, contents]) => [
+      key,
+      Array.from({ length: CHEST_SLOTS }, (_, i): InventorySlot => {
+        const item = contents[i];
+        if (typeof item === 'number') return item > 0 ? { type: item as BlockType, count: 1 } : null;
+        return item ? { type: item.type as BlockType, count: item.count } : null;
+      }),
+    ]));
     furnacesRef.current = new Map(game.furnaces.map(([key, contents]) => [key, { ...contents }]));
     playerPosRef.current.set(game.position.x, game.position.y, game.position.z);
     tpRef.current = { ...game.position };
@@ -1624,10 +1633,23 @@ export default function Game() {
     });
   }, []);
 
+  /** Setzt das Spieler-Inventar (Container-Bildschirme schreiben hier hinein). */
+  const applyInventorySlots = useCallback((inventorySlots: InventorySlot[]) => {
+    countsRef.current = countInventory(inventorySlots);
+    const next = {
+      ...uiStateRef.current,
+      inventorySlots,
+      counts: { ...countsRef.current },
+      hotbar: inventorySlots.slice(0, 9).map(s => s?.type ?? BlockType.AIR),
+    };
+    uiStateRef.current = next;
+    setUiState(next);
+  }, []);
+
   const handleChestOpen = useCallback((x: number, y: number, z: number) => {
     document.exitPointerLock?.();
     const key = `${x},${y},${z}`;
-    if (!chestsRef.current.has(key)) chestsRef.current.set(key, Array(CHEST_SLOTS).fill(BlockType.AIR));
+    if (!chestsRef.current.has(key)) chestsRef.current.set(key, Array<InventorySlot>(CHEST_SLOTS).fill(null));
     setOpenChest({ x, y, z });
     setInventoryOpen(false);
     setOpenCraftingTable(null);
@@ -1686,24 +1708,15 @@ export default function Game() {
     furnacesRef.current.set(`${openFurnace.x},${openFurnace.y},${openFurnace.z}`, contents);
   }, [openFurnace]);
 
-  const handleChestChange = useCallback((newContents: BlockType[], newCounts: Record<number, number>) => {
+  const handleChestChange = useCallback((newContents: InventorySlot[], inventorySlots: InventorySlot[]) => {
     if (!openChest) return;
-    const previous = uiStateRef.current;
-    if (previous.mode === 'CREATIVE') {
-      chestsRef.current.set(`${openChest.x},${openChest.y},${openChest.z}`, newContents);
-      return;
-    }
-    const inventorySlots = inventoryWithCounts(previous.inventorySlots, newCounts);
-    if (!inventorySlots) return;
     chestsRef.current.set(`${openChest.x},${openChest.y},${openChest.z}`, newContents);
-    countsRef.current = { ...newCounts };
-    setUiState(prev => ({
-      ...prev,
-      inventorySlots,
-      counts: { ...newCounts },
-      hotbar: inventorySlots.slice(0, 9).map(stack => stack?.type ?? BlockType.AIR),
-    }));
+    applyInventorySlots(inventorySlots);
   }, [openChest]);
+
+  const handleCraftingTableChange = useCallback((inventorySlots: InventorySlot[]) => {
+    applyInventorySlots(inventorySlots);
+  }, []);
 
   const handleRespawn = useCallback(() => {
     document.querySelector<HTMLCanvasElement>('.game-shell canvas')?.requestPointerLock?.();
@@ -1726,8 +1739,9 @@ export default function Game() {
     onWorldBorderEnabledChange: handleWorldBorderEnabledChange,
   };
 
+
   const chestContents = openChest
-    ? (chestsRef.current.get(`${openChest.x},${openChest.y},${openChest.z}`) ?? Array(CHEST_SLOTS).fill(BlockType.AIR))
+    ? (chestsRef.current.get(`${openChest.x},${openChest.y},${openChest.z}`) ?? Array<InventorySlot>(CHEST_SLOTS).fill(null))
     : null;
 
   return (
@@ -1989,30 +2003,29 @@ export default function Game() {
       {/* ── Modals ───────────────────────────────────────────── */}
       {inventoryOpen && (
         <Inventory
-          mode={mode} counts={counts}
+          mode={mode}
           inventorySlots={uiState.inventorySlots}
           armorSlots={uiState.armorSlots}
           offhandSlot={uiState.offhandSlot}
           onInventoryChange={handleInventoryChange}
           selectedSlot={selectedSlot}
-          onAssign={handleInventoryAssign}
-           onCraft={handleCraft}
           onClose={handleInventoryClose}
         />
       )}
       {openChest && chestContents && (
         <ChestUI
+          key={`${openChest.x},${openChest.y},${openChest.z}`}
           contents={chestContents}
-          counts={mode === 'CREATIVE' ? (() => { const c: Record<number,number> = {}; for (let i=1;i<=BlockType.STRING;i++) c[i]=99; return c; })() : counts}
-          onContentsChange={handleChestChange}
+          inventorySlots={uiState.inventorySlots}
+          onChange={handleChestChange}
           onClose={() => setOpenChest(null)}
         />
       )}
       {openCraftingTable && (
         <CraftingTable
           mode={mode}
-          counts={counts}
-          onCraft={handleCraft}
+          inventorySlots={uiState.inventorySlots}
+          onInventoryChange={handleCraftingTableChange}
           onClose={() => setOpenCraftingTable(null)}
         />
       )}

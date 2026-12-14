@@ -13,6 +13,9 @@ import {
   type WorldType,
 } from './worldGen';
 
+/** Kisten-Slot: alt = Item-ID (1 Stück), neu = Stack, leer = null/0 */
+export type ChestSlotData = number | { type: number; count: number } | null;
+
 export interface WorldArchiveFurnace {
   ironOre: number;
   coal: number;
@@ -37,7 +40,7 @@ export interface WorldArchiveGameState {
   viewDistance: number;
   fogEnabled: boolean;
   worldBorderEnabled: boolean;
-  chests: [string, number[]][];
+  chests: [string, ChestSlotData[]][];
   furnaces: [string, WorldArchiveFurnace][];
 }
 
@@ -86,13 +89,18 @@ function sanitizeGameState(raw: unknown): WorldArchiveGameState {
     }
   }
 
-  const chests: [string, number[]][] = [];
+  const chests: [string, ChestSlotData[]][] = [];
   if (Array.isArray(src.chests)) {
     for (const entry of src.chests) {
       if (Array.isArray(entry) && typeof entry[0] === 'string' && Array.isArray(entry[1])) {
-        const slots = Array.from({ length: 27 }, (_, i) => {
+        const slots = Array.from({ length: 27 }, (_, i): ChestSlotData => {
           const item = entry[1][i];
-          return typeof item === 'number' && Number.isInteger(item) && item >= 0 ? item : 0;
+          if (typeof item === 'number') return Number.isInteger(item) && item > 0 ? item : null; // alt: 1 Item
+          if (item && typeof item === 'object' && Number.isInteger(item.type) && Number.isInteger(item.count) &&
+              item.type > 0 && item.count > 0) {
+            return { type: item.type, count: Math.min(item.count, 999) };
+          }
+          return null;
         });
         chests.push([entry[0], slots]);
       }

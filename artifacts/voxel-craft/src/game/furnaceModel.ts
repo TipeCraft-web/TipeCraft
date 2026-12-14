@@ -31,6 +31,19 @@ export const SMELT_RECIPES = new Map<BlockType, BlockType>([
   [BlockType.RAW_BEEF, BlockType.COOKED_BEEF],
   [BlockType.RAW_PORKCHOP, BlockType.COOKED_PORKCHOP],
   [BlockType.RAW_MUTTON, BlockType.COOKED_MUTTON],
+  [BlockType.STONE, BlockType.SMOOTH_STONE],
+  [BlockType.SANDSTONE, BlockType.SANDSTONE_SMOOTH],
+  [BlockType.RED_SANDSTONE, BlockType.RED_SANDSTONE_SMOOTH],
+  [BlockType.STONE_BRICKS, BlockType.CRACKED_STONE_BRICKS],
+  [BlockType.CLAY, BlockType.TERRACOTTA],
+  [BlockType.QUARTZ_BLOCK, BlockType.SMOOTH_QUARTZ],
+  [BlockType.COBBLED_DEEPSLATE, BlockType.DEEPSLATE],
+  [BlockType.SPONGE_WET, BlockType.SPONGE],
+  // Holzkohle
+  [BlockType.OAK_LOG, BlockType.COAL],
+  [BlockType.BIRCH_LOG, BlockType.COAL],
+  [BlockType.SPRUCE_LOG, BlockType.COAL],
+  [BlockType.WOOD, BlockType.COAL],
 ]);
 
 /** Brenndauer pro Item in Sekunden (Kohle = 8 Items, Holz = 1,5 Items wie in Minecraft). */
