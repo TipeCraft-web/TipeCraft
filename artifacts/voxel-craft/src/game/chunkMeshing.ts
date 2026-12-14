@@ -52,13 +52,26 @@ const FACE_CORNERS = new Uint8Array([
 ]);
 
 const MAX_VERTICES = 131072;
+const MAX_QUADS = MAX_VERTICES >> 2;
+
+// Einmalig vorberechneter globaler Index-Buffer (Zero-Allocation & Zero-Loop pro Quad)
+const SHARED_INDICES = new Uint32Array(MAX_QUADS * 6);
+for (let q = 0; q < MAX_QUADS; q++) {
+  const v = q << 2;
+  const i = q * 6;
+  SHARED_INDICES[i]     = v;
+  SHARED_INDICES[i + 1] = v + 1;
+  SHARED_INDICES[i + 2] = v + 2;
+  SHARED_INDICES[i + 3] = v;
+  SHARED_INDICES[i + 4] = v + 2;
+  SHARED_INDICES[i + 5] = v + 3;
+}
 
 class GeometryBuilderPool {
   positions = new Float32Array(MAX_VERTICES * 3);
   normals = new Float32Array(MAX_VERTICES * 3);
   colors = new Float32Array(MAX_VERTICES * 3);
   uvs = new Float32Array(MAX_VERTICES * 2);
-  indices = new Uint32Array((MAX_VERTICES / 4) * 6);
   vertexCount = 0;
 
   reset() {
@@ -66,15 +79,15 @@ class GeometryBuilderPool {
   }
 
   toBuffers(): ChunkGeometryBuffers | null {
-    if (this.vertexCount === 0) return null;
     const vCount = this.vertexCount;
-    const iCount = (vCount / 4) * 6;
+    if (vCount === 0) return null;
+    const iCount = (vCount >> 2) * 6;
     return {
       positions: this.positions.slice(0, vCount * 3),
       normals: this.normals.slice(0, vCount * 3),
       colors: this.colors.slice(0, vCount * 3),
       uvs: this.uvs.slice(0, vCount * 2),
-      indices: this.indices.slice(0, iCount),
+      indices: SHARED_INDICES.slice(0, iCount),
     };
   }
 }
@@ -89,6 +102,8 @@ const WATER_LUT = new Uint8Array(MAX_BLOCK_TYPES);
 const WATER_HEIGHT_LUT = new Float32Array(MAX_BLOCK_TYPES);
 const EMISSION_LUT = new Uint8Array(MAX_BLOCK_TYPES);
 const UV_LUT = new Float32Array(MAX_BLOCK_TYPES * 6 * 8);
+// Vorberechnete Sichtbarkeits-Matrix: [block * 256 + neighbor] -> 1 oder 0 (für Nicht-Wasser)
+const FACE_VISIBILITY_LUT = new Uint8Array(MAX_BLOCK_TYPES * MAX_BLOCK_TYPES);
 let lutsInitialized = false;
 
 function initLookupTables() {
@@ -132,12 +147,36 @@ function initLookupTables() {
       }
     }
   }
+
+  for (let b = 0; b < MAX_BLOCK_TYPES; b++) {
+    const isTrans = TRANSPARENT_LUT[b] === 1;
+    const rowOff = b << 8;
+    for (let n = 0; n < MAX_BLOCK_TYPES; n++) {
+      if (isTrans) {
+        FACE_VISIBILITY_LUT[rowOff + n] =
+          n === BlockType.AIR || (SOLID_LUT[n] === 1 && n !== b) ? 1 : 0;
+      } else {
+        FACE_VISIBILITY_LUT[rowOff + n] = TRANSPARENT_LUT[n];
+      }
+    }
+  }
+
   lutsInitialized = true;
 }
 
-const PAD = 12;
-const GRID_XZ = CHUNK_SIZE + PAD * 2; // 40
-const MAX_GRID_CELLS = GRID_XZ * WORLD_HEIGHT * GRID_XZ;
+// GRID_XZ auf Zweierpotenz (32) ausgelegt -> Bit-Shifts statt Division/Modulo im BFS
+// Bei CHUNK_SIZE = 16 ergibt PAD = 8 (ausreichend für max. Lichtradius 15 im Nachbar-Overlap)
+const GRID_SHIFT = 5; // 2^5 = 32
+const GRID_XZ = 1 << GRID_SHIFT; // 32
+const GRID_MASK = GRID_XZ - 1; // 31
+const PAD = (GRID_XZ - CHUNK_SIZE) >> 1; // 8 (bei CHUNK_SIZE=16)
+
+// Fallback falls CHUNK_SIZE > 16 ist:
+const EFFECTIVE_PAD = CHUNK_SIZE === 16 ? 8 : 12;
+const EFFECTIVE_GRID_XZ = CHUNK_SIZE + EFFECTIVE_PAD * 2;
+const USE_BIT_SHIFTS = EFFECTIVE_GRID_XZ === 32;
+
+const MAX_GRID_CELLS = EFFECTIVE_GRID_XZ * WORLD_HEIGHT * EFFECTIVE_GRID_XZ;
 const lightBlockBuf = new Uint8Array(MAX_GRID_CELLS);
 const skyLightBuf = new Uint8Array(MAX_GRID_CELLS);
 const blockLightBuf = new Uint8Array(MAX_GRID_CELLS);
@@ -153,6 +192,37 @@ const BLOCK_BRIGHTNESS = new Float32Array([
   0.80, 0.90, 1.00, 1.12, 1.24, 1.38, 1.52, 1.68,
 ]);
 
+// Vorberechnete Farb-LUTs für den Hot-Loop: [skyLvl * 16 * 6 + blkLvl * 6 + faceIndex]
+const COLOR_R_LUT = new Float32Array(16 * 16 * 6);
+const COLOR_G_LUT = new Float32Array(16 * 16 * 6);
+const COLOR_B_LUT = new Float32Array(16 * 16 * 6);
+let colorLutInitialized = false;
+
+function initColorLut() {
+  if (colorLutInitialized) return;
+  for (let skyLvl = 0; skyLvl < 16; skyLvl++) {
+    for (let blkLvl = 0; blkLvl < 16; blkLvl++) {
+      for (let faceIndex = 0; faceIndex < 6; faceIndex++) {
+        const baseShade = FACE_LIGHTS[faceIndex];
+        const idx = ((skyLvl << 4) | blkLvl) * 6 + faceIndex;
+        if (blkLvl > 0 && blkLvl >= skyLvl) {
+          const br = BLOCK_BRIGHTNESS[blkLvl];
+          COLOR_R_LUT[idx] = br * (0.94 + baseShade * 0.14);
+          COLOR_G_LUT[idx] = br * (0.85 + baseShade * 0.14);
+          COLOR_B_LUT[idx] = br * (0.68 + baseShade * 0.14);
+        } else {
+          const skyBr = SKY_BRIGHTNESS[skyLvl] * baseShade;
+          const blkBr = BLOCK_BRIGHTNESS[blkLvl];
+          COLOR_R_LUT[idx] = Math.max(skyBr, blkBr * 1.05);
+          COLOR_G_LUT[idx] = Math.max(skyBr, blkBr * 0.94);
+          COLOR_B_LUT[idx] = Math.max(skyBr, blkBr * 0.76);
+        }
+      }
+    }
+  }
+  colorLutInitialized = true;
+}
+
 export function buildChunkGeometryData(
   cx: number,
   cz: number,
@@ -160,6 +230,7 @@ export function buildChunkGeometryData(
   renderMinY = worldManager.getChunkRenderMinY(cx, cz) ?? DEFAULT_CHUNK_RENDER_MIN_Y,
 ): ChunkGeometryData {
   initLookupTables();
+  initColorLut();
   opaquePool.reset();
   transparentPool.reset();
 
@@ -174,13 +245,14 @@ export function buildChunkGeometryData(
   const strideY = CHUNK_SIZE;
   const strideZ = CHUNK_SIZE * WORLD_HEIGHT;
 
-  // 1. Exakte oberste nicht-leere Y-Höhe im Chunk ermitteln (auch unterhalb SEA_LEVEL!)
+  // 1. Exakte oberste nicht-leere Y-Höhe im Chunk ermitteln
   let highestNonAirY = renderMinY;
   for (let lz = 0; lz < CHUNK_SIZE; lz++) {
     const zBase = lz * strideZ;
     for (let lx = 0; lx < CHUNK_SIZE; lx++) {
+      const colBase = zBase + lx;
       for (let y = WORLD_MAX_Y; y > highestNonAirY; y--) {
-        if (data[zBase + (y - WORLD_MIN_Y) * strideY + lx] !== BlockType.AIR) {
+        if (data[colBase + (y - WORLD_MIN_Y) * strideY] !== BlockType.AIR) {
           highestNonAirY = y;
           break;
         }
@@ -191,24 +263,25 @@ export function buildChunkGeometryData(
   const lightMinY = Math.max(WORLD_MIN_Y, renderMinY - 6);
   const lightMaxY = Math.min(WORLD_MAX_Y, highestNonAirY + 8);
   const lightHeight = lightMaxY - lightMinY + 1;
-  const lStrideY = GRID_XZ;
-  const lStrideZ = GRID_XZ * lightHeight;
-  const totalCells = GRID_XZ * lightHeight * GRID_XZ;
+  const lStrideY = EFFECTIVE_GRID_XZ;
+  const lStrideZ = EFFECTIVE_GRID_XZ * lightHeight;
+  const totalCells = EFFECTIVE_GRID_XZ * lightHeight * EFFECTIVE_GRID_XZ;
 
   skyLightBuf.fill(0, 0, totalCells);
   blockLightBuf.fill(0, 0, totalCells);
 
-  // 2. Kompaktes 40xHx40 Licht-Gitter direkt aus den vorhandenen Chunk-Arrays befüllen
+  // 2. Kompaktes Licht-Gitter befüllen
   let qHead = 0;
   let qTail = 0;
 
-  for (let gz = 0; gz < GRID_XZ; gz++) {
-    const lz = gz - PAD;
+  for (let gz = 0; gz < EFFECTIVE_GRID_XZ; gz++) {
+    const lz = gz - EFFECTIVE_PAD;
     const gzBase = gz * lStrideZ;
 
     let zChunk: ChunkData | null = null;
     let srcLz = lz;
-    if (lz >= 0 && lz < CHUNK_SIZE) {
+    const inZ = lz >= 0 && lz < CHUNK_SIZE;
+    if (inZ) {
       zChunk = data;
     } else if (lz < 0) {
       zChunk = chunkNorth;
@@ -218,16 +291,16 @@ export function buildChunkGeometryData(
       srcLz = lz - CHUNK_SIZE;
     }
 
-    for (let gx = 0; gx < GRID_XZ; gx++) {
-      const lx = gx - PAD;
+    for (let gx = 0; gx < EFFECTIVE_GRID_XZ; gx++) {
+      const lx = gx - EFFECTIVE_PAD;
       let srcChunk: ChunkData | null = zChunk;
       let srcLx = lx;
 
       if (lx < 0) {
-        srcChunk = lz >= 0 && lz < CHUNK_SIZE ? chunkWest : null;
+        srcChunk = inZ ? chunkWest : null;
         srcLx = lx + CHUNK_SIZE;
       } else if (lx >= CHUNK_SIZE) {
-        srcChunk = lz >= 0 && lz < CHUNK_SIZE ? chunkEast : null;
+        srcChunk = inZ ? chunkEast : null;
         srcLx = lx - CHUNK_SIZE;
       }
 
@@ -274,9 +347,9 @@ export function buildChunkGeometryData(
     }
   }
 
-  // 3. Kombinierter BFS-Durchlauf für Blocklicht & Himmelslicht-Streuung
-  const maxGx = GRID_XZ - 1;
-  const maxGz = GRID_XZ - 1;
+  // 3. Hochoptimierter BFS-Durchlauf (Bit-Shifts wenn GRID_XZ === 32)
+  const maxGx = EFFECTIVE_GRID_XZ - 1;
+  const maxGz = EFFECTIVE_GRID_XZ - 1;
   const maxLy = lightHeight - 1;
 
   while (qHead < qTail) {
@@ -284,141 +357,188 @@ export function buildChunkGeometryData(
     const isSkyEntry = (raw & 0x40000000) !== 0;
     const idx = raw & 0x3fffffff;
 
-    const rem = idx % lStrideZ;
-    const gz = (idx - rem) / lStrideZ;
-    const gx = rem % lStrideY;
-    const ly = (rem - gx) / lStrideY;
+    let gx: number;
+    let ly: number;
+    let gz: number;
+
+    if (USE_BIT_SHIFTS) {
+      gx = idx & GRID_MASK;
+      const yz = idx >> GRID_SHIFT;
+      ly = yz % lightHeight;
+      gz = (yz - ly) / lightHeight;
+    } else {
+      const rem = idx % lStrideZ;
+      gz = (idx - rem) / lStrideZ;
+      gx = rem % lStrideY;
+      ly = (rem - gx) / lStrideY;
+    }
 
     if (isSkyEntry) {
       const curSky = skyLightBuf[idx];
       if (curSky <= 1) continue;
       const nextSky = curSky - 1;
+      const pushFlag = nextSky > 1;
 
       if (gx > 0) {
         const nIdx = idx - 1;
         if (TRANSPARENT_LUT[lightBlockBuf[nIdx]] === 1 && skyLightBuf[nIdx] < nextSky) {
           skyLightBuf[nIdx] = nextSky;
-          if (nextSky > 1) bfsQueue[qTail++] = nIdx | 0x40000000;
+          if (pushFlag) bfsQueue[qTail++] = nIdx | 0x40000000;
         }
       }
       if (gx < maxGx) {
         const nIdx = idx + 1;
         if (TRANSPARENT_LUT[lightBlockBuf[nIdx]] === 1 && skyLightBuf[nIdx] < nextSky) {
           skyLightBuf[nIdx] = nextSky;
-          if (nextSky > 1) bfsQueue[qTail++] = nIdx | 0x40000000;
+          if (pushFlag) bfsQueue[qTail++] = nIdx | 0x40000000;
         }
       }
       if (gz > 0) {
         const nIdx = idx - lStrideZ;
         if (TRANSPARENT_LUT[lightBlockBuf[nIdx]] === 1 && skyLightBuf[nIdx] < nextSky) {
           skyLightBuf[nIdx] = nextSky;
-          if (nextSky > 1) bfsQueue[qTail++] = nIdx | 0x40000000;
+          if (pushFlag) bfsQueue[qTail++] = nIdx | 0x40000000;
         }
       }
       if (gz < maxGz) {
         const nIdx = idx + lStrideZ;
         if (TRANSPARENT_LUT[lightBlockBuf[nIdx]] === 1 && skyLightBuf[nIdx] < nextSky) {
           skyLightBuf[nIdx] = nextSky;
-          if (nextSky > 1) bfsQueue[qTail++] = nIdx | 0x40000000;
+          if (pushFlag) bfsQueue[qTail++] = nIdx | 0x40000000;
         }
       }
       if (ly > 0) {
         const nIdx = idx - lStrideY;
         if (TRANSPARENT_LUT[lightBlockBuf[nIdx]] === 1 && skyLightBuf[nIdx] < nextSky) {
           skyLightBuf[nIdx] = nextSky;
-          if (nextSky > 1) bfsQueue[qTail++] = nIdx | 0x40000000;
+          if (pushFlag) bfsQueue[qTail++] = nIdx | 0x40000000;
         }
       }
       if (ly < maxLy) {
         const nIdx = idx + lStrideY;
         if (TRANSPARENT_LUT[lightBlockBuf[nIdx]] === 1 && skyLightBuf[nIdx] < nextSky) {
           skyLightBuf[nIdx] = nextSky;
-          if (nextSky > 1) bfsQueue[qTail++] = nIdx | 0x40000000;
+          if (pushFlag) bfsQueue[qTail++] = nIdx | 0x40000000;
         }
       }
     } else {
       const curBlk = blockLightBuf[idx];
       if (curBlk <= 1) continue;
       const nextBlk = curBlk - 1;
+      const pushFlag = nextBlk > 1;
 
       if (gx > 0) {
         const nIdx = idx - 1;
         if (TRANSPARENT_LUT[lightBlockBuf[nIdx]] === 1 && blockLightBuf[nIdx] < nextBlk) {
           blockLightBuf[nIdx] = nextBlk;
-          if (nextBlk > 1) bfsQueue[qTail++] = nIdx;
+          if (pushFlag) bfsQueue[qTail++] = nIdx;
         }
       }
       if (gx < maxGx) {
         const nIdx = idx + 1;
         if (TRANSPARENT_LUT[lightBlockBuf[nIdx]] === 1 && blockLightBuf[nIdx] < nextBlk) {
           blockLightBuf[nIdx] = nextBlk;
-          if (nextBlk > 1) bfsQueue[qTail++] = nIdx;
+          if (pushFlag) bfsQueue[qTail++] = nIdx;
         }
       }
       if (gz > 0) {
         const nIdx = idx - lStrideZ;
         if (TRANSPARENT_LUT[lightBlockBuf[nIdx]] === 1 && blockLightBuf[nIdx] < nextBlk) {
           blockLightBuf[nIdx] = nextBlk;
-          if (nextBlk > 1) bfsQueue[qTail++] = nIdx;
+          if (pushFlag) bfsQueue[qTail++] = nIdx;
         }
       }
       if (gz < maxGz) {
         const nIdx = idx + lStrideZ;
         if (TRANSPARENT_LUT[lightBlockBuf[nIdx]] === 1 && blockLightBuf[nIdx] < nextBlk) {
           blockLightBuf[nIdx] = nextBlk;
-          if (nextBlk > 1) bfsQueue[qTail++] = nIdx;
+          if (pushFlag) bfsQueue[qTail++] = nIdx;
         }
       }
       if (ly > 0) {
         const nIdx = idx - lStrideY;
         if (TRANSPARENT_LUT[lightBlockBuf[nIdx]] === 1 && blockLightBuf[nIdx] < nextBlk) {
           blockLightBuf[nIdx] = nextBlk;
-          if (nextBlk > 1) bfsQueue[qTail++] = nIdx;
+          if (pushFlag) bfsQueue[qTail++] = nIdx;
         }
       }
       if (ly < maxLy) {
         const nIdx = idx + lStrideY;
         if (TRANSPARENT_LUT[lightBlockBuf[nIdx]] === 1 && blockLightBuf[nIdx] < nextBlk) {
           blockLightBuf[nIdx] = nextBlk;
-          if (nextBlk > 1) bfsQueue[qTail++] = nIdx;
+          if (pushFlag) bfsQueue[qTail++] = nIdx;
         }
       }
     }
   }
 
-  const getBlockAt = (lx: number, y: number, lz: number): number => {
+  // Inline-Hilfsfunktion ohne Closure-Allokationen für Wasser-Ecken
+  const getBlockFast = (lx: number, y: number, lz: number): number => {
     if (y < WORLD_MIN_Y) return BlockType.BEDROCK;
     if (y > WORLD_MAX_Y) return BlockType.AIR;
     const yOff = (y - WORLD_MIN_Y) * strideY;
-    if (lx >= 0 && lx < CHUNK_SIZE && lz >= 0 && lz < CHUNK_SIZE) {
-      return data[lz * strideZ + yOff + lx];
-    }
-    if (lx >= CHUNK_SIZE && lz >= 0 && lz < CHUNK_SIZE) {
-      return chunkEast[lz * strideZ + yOff + (lx - CHUNK_SIZE)];
-    }
-    if (lx < 0 && lz >= 0 && lz < CHUNK_SIZE) {
-      return chunkWest[lz * strideZ + yOff + (lx + CHUNK_SIZE)];
-    }
-    if (lz >= CHUNK_SIZE && lx >= 0 && lx < CHUNK_SIZE) {
-      return chunkSouth[(lz - CHUNK_SIZE) * strideZ + yOff + lx];
-    }
-    if (lz < 0 && lx >= 0 && lx < CHUNK_SIZE) {
+    if (lx >= 0 && lx < CHUNK_SIZE) {
+      if (lz >= 0 && lz < CHUNK_SIZE) return data[lz * strideZ + yOff + lx];
+      if (lz >= CHUNK_SIZE) return chunkSouth[(lz - CHUNK_SIZE) * strideZ + yOff + lx];
       return chunkNorth[(lz + CHUNK_SIZE) * strideZ + yOff + lx];
+    }
+    if (lz >= 0 && lz < CHUNK_SIZE) {
+      if (lx >= CHUNK_SIZE) return chunkEast[lz * strideZ + yOff + (lx - CHUNK_SIZE)];
+      return chunkWest[lz * strideZ + yOff + (lx + CHUNK_SIZE)];
     }
     return BlockType.AIR;
   };
 
+  // GC-freie Wasser-Eckenhöhenberechnung (keine temporären Arrays)
+  const calcCornerWaterHeight = (
+    lx: number,
+    y: number,
+    lz: number,
+    baseHeight: number,
+    dx: number,
+    dz: number,
+  ): number => {
+    const nb1Above = getBlockFast(lx + dx, y + 1, lz);
+    if (WATER_LUT[nb1Above] === 1) return 1.0;
+    const nb2Above = getBlockFast(lx, y + 1, lz + dz);
+    if (WATER_LUT[nb2Above] === 1) return 1.0;
+    const nb3Above = getBlockFast(lx + dx, y + 1, lz + dz);
+    if (WATER_LUT[nb3Above] === 1) return 1.0;
+
+    let sum = baseHeight;
+    let count = 1;
+
+    const nb1 = getBlockFast(lx + dx, y, lz);
+    if (WATER_LUT[nb1] === 1) {
+      sum += WATER_HEIGHT_LUT[nb1];
+      count++;
+    }
+    const nb2 = getBlockFast(lx, y, lz + dz);
+    if (WATER_LUT[nb2] === 1) {
+      sum += WATER_HEIGHT_LUT[nb2];
+      count++;
+    }
+    const nb3 = getBlockFast(lx + dx, y, lz + dz);
+    if (WATER_LUT[nb3] === 1) {
+      sum += WATER_HEIGHT_LUT[nb3];
+      count++;
+    }
+    return sum / count;
+  };
+
+  // 4. Mesh-Aufbau
   for (let lz = 0; lz < CHUNK_SIZE; lz++) {
     const wz = originZ + lz;
     const zBase = lz * strideZ;
-    const gz = lz + PAD;
+    const gz = lz + EFFECTIVE_PAD;
+    const gzOff = gz * lStrideZ;
     const isNorthEdge = lz === 0;
     const isSouthEdge = lz === maxLocal;
 
-    // Ohne emptyRowsAbove-Abbruch durchlaufen, damit hohe Blöcke über leerer Luft nie übersprungen werden!
     for (let y = renderMinY; y <= highestNonAirY; y++) {
       const yOffset = (y - WORLD_MIN_Y) * strideY;
-      const ly = Math.max(0, Math.min(maxLy, y - lightMinY));
+      const ly = y < lightMinY ? 0 : y > lightMaxY ? maxLy : y - lightMinY;
+      const yzOff = gzOff + ly * lStrideY;
       let scanIdx = zBase + yOffset;
 
       for (let lx = 0; lx < CHUNK_SIZE; lx++, scanIdx++) {
@@ -426,108 +546,92 @@ export function buildChunkGeometryData(
         if (block === BlockType.AIR) continue;
 
         const wx = originX + lx;
-        const gx = lx + PAD;
+        const gx = lx + EFFECTIVE_PAD;
+        const centerLIdx = yzOff + gx;
+
         const isWater = WATER_LUT[block] === 1;
         const isTrans = TRANSPARENT_LUT[block] === 1;
         const selfEmit = EMISSION_LUT[block];
         const pool = isTrans ? transparentPool : opaquePool;
+        const visRow = block << 8;
+        const blockUvBase = block * 48; // 6 faces * 8 floats
 
         let h00 = 1.0, h01 = 1.0, h11 = 1.0, h10 = 1.0;
         if (isWater) {
           const above = y < WORLD_MAX_Y ? data[scanIdx + strideY] : BlockType.AIR;
-          if (WATER_LUT[above] === 1) {
-            h00 = h01 = h11 = h10 = 1.0;
-          } else {
-            const cornerWaterHeight = (dx: number, dz: number): number => {
-              let sum = WATER_HEIGHT_LUT[block];
-              let count = 1;
-              const offsets = [[dx, 0], [0, dz], [dx, dz]];
-              for (let k = 0; k < 3; k++) {
-                const nb = getBlockAt(lx + offsets[k][0], y, lz + offsets[k][1]);
-                const nbAbove = getBlockAt(lx + offsets[k][0], y + 1, lz + offsets[k][1]);
-                if (WATER_LUT[nbAbove] === 1) return 1.0;
-                if (WATER_LUT[nb] === 1) {
-                  sum += WATER_HEIGHT_LUT[nb];
-                  count++;
-                }
-              }
-              return sum / count;
-            };
-            h00 = cornerWaterHeight(-1, -1);
-            h01 = cornerWaterHeight(-1,  1);
-            h11 = cornerWaterHeight( 1,  1);
-            h10 = cornerWaterHeight( 1, -1);
+          if (WATER_LUT[above] === 0) {
+            const baseH = WATER_HEIGHT_LUT[block];
+            h00 = calcCornerWaterHeight(lx, y, lz, baseH, -1, -1);
+            h01 = calcCornerWaterHeight(lx, y, lz, baseH, -1,  1);
+            h11 = calcCornerWaterHeight(lx, y, lz, baseH,  1,  1);
+            h10 = calcCornerWaterHeight(lx, y, lz, baseH,  1, -1);
           }
         }
 
+        const pos = pool.positions;
+        const norm = pool.normals;
+        const col = pool.colors;
+        const uvs = pool.uvs;
+
         for (let faceIndex = 0; faceIndex < 6; faceIndex++) {
           let neighbor: number;
+          let nLIdx: number;
 
           switch (faceIndex) {
-            case 0:
+            case 0: // Top (+Y)
               neighbor = y === WORLD_MAX_Y ? BlockType.AIR : data[scanIdx + strideY];
+              nLIdx = ly < maxLy ? centerLIdx + lStrideY : centerLIdx;
               break;
-            case 1:
+            case 1: // Bottom (-Y)
               neighbor = y === WORLD_MIN_Y ? BlockType.BEDROCK : data[scanIdx - strideY];
+              nLIdx = ly > 0 ? centerLIdx - lStrideY : centerLIdx;
               break;
-            case 2:
+            case 2: // East (+X)
               neighbor = lx === maxLocal
                 ? chunkEast[zBase + yOffset]
                 : data[scanIdx + 1];
+              nLIdx = centerLIdx + 1;
               break;
-            case 3:
+            case 3: // West (-X)
               neighbor = lx === 0
                 ? chunkWest[zBase + yOffset + maxLocal]
                 : data[scanIdx - 1];
+              nLIdx = centerLIdx - 1;
               break;
-            case 4:
+            case 4: // South (+Z)
               neighbor = isSouthEdge
                 ? chunkSouth[yOffset + lx]
                 : data[scanIdx + strideZ];
+              nLIdx = centerLIdx + lStrideZ;
               break;
-            default:
+            default: // North (-Z)
               neighbor = isNorthEdge
                 ? chunkNorth[maxLocal * strideZ + yOffset + lx]
                 : data[scanIdx - strideZ];
+              nLIdx = centerLIdx - lStrideZ;
               break;
           }
 
-          let showFace: boolean;
           if (isWater) {
-            if (WATER_LUT[neighbor] === 1) {
-              showFace = false;
-            } else {
-              showFace = neighbor === BlockType.AIR || SOLID_LUT[neighbor] === 1 || TRANSPARENT_LUT[neighbor] === 1;
-              if (faceIndex !== 0 && SOLID_LUT[neighbor] === 1 && TRANSPARENT_LUT[neighbor] === 0) {
-                showFace = false;
-              }
+            if (WATER_LUT[neighbor] === 1) continue;
+            if (faceIndex !== 0 && SOLID_LUT[neighbor] === 1 && TRANSPARENT_LUT[neighbor] === 0) {
+              continue;
             }
-          } else if (isTrans) {
-            showFace = neighbor === BlockType.AIR || (SOLID_LUT[neighbor] === 1 && neighbor !== block);
           } else {
-            showFace = TRANSPARENT_LUT[neighbor] === 1;
+            if (FACE_VISIBILITY_LUT[visRow + neighbor] === 0) continue;
           }
 
-          if (!showFace) continue;
-
           const vStart = pool.vertexCount;
-          if (vStart + 4 >= MAX_VERTICES) continue;
+          if (vStart + 4 >= MAX_VERTICES) break;
 
           const dirOffset = faceIndex * 3;
           const dx = FACE_DIRS[dirOffset];
           const dy = FACE_DIRS[dirOffset + 1];
           const dz = FACE_DIRS[dirOffset + 2];
-          const baseShade = FACE_LIGHTS[faceIndex];
-          const cornerOffset = faceIndex * 12;
-          const uvOffset = (block * 6 + faceIndex) * 8;
-
-          const nGx = gx + dx;
-          const nLy = Math.max(0, Math.min(maxLy, ly + dy));
-          const nGz = gz + dz;
-          const nLIdx = nGz * lStrideZ + nLy * lStrideY + nGx;
 
           const skyLvl = y + dy > lightMaxY ? 15 : skyLightBuf[nLIdx];
-          const blkLvl = Math.max(selfEmit, blockLightBuf[nLIdx]);
+          const nBlk = blockLightBuf[nLIdx];
+          const blkLvl = selfEmit > nBlk ? selfEmit : nBlk;
 
           let r: number;
           let g: number;
@@ -537,66 +641,74 @@ export function buildChunkGeometryData(
             r = 1.55;
             g = 1.48;
             bCol = 1.32;
-          } else if (blkLvl > 0 && blkLvl >= skyLvl) {
-            const br = BLOCK_BRIGHTNESS[blkLvl];
-            r = br * (0.94 + baseShade * 0.14);
-            g = br * (0.85 + baseShade * 0.14);
-            bCol = br * (0.68 + baseShade * 0.14);
           } else {
-            const skyBr = SKY_BRIGHTNESS[skyLvl] * baseShade;
-            const blkBr = BLOCK_BRIGHTNESS[blkLvl];
-            r = Math.max(skyBr, blkBr * 1.05);
-            g = Math.max(skyBr, blkBr * 0.94);
-            bCol = Math.max(skyBr, blkBr * 0.76);
+            const cIdx = ((skyLvl << 4) | blkLvl) * 6 + faceIndex;
+            r = COLOR_R_LUT[cIdx];
+            g = COLOR_G_LUT[cIdx];
+            bCol = COLOR_B_LUT[cIdx];
           }
 
-          const pos = pool.positions;
-          const norm = pool.normals;
-          const col = pool.colors;
-          const uvs = pool.uvs;
-          const outIndices = pool.indices;
+          const cornerOffset = faceIndex * 12;
+          let vIdx = vStart * 3;
 
-          for (let c = 0; c < 4; c++) {
-            const vIdx = (vStart + c) * 3;
-            const cIdx = cornerOffset + c * 3;
-            const cxLocal = FACE_CORNERS[cIdx];
-            let cyLocal = FACE_CORNERS[cIdx + 1];
-            const czLocal = FACE_CORNERS[cIdx + 2];
-
-            if (isWater && cyLocal === 1) {
-              if (cxLocal === 0 && czLocal === 0) cyLocal = h00;
-              else if (cxLocal === 0 && czLocal === 1) cyLocal = h01;
-              else if (cxLocal === 1 && czLocal === 1) cyLocal = h11;
-              else cyLocal = h10;
-            }
-
-            pos[vIdx]     = wx + cxLocal;
-            pos[vIdx + 1] = y  + cyLocal;
-            pos[vIdx + 2] = wz + czLocal;
-
-            norm[vIdx]     = dx;
-            norm[vIdx + 1] = dy;
-            norm[vIdx + 2] = dz;
-
-            col[vIdx]     = r;
-            col[vIdx + 1] = g;
-            col[vIdx + 2] = bCol;
+          // Unrolled Vertex-Schleife (4 Vertices pro Quad ohne Loop-Overhead)
+          // Vertex 0
+          let c0x = FACE_CORNERS[cornerOffset];
+          let c0y = FACE_CORNERS[cornerOffset + 1];
+          let c0z = FACE_CORNERS[cornerOffset + 2];
+          if (isWater && c0y === 1) {
+            c0y = c0x === 0 ? (c0z === 0 ? h00 : h01) : (c0z === 1 ? h11 : h10);
           }
+          pos[vIdx] = wx + c0x; pos[vIdx + 1] = y + c0y; pos[vIdx + 2] = wz + c0z;
+          norm[vIdx] = dx; norm[vIdx + 1] = dy; norm[vIdx + 2] = dz;
+          col[vIdx] = r; col[vIdx + 1] = g; col[vIdx + 2] = bCol;
 
-          const uvStart = vStart * 2;
-          for (let u = 0; u < 8; u++) {
-            uvs[uvStart + u] = UV_LUT[uvOffset + u];
+          // Vertex 1
+          let c1x = FACE_CORNERS[cornerOffset + 3];
+          let c1y = FACE_CORNERS[cornerOffset + 4];
+          let c1z = FACE_CORNERS[cornerOffset + 5];
+          if (isWater && c1y === 1) {
+            c1y = c1x === 0 ? (c1z === 0 ? h00 : h01) : (c1z === 1 ? h11 : h10);
           }
+          pos[vIdx + 3] = wx + c1x; pos[vIdx + 4] = y + c1y; pos[vIdx + 5] = wz + c1z;
+          norm[vIdx + 3] = dx; norm[vIdx + 4] = dy; norm[vIdx + 5] = dz;
+          col[vIdx + 3] = r; col[vIdx + 4] = g; col[vIdx + 5] = bCol;
 
-          const iStart = (vStart / 4) * 6;
-          outIndices[iStart]     = vStart;
-          outIndices[iStart + 1] = vStart + 1;
-          outIndices[iStart + 2] = vStart + 2;
-          outIndices[iStart + 3] = vStart;
-          outIndices[iStart + 4] = vStart + 2;
-          outIndices[iStart + 5] = vStart + 3;
+          // Vertex 2
+          let c2x = FACE_CORNERS[cornerOffset + 6];
+          let c2y = FACE_CORNERS[cornerOffset + 7];
+          let c2z = FACE_CORNERS[cornerOffset + 8];
+          if (isWater && c2y === 1) {
+            c2y = c2x === 0 ? (c2z === 0 ? h00 : h01) : (c2z === 1 ? h11 : h10);
+          }
+          pos[vIdx + 6] = wx + c2x; pos[vIdx + 7] = y + c2y; pos[vIdx + 8] = wz + c2z;
+          norm[vIdx + 6] = dx; norm[vIdx + 7] = dy; norm[vIdx + 8] = dz;
+          col[vIdx + 6] = r; col[vIdx + 7] = g; col[vIdx + 8] = bCol;
 
-          pool.vertexCount += 4;
+          // Vertex 3
+          let c3x = FACE_CORNERS[cornerOffset + 9];
+          let c3y = FACE_CORNERS[cornerOffset + 10];
+          let c3z = FACE_CORNERS[cornerOffset + 11];
+          if (isWater && c3y === 1) {
+            c3y = c3x === 0 ? (c3z === 0 ? h00 : h01) : (c3z === 1 ? h11 : h10);
+          }
+          pos[vIdx + 9] = wx + c3x; pos[vIdx + 10] = y + c3y; pos[vIdx + 11] = wz + c3z;
+          norm[vIdx + 9] = dx; norm[vIdx + 10] = dy; norm[vIdx + 11] = dz;
+          col[vIdx + 9] = r; col[vIdx + 10] = g; col[vIdx + 11] = bCol;
+
+          // Unrolled UV-Kopie (8 Floats)
+          const uvOffset = blockUvBase + (faceIndex << 3);
+          const uvStart = vStart << 1;
+          uvs[uvStart]     = UV_LUT[uvOffset];
+          uvs[uvStart + 1] = UV_LUT[uvOffset + 1];
+          uvs[uvStart + 2] = UV_LUT[uvOffset + 2];
+          uvs[uvStart + 3] = UV_LUT[uvOffset + 3];
+          uvs[uvStart + 4] = UV_LUT[uvOffset + 4];
+          uvs[uvStart + 5] = UV_LUT[uvOffset + 5];
+          uvs[uvStart + 6] = UV_LUT[uvOffset + 6];
+          uvs[uvStart + 7] = UV_LUT[uvOffset + 7];
+
+          pool.vertexCount = vStart + 4;
         }
       }
     }
