@@ -194,6 +194,22 @@ export default function ContainerScreen({
 
   return (
     <Backdrop onClose={() => { if (!stateRef.current.cursor) onClose(); }}>
+      <div
+        role="button"
+        aria-label="Schließen"
+        data-touch-btn="1"
+        data-no-look="1"
+        onPointerDown={e => { e.preventDefault(); e.stopPropagation(); onClose(); }}
+        onClick={e => e.stopPropagation()}
+        style={{
+          position: 'fixed', top: 'max(10px, env(safe-area-inset-top))', left: 'max(10px, env(safe-area-inset-left))',
+          width: 46, height: 46, zIndex: 95, display: 'flex', alignItems: 'center', justifyContent: 'center',
+          background: '#c0392b', color: '#fff', fontFamily: UI_FONT, fontWeight: 700, fontSize: 28, lineHeight: 1,
+          borderTop: '3px solid #ff8a7a', borderLeft: '3px solid #ff8a7a',
+          borderBottom: '3px solid #6b1d14', borderRight: '3px solid #6b1d14',
+          outline: '2px solid #000', cursor: 'pointer', userSelect: 'none', touchAction: 'none',
+        }}
+      >✕</div>
       <section data-no-look="1" onClick={e => e.stopPropagation()} style={panelStyle}>
         {title && <Label>{title}</Label>}
         {children({ groups: state.groups, cursor: state.cursor, slot, update, rightMode })}

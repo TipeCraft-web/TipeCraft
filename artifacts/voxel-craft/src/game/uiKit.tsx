@@ -1,4 +1,4 @@
-import type { CSSProperties, ReactNode } from 'react';
+import { useRef, type CSSProperties, type ReactNode } from 'react';
 import { BlockType, BLOCK_COLORS, isItemOnly } from './blocks';
 import { blockTextureUrl } from './textures';
 import { getToolIconStyle } from './itemIcons';
@@ -53,7 +53,7 @@ export function Backdrop({ onClose, children }: { onClose: () => void; children:
       onContextMenu={e => e.preventDefault()}
       style={{
         position: 'fixed', inset: 0, zIndex: 75, display: 'flex', alignItems: 'center',
-        justifyContent: 'center', background: 'rgba(0,0,0,0.72)', touchAction: 'none',
+        justifyContent: 'center', background: 'rgba(0,0,0,0.72)', touchAction: 'manipulation',
       }}
     >
       {children}
@@ -76,6 +76,31 @@ export function ItemView({ stack, size = 30 }: { stack: InventorySlot; size?: nu
   );
 }
 
+/** Tippen vs. Scrollen: löst nur aus, wenn sich der Finger/die Maus kaum bewegt hat. */
+export function useTap(
+  action: (info: { button: 0 | 2; shift: boolean }) => void,
+): Pick<React.HTMLAttributes<HTMLElement>, 'onPointerDown' | 'onPointerUp' | 'onPointerCancel' | 'onPointerLeave'> {
+  const start = useRef<{ x: number; y: number; button: 0 | 2; shift: boolean } | null>(null);
+  return {
+    onPointerDown: e => {
+      e.stopPropagation();
+      start.current = { x: e.clientX, y: e.clientY, button: e.button === 2 ? 2 : 0, shift: e.shiftKey };
+    },
+    onPointerUp: e => {
+      const s = start.current;
+      start.current = null;
+      if (s && Math.hypot(e.clientX - s.x, e.clientY - s.y) < 10) action({ button: s.button, shift: s.shift });
+    },
+    onPointerCancel: () => { start.current = null; },
+    onPointerLeave: () => { start.current = null; },
+  };
+}
+
+export const scrollAreaProps = {
+  onWheel: (e: React.WheelEvent) => e.stopPropagation(),
+  style: { overflowY: 'auto', touchAction: 'pan-y', overscrollBehavior: 'contain' } as CSSProperties,
+};
+
 export interface SlotBoxProps {
   stack: InventorySlot;
   onPointerDown?: (e: React.PointerEvent) => void;
@@ -85,19 +110,23 @@ export interface SlotBoxProps {
   selected?: boolean;
   big?: boolean;
   ghost?: ReactNode;
+  /** für scrollbare Listen (Palette): Tippen löst aus, Wischen scrollt */
+  onActivate?: (info: { button: 0 | 2; shift: boolean }) => void;
 }
 
 export function SlotBox({
-  stack, onPointerDown, onPointerEnter, onPointerLeave, highlight, selected, big, ghost,
+  stack, onPointerDown, onPointerEnter, onPointerLeave, highlight, selected, big, ghost, onActivate,
 }: SlotBoxProps) {
   const size = big ? 56 : SLOT_SIZE;
+  const tap = useTap(info => onActivate?.(info));
+  const scrollable = Boolean(onActivate);
   return (
     <div
       role="button"
       data-touch-btn="1"
-      onPointerDown={onPointerDown}
+      {...(scrollable ? tap : { onPointerDown })}
       onPointerEnter={onPointerEnter}
-      onPointerLeave={onPointerLeave}
+      {...(scrollable ? {} : { onPointerLeave })}
       onContextMenu={e => e.preventDefault()}
       style={{
         width: size, height: size, boxSizing: 'border-box', flexShrink: 0, position: 'relative',
@@ -106,7 +135,7 @@ export function SlotBox({
         borderBottom: '2px solid #fff', borderRight: '2px solid #fff',
         outline: selected ? '3px solid #fff' : 'none', outlineOffset: -3,
         display: 'flex', alignItems: 'center', justifyContent: 'center',
-        cursor: 'pointer', userSelect: 'none', WebkitUserSelect: 'none', touchAction: 'none',
+        cursor: 'pointer', userSelect: 'none', WebkitUserSelect: 'none', touchAction: scrollable ? 'pan-y' : 'none',
       }}
     >
       {stack ? <ItemView stack={stack} size={big ? 38 : 30} /> : ghost}

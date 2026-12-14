@@ -8,7 +8,7 @@ import { RecipeBook, craftingParts, fillRecipe } from './craftingUi';
 import {
   getArmorSlot, getMaxStackSize, type ArmorSlots, type InventorySlot,
 } from './inventoryModel';
-import { SlotBox, Label, Row, blockSwatch, insetStyle, UI_FONT } from './uiKit';
+import { SlotBox, Label, Row, blockSwatch, insetStyle, scrollAreaProps, UI_FONT } from './uiKit';
 
 export { blockSwatch } from './uiKit';
 
@@ -154,13 +154,13 @@ function CreativePalette({ api }: { api: ScreenApi }) {
           >{c.label}</div>
         ))}
       </div>
-      <div style={{ ...insetStyle, height: 5 * 44, overflowY: 'auto' }}>
+      <div onWheel={scrollAreaProps.onWheel} style={{ ...insetStyle, ...scrollAreaProps.style, height: 5 * 44 }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', width: 9 * 44 }}>
           {items.map(type => (
             <SlotBox
               key={type}
               stack={{ type, count: 1 }}
-              onPointerDown={e => { e.preventDefault(); e.stopPropagation(); pick(type, e.button === 2 ? 2 : 0, e.shiftKey); }}
+              onActivate={({ button, shift }) => pick(type, button, shift)}
             />
           ))}
         </div>

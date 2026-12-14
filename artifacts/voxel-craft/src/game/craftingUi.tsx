@@ -8,7 +8,7 @@ import {
   INV_ALL, insertStack, type ContainerState, type GroupDef, type Groups, type Rules,
 } from './containerEngine';
 import { countInventory, type InventorySlot } from './inventoryModel';
-import { blockSwatch, insetStyle, UI_FONT } from './uiKit';
+import { blockSwatch, insetStyle, scrollAreaProps, useTap, UI_FONT } from './uiKit';
 
 /** Gruppen-Regeln für ein Crafting-Gitter ('craft') mit Ergebnis-Slot ('craftOut'). */
 export function craftingParts(): {
@@ -64,6 +64,34 @@ export function fillRecipe(
 
 const names = (types: readonly BlockType[]) =>
   types.length > 3 ? `${BLOCK_NAMES[types[0]] ?? '?'} (o. ä.)` : types.map(t => BLOCK_NAMES[t] ?? '?').join(' / ');
+
+function RecipeTile({
+  recipe, ok, onPick, onHover,
+}: { recipe: Recipe; ok: boolean; onPick: (r: Recipe) => void; onHover: (r: Recipe | null) => void }) {
+  const tap = useTap(() => { if (ok) onPick(recipe); });
+  return (
+    <div
+      role="button"
+      data-touch-btn="1"
+      {...tap}
+      onPointerEnter={() => onHover(recipe)}
+      onPointerOut={() => onHover(null)}
+      style={{
+        width: 38, height: 38, boxSizing: 'border-box', position: 'relative',
+        display: 'flex', alignItems: 'center', justifyContent: 'center',
+        background: ok ? '#b5b5b5' : '#6f6f6f', cursor: ok ? 'pointer' : 'default',
+        borderTop: '2px solid #fff', borderLeft: '2px solid #fff',
+        borderBottom: '2px solid #373737', borderRight: '2px solid #373737',
+        opacity: ok ? 1 : 0.55, userSelect: 'none', touchAction: 'pan-y',
+      }}
+    >
+      <div style={blockSwatch(recipe.result, 26)} />
+      {recipe.count > 1 && (
+        <span style={{ position: 'absolute', right: 1, bottom: -1, fontSize: 10, fontWeight: 700, color: '#fff', textShadow: '1px 1px 0 #333' }}>{recipe.count}</span>
+      )}
+    </div>
+  );
+}
 
 export function RecipeBook({
   gridSize, inv, onPick,
@@ -122,30 +150,10 @@ export function RecipeBook({
         <input type="checkbox" checked={onlyCraftable} onChange={e => setOnlyCraftable(e.target.checked)} />
         Nur herstellbare
       </label>
-      <div style={{ ...insetStyle, padding: 4, height: 198, overflowY: 'auto' }}>
+      <div onWheel={scrollAreaProps.onWheel} style={{ ...insetStyle, ...scrollAreaProps.style, padding: 4, height: 198 }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 2 }}>
           {list.map(({ r, ok }) => (
-            <div
-              key={r.id}
-              role="button"
-              data-touch-btn="1"
-              onPointerDown={e => { e.preventDefault(); e.stopPropagation(); if (ok) onPick(r); }}
-              onPointerEnter={() => setHovered(r)}
-              onPointerLeave={() => setHovered(h => (h === r ? null : h))}
-              style={{
-                width: 38, height: 38, boxSizing: 'border-box', position: 'relative',
-                display: 'flex', alignItems: 'center', justifyContent: 'center',
-                background: ok ? '#b5b5b5' : '#6f6f6f', cursor: ok ? 'pointer' : 'default',
-                borderTop: '2px solid #fff', borderLeft: '2px solid #fff',
-                borderBottom: '2px solid #373737', borderRight: '2px solid #373737',
-                opacity: ok ? 1 : 0.55, userSelect: 'none', touchAction: 'none',
-              }}
-            >
-              <div style={blockSwatch(r.result, 26)} />
-              {r.count > 1 && (
-                <span style={{ position: 'absolute', right: 1, bottom: -1, fontSize: 10, fontWeight: 700, color: '#fff', textShadow: '1px 1px 0 #333' }}>{r.count}</span>
-              )}
-            </div>
+            <RecipeTile key={r.id} recipe={r} ok={ok} onPick={onPick} onHover={setHovered} />
           ))}
           {list.length === 0 && <div style={{ fontSize: 12, padding: 6 }}>Keine Rezepte gefunden.</div>}
         </div>
