@@ -1,4 +1,3 @@
-
 import {
   BlockType,
   getBlockLightEmission,
@@ -23,7 +22,7 @@ export interface ChunkGeometryBuffers {
   normals: Float32Array;
   colors: Float32Array;
   uvs: Float32Array;
-  indices: Uint32Array;
+  indices: Uint16Array;
 }
 
 export interface ChunkGeometryData {
@@ -51,11 +50,12 @@ const FACE_CORNERS = new Uint8Array([
   1,0,0, 0,0,0, 0,1,0, 1,1,0, // North
 ]);
 
-const MAX_VERTICES = 131072;
+// 65536 Vertices = maximales 16-Bit-Limit (halbiert statischen Pool-RAM und Index-Speicher)
+const MAX_VERTICES = 65532;
 const MAX_QUADS = MAX_VERTICES >> 2;
 
-// Einmalig vorberechneter globaler Index-Buffer (Zero-Allocation & Zero-Loop pro Quad)
-const SHARED_INDICES = new Uint32Array(MAX_QUADS * 6);
+// Einmalig vorberechneter globaler 16-Bit Index-Buffer (Zero-Allocation & Zero-Loop pro Quad)
+const SHARED_INDICES = new Uint16Array(MAX_QUADS * 6);
 for (let q = 0; q < MAX_QUADS; q++) {
   const v = q << 2;
   const i = q * 6;
@@ -102,7 +102,6 @@ const WATER_LUT = new Uint8Array(MAX_BLOCK_TYPES);
 const WATER_HEIGHT_LUT = new Float32Array(MAX_BLOCK_TYPES);
 const EMISSION_LUT = new Uint8Array(MAX_BLOCK_TYPES);
 const UV_LUT = new Float32Array(MAX_BLOCK_TYPES * 6 * 8);
-// Vorberechnete Sichtbarkeits-Matrix: [block * 256 + neighbor] -> 1 oder 0 (für Nicht-Wasser)
 const FACE_VISIBILITY_LUT = new Uint8Array(MAX_BLOCK_TYPES * MAX_BLOCK_TYPES);
 let lutsInitialized = false;
 
@@ -153,6 +152,8 @@ function initLookupTables() {
     const rowOff = b << 8;
     for (let n = 0; n < MAX_BLOCK_TYPES; n++) {
       if (isTrans) {
+        // Transparente Blöcke (Glas, Laub) rendern nur gegen Luft oder andere solide Blöcke,
+        // nicht gegeneinander -> spart massiv Overdraw & Vertices in Wäldern!
         FACE_VISIBILITY_LUT[rowOff + n] =
           n === BlockType.AIR || (SOLID_LUT[n] === 1 && n !== b) ? 1 : 0;
       } else {
@@ -164,14 +165,9 @@ function initLookupTables() {
   lutsInitialized = true;
 }
 
-// GRID_XZ auf Zweierpotenz (32) ausgelegt -> Bit-Shifts statt Division/Modulo im BFS
-// Bei CHUNK_SIZE = 16 ergibt PAD = 8 (ausreichend für max. Lichtradius 15 im Nachbar-Overlap)
 const GRID_SHIFT = 5; // 2^5 = 32
 const GRID_XZ = 1 << GRID_SHIFT; // 32
 const GRID_MASK = GRID_XZ - 1; // 31
-const PAD = (GRID_XZ - CHUNK_SIZE) >> 1; // 8 (bei CHUNK_SIZE=16)
-
-// Fallback falls CHUNK_SIZE > 16 ist:
 const EFFECTIVE_PAD = CHUNK_SIZE === 16 ? 8 : 12;
 const EFFECTIVE_GRID_XZ = CHUNK_SIZE + EFFECTIVE_PAD * 2;
 const USE_BIT_SHIFTS = EFFECTIVE_GRID_XZ === 32;
@@ -192,7 +188,6 @@ const BLOCK_BRIGHTNESS = new Float32Array([
   0.80, 0.90, 1.00, 1.12, 1.24, 1.38, 1.52, 1.68,
 ]);
 
-// Vorberechnete Farb-LUTs für den Hot-Loop: [skyLvl * 16 * 6 + blkLvl * 6 + faceIndex]
 const COLOR_R_LUT = new Float32Array(16 * 16 * 6);
 const COLOR_G_LUT = new Float32Array(16 * 16 * 6);
 const COLOR_B_LUT = new Float32Array(16 * 16 * 6);
@@ -228,6 +223,7 @@ export function buildChunkGeometryData(
   cz: number,
   data: ChunkData,
   renderMinY = worldManager.getChunkRenderMinY(cx, cz) ?? DEFAULT_CHUNK_RENDER_MIN_Y,
+  isFarLOD = false,
 ): ChunkGeometryData {
   initLookupTables();
   initColorLut();
@@ -245,8 +241,13 @@ export function buildChunkGeometryData(
   const strideY = CHUNK_SIZE;
   const strideZ = CHUNK_SIZE * WORLD_HEIGHT;
 
+  // Bei weit entfernten Chunks (Far-LOD) Untergrund-Meshing unterhalb Meeresspiegel stark begrenzen
+  const effectiveRenderMinY = isFarLOD
+    ? Math.max(renderMinY, SEA_LEVEL - 8)
+    : renderMinY;
+
   // 1. Exakte oberste nicht-leere Y-Höhe im Chunk ermitteln
-  let highestNonAirY = renderMinY;
+  let highestNonAirY = effectiveRenderMinY;
   for (let lz = 0; lz < CHUNK_SIZE; lz++) {
     const zBase = lz * strideZ;
     for (let lx = 0; lx < CHUNK_SIZE; lx++) {
@@ -260,8 +261,8 @@ export function buildChunkGeometryData(
     }
   }
 
-  const lightMinY = Math.max(WORLD_MIN_Y, renderMinY - 6);
-  const lightMaxY = Math.min(WORLD_MAX_Y, highestNonAirY + 8);
+  const lightMinY = Math.max(WORLD_MIN_Y, effectiveRenderMinY - 4);
+  const lightMaxY = Math.min(WORLD_MAX_Y, highestNonAirY + 6);
   const lightHeight = lightMaxY - lightMinY + 1;
   const lStrideY = EFFECTIVE_GRID_XZ;
   const lStrideZ = EFFECTIVE_GRID_XZ * lightHeight;
@@ -347,7 +348,7 @@ export function buildChunkGeometryData(
     }
   }
 
-  // 3. Hochoptimierter BFS-Durchlauf (Bit-Shifts wenn GRID_XZ === 32)
+  // 3. Hochoptimierter BFS-Durchlauf
   const maxGx = EFFECTIVE_GRID_XZ - 1;
   const maxGz = EFFECTIVE_GRID_XZ - 1;
   const maxLy = lightHeight - 1;
@@ -472,7 +473,6 @@ export function buildChunkGeometryData(
     }
   }
 
-  // Inline-Hilfsfunktion ohne Closure-Allokationen für Wasser-Ecken
   const getBlockFast = (lx: number, y: number, lz: number): number => {
     if (y < WORLD_MIN_Y) return BlockType.BEDROCK;
     if (y > WORLD_MAX_Y) return BlockType.AIR;
@@ -489,7 +489,6 @@ export function buildChunkGeometryData(
     return BlockType.AIR;
   };
 
-  // GC-freie Wasser-Eckenhöhenberechnung (keine temporären Arrays)
   const calcCornerWaterHeight = (
     lx: number,
     y: number,
@@ -498,6 +497,7 @@ export function buildChunkGeometryData(
     dx: number,
     dz: number,
   ): number => {
+    if (isFarLOD) return baseHeight;
     const nb1Above = getBlockFast(lx + dx, y + 1, lz);
     if (WATER_LUT[nb1Above] === 1) return 1.0;
     const nb2Above = getBlockFast(lx, y + 1, lz + dz);
@@ -535,7 +535,7 @@ export function buildChunkGeometryData(
     const isNorthEdge = lz === 0;
     const isSouthEdge = lz === maxLocal;
 
-    for (let y = renderMinY; y <= highestNonAirY; y++) {
+    for (let y = effectiveRenderMinY; y <= highestNonAirY; y++) {
       const yOffset = (y - WORLD_MIN_Y) * strideY;
       const ly = y < lightMinY ? 0 : y > lightMaxY ? maxLy : y - lightMinY;
       const yzOff = gzOff + ly * lStrideY;
@@ -554,17 +554,21 @@ export function buildChunkGeometryData(
         const selfEmit = EMISSION_LUT[block];
         const pool = isTrans ? transparentPool : opaquePool;
         const visRow = block << 8;
-        const blockUvBase = block * 48; // 6 faces * 8 floats
+        const blockUvBase = block * 48;
 
         let h00 = 1.0, h01 = 1.0, h11 = 1.0, h10 = 1.0;
         if (isWater) {
           const above = y < WORLD_MAX_Y ? data[scanIdx + strideY] : BlockType.AIR;
           if (WATER_LUT[above] === 0) {
             const baseH = WATER_HEIGHT_LUT[block];
-            h00 = calcCornerWaterHeight(lx, y, lz, baseH, -1, -1);
-            h01 = calcCornerWaterHeight(lx, y, lz, baseH, -1,  1);
-            h11 = calcCornerWaterHeight(lx, y, lz, baseH,  1,  1);
-            h10 = calcCornerWaterHeight(lx, y, lz, baseH,  1, -1);
+            if (isFarLOD) {
+              h00 = h01 = h11 = h10 = baseH;
+            } else {
+              h00 = calcCornerWaterHeight(lx, y, lz, baseH, -1, -1);
+              h01 = calcCornerWaterHeight(lx, y, lz, baseH, -1,  1);
+              h11 = calcCornerWaterHeight(lx, y, lz, baseH,  1,  1);
+              h10 = calcCornerWaterHeight(lx, y, lz, baseH,  1, -1);
+            }
           }
         }
 
@@ -574,6 +578,9 @@ export function buildChunkGeometryData(
         const uvs = pool.uvs;
 
         for (let faceIndex = 0; faceIndex < 6; faceIndex++) {
+          // Far-LOD: Unterseiten von Blöcken und tiefes Unterwasser auslassen
+          if (isFarLOD && faceIndex === 1) continue;
+
           let neighbor: number;
           let nLIdx: number;
 
@@ -622,7 +629,7 @@ export function buildChunkGeometryData(
           }
 
           const vStart = pool.vertexCount;
-          if (vStart + 4 >= MAX_VERTICES) break;
+          if (vStart + 4 > MAX_VERTICES) break;
 
           const dirOffset = faceIndex * 3;
           const dx = FACE_DIRS[dirOffset];
@@ -651,8 +658,6 @@ export function buildChunkGeometryData(
           const cornerOffset = faceIndex * 12;
           let vIdx = vStart * 3;
 
-          // Unrolled Vertex-Schleife (4 Vertices pro Quad ohne Loop-Overhead)
-          // Vertex 0
           let c0x = FACE_CORNERS[cornerOffset];
           let c0y = FACE_CORNERS[cornerOffset + 1];
           let c0z = FACE_CORNERS[cornerOffset + 2];
@@ -663,7 +668,6 @@ export function buildChunkGeometryData(
           norm[vIdx] = dx; norm[vIdx + 1] = dy; norm[vIdx + 2] = dz;
           col[vIdx] = r; col[vIdx + 1] = g; col[vIdx + 2] = bCol;
 
-          // Vertex 1
           let c1x = FACE_CORNERS[cornerOffset + 3];
           let c1y = FACE_CORNERS[cornerOffset + 4];
           let c1z = FACE_CORNERS[cornerOffset + 5];
@@ -674,7 +678,6 @@ export function buildChunkGeometryData(
           norm[vIdx + 3] = dx; norm[vIdx + 4] = dy; norm[vIdx + 5] = dz;
           col[vIdx + 3] = r; col[vIdx + 4] = g; col[vIdx + 5] = bCol;
 
-          // Vertex 2
           let c2x = FACE_CORNERS[cornerOffset + 6];
           let c2y = FACE_CORNERS[cornerOffset + 7];
           let c2z = FACE_CORNERS[cornerOffset + 8];
@@ -685,7 +688,6 @@ export function buildChunkGeometryData(
           norm[vIdx + 6] = dx; norm[vIdx + 7] = dy; norm[vIdx + 8] = dz;
           col[vIdx + 6] = r; col[vIdx + 7] = g; col[vIdx + 8] = bCol;
 
-          // Vertex 3
           let c3x = FACE_CORNERS[cornerOffset + 9];
           let c3y = FACE_CORNERS[cornerOffset + 10];
           let c3z = FACE_CORNERS[cornerOffset + 11];
@@ -696,7 +698,6 @@ export function buildChunkGeometryData(
           norm[vIdx + 9] = dx; norm[vIdx + 10] = dy; norm[vIdx + 11] = dz;
           col[vIdx + 9] = r; col[vIdx + 10] = g; col[vIdx + 11] = bCol;
 
-          // Unrolled UV-Kopie (8 Floats)
           const uvOffset = blockUvBase + (faceIndex << 3);
           const uvStart = vStart << 1;
           uvs[uvStart]     = UV_LUT[uvOffset];
