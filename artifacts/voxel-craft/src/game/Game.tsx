@@ -127,7 +127,7 @@ function defaultGameState(mode: 'CREATIVE' | 'SURVIVAL', modeLocked: boolean): W
     inventorySlots: inventory.slots,
     armorSlots: createEmptyArmor(),
     offhandSlot: null,
-    position: { x: 8, y: 80, z: 8 },
+    position: { x: 8, y: 120, z: 8 },
     viewDistance: getSettings().viewDistance, fogEnabled: getSettings().fogEnabled,
     worldBorderEnabled: getSettings().worldBorderEnabled,
     chests: [], furnaces: [],
