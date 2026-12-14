@@ -29,6 +29,22 @@ interface Props {
   onKillEntities?: () => number | void;
 }
 
+// 1. Wörter-Bann Liste (Groß-/Kleinschreibung in der Liste und im Chat wird ignoriert)
+const BANNED_WORDS = ['beleidigung1', 'beleidigung2', 'schimpfwort'];
+
+function containsBannedWord(text: string): boolean {
+  const normalizedText = text.toLocaleLowerCase('de');
+  return BANNED_WORDS.some(word => {
+    const normalizedWord = word.trim().toLocaleLowerCase('de');
+    if (!normalizedWord) return false;
+    const escaped = normalizedWord.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(`(?:^|[^\\p{L}\\p{N}_])${escaped}(?=$|[^\\p{L}\\p{N}_])`, 'iu');
+    return regex.test(normalizedText);
+  });
+}
+
+const MUTED_STORAGE_KEY = 'tipecraft_muted_players';
+
 const HELP = [
   '/tp <x> <y> <z>  — Teleport',
   '/spawn            — Zum Spawn teleportieren',
@@ -61,6 +77,29 @@ export default function Chat({
 }: Props) {
   const [input,    setInput]    = useState('');
   const [playersOpen, setPlayersOpen] = useState(false);
+
+  // Gemutete Spieler (kleingeschrieben im Set gespeichert)
+  const [mutedPlayers, setMutedPlayers] = useState<Set<string>>(() => {
+    try {
+      const saved = localStorage.getItem(MUTED_STORAGE_KEY);
+      return saved ? new Set(JSON.parse(saved)) : new Set();
+    } catch {
+      return new Set();
+    }
+  });
+
+  const updateMutedPlayers = useCallback((updater: (prev: Set<string>) => Set<string>) => {
+    setMutedPlayers(prev => {
+      const next = updater(prev);
+      try {
+        localStorage.setItem(MUTED_STORAGE_KEY, JSON.stringify(Array.from(next)));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
   const [messages, setMessages] = useState<Message[]>([
     {
       text: commandsEnabled
@@ -106,6 +145,17 @@ export default function Chat({
           return;
         }
         const label = msg.sender || (msg.playerId ? `Spieler ${msg.playerId.slice(0, 4)}` : 'Spieler');
+
+        // Eingehende Nachrichten von gemuteten Spielern ignorieren (außer System/Server)
+        if (msg.sender && msg.sender !== 'Server' && mutedPlayers.has(msg.sender.toLowerCase())) {
+          return;
+        }
+
+        // Eingehende Nachrichten mit gebannten Wörtern herausfiltern
+        if (containsBannedWord(msg.text)) {
+          return;
+        }
+
         if (msg.privateMessage === 'sent') {
           addMsg(`[Privat an ${msg.recipient ?? 'Spieler'}]: ${msg.text}`, '#ff9bf2', true);
           return;
@@ -119,7 +169,7 @@ export default function Chat({
     };
     window.addEventListener('tipecraft-chat', onIncomingChat);
     return () => window.removeEventListener('tipecraft-chat', onIncomingChat);
-  }, [addMsg, addPlayerMessage]);
+  }, [addMsg, addPlayerMessage, mutedPlayers]);
 
   const runCommand = useCallback((raw: string) => {
     const parts = raw.trim().split(/\s+/);
@@ -140,11 +190,57 @@ export default function Chat({
         addMsg('Private Nachrichten sind nur im Multiplayer verfügbar.', '#ff6666');
         return;
       }
+      if (playerName && mutedPlayers.has(playerName.toLowerCase())) {
+        addMsg('🔇 Du bist stummgeschaltet und kannst keine Nachrichten senden.', '#ff6666');
+        return;
+      }
       if (parts.length < 3) {
         addMsg('Nutzung: /msg <Spieler> <Nachricht>', '#ff6666');
         return;
       }
-      activeMultiplayerSession.sendPrivateMessage(parts[1], raw.trim().split(/\s+/).slice(2).join(' '));
+      const messageBody = raw.trim().split(/\s+/).slice(2).join(' ');
+      if (containsBannedWord(messageBody)) {
+        addMsg('⚠ Deine Nachricht enthält unzulässige Wörter und wurde blockiert.', '#ff6666');
+        return;
+      }
+      activeMultiplayerSession.sendPrivateMessage(parts[1], messageBody);
+      return;
+    }
+
+    // 2. Admin-Befehle: /mute und /demute
+    if (cmd === '/mute') {
+      if (!isAdmin) {
+        addMsg('Dir fehlt die Berechtigung für diesen Admin-Befehl.', '#ff6666');
+        return;
+      }
+      const target = parts[1];
+      if (!target) {
+        addMsg('Nutzung: /mute <Spielername>', '#ff6666');
+        return;
+      }
+      updateMutedPlayers(prev => new Set(prev).add(target.toLowerCase()));
+      activeMultiplayerSession?.sendChat(`/mute ${target}`, playerName);
+      addMsg(`🔇 Spieler "${target}" wurde stummgeschaltet.`, '#ffaa00');
+      return;
+    }
+
+    if (cmd === '/demute') {
+      if (!isAdmin) {
+        addMsg('Dir fehlt die Berechtigung für diesen Admin-Befehl.', '#ff6666');
+        return;
+      }
+      const target = parts[1];
+      if (!target) {
+        addMsg('Nutzung: /demute <Spielername>', '#ff6666');
+        return;
+      }
+      updateMutedPlayers(prev => {
+        const next = new Set(prev);
+        next.delete(target.toLowerCase());
+        return next;
+      });
+      activeMultiplayerSession?.sendChat(`/demute ${target}`, playerName);
+      addMsg(`🔊 Stummschaltung für "${target}" wurde aufgehoben.`, '#5cb85c');
       return;
     }
 
@@ -269,27 +365,48 @@ export default function Chat({
       else addMsg('Fehler: /gamemode c|s', '#ff6666');
     } else if (cmd === '/help') {
       HELP.forEach(h => addMsg(h, '#aaddff'));
+      if (isAdmin) {
+        addMsg('/mute <Spieler>   — Spieler stummschalten (Admin)', '#ffaa00');
+        addMsg('/demute <Spieler> — Stummschaltung aufheben (Admin)', '#ffaa00');
+      }
     } else if (cmd === '/clear') {
       setMessages([]);
     } else {
       addMsg(`Unbekannter Befehl: ${cmd} — /help`, '#ff8888');
     }
-  }, [tpRef, dayTimeRef, onSetMode, commandsEnabled, addMsg, playerName, isAdmin, onPlayersMenuOpenChange, onKillEntities]);
+  }, [tpRef, dayTimeRef, onSetMode, commandsEnabled, addMsg, playerName, isAdmin, onPlayersMenuOpenChange, onKillEntities, mutedPlayers, updateMutedPlayers]);
 
   const submit = useCallback(() => {
     const txt = input.trim();
     if (!txt) { onOpenChange(false); setInput(''); return; }
     isAtBottomRef.current = true;
+
     if (txt.startsWith('/')) {
       runCommand(txt);
     } else {
+      // Prüfen, ob der eigene Spieler gemutet ist
+      if (playerName && mutedPlayers.has(playerName.toLowerCase())) {
+        addMsg('🔇 Du bist stummgeschaltet und kannst nicht im Chat schreiben.', '#ff6666');
+        setInput('');
+        onOpenChange(false);
+        return;
+      }
+
+      // Wörter-Bann prüfen
+      if (containsBannedWord(txt)) {
+        addMsg('⚠ Deine Nachricht enthält unzulässige Wörter und wurde blockiert.', '#ff6666');
+        setInput('');
+        onOpenChange(false);
+        return;
+      }
+
       const label = playerName || 'Du';
       addPlayerMessage(label, txt, isAdmin, '#e0e0e0');
       activeMultiplayerSession?.sendChat(txt, playerName);
     }
     setInput('');
     onOpenChange(false);
-  }, [input, runCommand, addPlayerMessage, onOpenChange, playerName, isAdmin]);
+  }, [input, runCommand, addPlayerMessage, addMsg, onOpenChange, playerName, isAdmin, mutedPlayers]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -461,6 +578,9 @@ export default function Chat({
                       <span>{player.username}</span>
                       {player.isAdmin && <span style={{ color: '#ffd166', marginLeft: 8 }}>[Admin]</span>}
                       {player.isHost && <span style={{ color: '#86d86d', marginLeft: 8 }}>[Host]</span>}
+                      {mutedPlayers.has(player.username.toLowerCase()) && (
+                        <span style={{ color: '#ff6666', marginLeft: 8 }}>[Gemutet]</span>
+                      )}
                       {player.username === playerName && <span style={{ color: '#aaa', marginLeft: 8 }}>[Du]</span>}
                     </div>
                     {player.username !== playerName && (
@@ -501,3 +621,4 @@ export default function Chat({
     </>
   );
 }
+
