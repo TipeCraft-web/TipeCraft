@@ -30,16 +30,18 @@ interface Props {
 }
 
 // 1. Wörter-Bann Liste (Groß-/Kleinschreibung in der Liste und im Chat wird ignoriert)
-const BANNED_WORDS = ['hitler', 'm', 'schimpfwort'];
+const BANNED_WORDS = ['beleidigung1', 'beleidigung2', 'schimpfwort'];
 
 function containsBannedWord(text: string): boolean {
-  const normalizedText = text.toLocaleLowerCase('de');
-  return BANNED_WORDS.some(word => {
-    const normalizedWord = word.trim().toLocaleLowerCase('de');
-    if (!normalizedWord) return false;
-    const escaped = normalizedWord.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const regex = new RegExp(`(?:^|[^\\p{L}\\p{N}_])${escaped}(?=$|[^\\p{L}\\p{N}_])`, 'iu');
-    return regex.test(normalizedText);
+  // Zerlegt den Text an Leerzeichen und Satzzeichen in einzelne Wörter
+  const wordsInText = text
+    .toLowerCase()
+    .split(/[^a-zäöüß0-9]+/)
+    .filter(Boolean);
+
+  return BANNED_WORDS.some(banned => {
+    const cleanBanned = banned.trim().toLowerCase();
+    return wordsInText.includes(cleanBanned);
   });
 }
 
@@ -514,7 +516,7 @@ export default function Chat({
               if (e.key === 'Enter') submit();
               if (e.key === 'Escape') { onOpenChange(false); setInput(''); }
             }}
-            placeholder="Nachricht oder Befehl... (/help)"
+            placeholder="Nachricht oder Befehl...test (/help)"
             className="tc-chat-input"
             style={{
               flex: 1, background: 'rgba(0,0,0,0.78)', border: '2px solid #fff',
