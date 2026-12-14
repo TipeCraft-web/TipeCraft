@@ -1,3 +1,7 @@
+
+
+
+ 
 import { buildChunkGeometryData } from './chunkMeshing';
 import type { ChunkBuildResponse, ChunkBuildTask } from './chunkWorkerProtocol';
 import { DEFAULT_CHUNK_RENDER_MIN_Y, getChunkKey, worldManager, type WorldChunkSnapshot } from './worldGen';
@@ -10,37 +14,53 @@ const workerScope = self as unknown as {
 let currentSeed: number | null = null;
 let currentWorldType: string | null = null;
 
-// Maximaler Cache im Worker, damit der RAM nicht vollläuft
-const MAX_WORKER_CACHED_CHUNKS = 256;
+// Sanftes FIFO-Cache-Limit: Verhindert komplettes Cache-Löschen & doppelte Nachbar-Generierung
+const MAX_WORKER_CACHED_CHUNKS = 384;
+const EVICT_BATCH_SIZE = 96;
+
+function pruneWorkerCache() {
+  if (worldManager.chunks.size <= MAX_WORKER_CACHED_CHUNKS) return;
+  let removed = 0;
+  for (const key of worldManager.chunks.keys()) {
+    worldManager.chunks.delete(key);
+    removed++;
+    if (removed >= EVICT_BATCH_SIZE) break;
+  }
+}
 
 workerScope.onmessage = event => {
   const task = event.data;
   try {
-    // 1. Nur resetten, wenn eine neue Welt/Seed geladen wurde!
-    // Spart 6x createNoise2D() + komplettes Cache-Löschen bei jedem Chunk.
+    // 1. Nur resetten, wenn eine neue Welt/Seed geladen wurde
     if (currentSeed !== task.seed || currentWorldType !== task.worldType) {
       worldManager.resetWorld(task.worldType, task.seed);
       currentSeed = task.seed;
       currentWorldType = task.worldType;
-    } else if (worldManager.chunks.size > MAX_WORKER_CACHED_CHUNKS) {
-      // Einfaches Cache-Limit, falls der Spieler extrem weit reist
-      worldManager.chunks.clear();
+    } else {
+      pruneWorkerCache();
     }
 
-    // 2. Nur die übergebenen Chunks direkt aktualisieren (kein .slice() nötig,
-    // da die Daten durch postMessage bereits dem Worker gehören)
+    // 2. Übergebene Chunks direkt im Worker-Cache ablegen (Zero-Copy)
     const knownKeys = new Set<string>();
     for (let i = 0; i < task.chunks.length; i++) {
       const chunk = task.chunks[i];
       knownKeys.add(chunk.key);
+      // Re-Insert für LRU-Verhalten (bleibt länger im Cache)
+      if (worldManager.chunks.has(chunk.key)) {
+        worldManager.chunks.delete(chunk.key);
+      }
       worldManager.chunks.set(chunk.key, chunk.data);
     }
 
-    // 3. Zentrum & Mesh bauen (nutzt jetzt bereits im Worker gecachte Nachbarn!)
-    const data = worldManager.getOrGenerateChunk(task.cx, task.cz);
-    const geometry = buildChunkGeometryData(task.cx, task.cz, data, task.renderMinY);
+    // Optionales Far-LOD erkennen, falls das Protocol ein flag/lod mitgibt
+    const anyTask = task as ChunkBuildTask & { isFarLOD?: boolean; lod?: number };
+    const isFarLOD = Boolean(anyTask.isFarLOD || (typeof anyTask.lod === 'number' && anyTask.lod > 0));
 
-    // 4. Nur die neu generierten Nachbarn einsammeln (ohne teures worldManager.snapshot())
+    // 3. Zentrum & Mesh bauen (mit 16-Bit Indices & optimiertem Pool)
+    const data = worldManager.getOrGenerateChunk(task.cx, task.cz);
+    const geometry = buildChunkGeometryData(task.cx, task.cz, data, task.renderMinY, isFarLOD);
+
+    // 4. Nur neu generierte Nachbar-Chunks zurücksenden
     const generatedChunks: WorldChunkSnapshot[] = [];
     const transfer: Transferable[] = [];
 
@@ -61,8 +81,6 @@ workerScope.onmessage = event => {
       const chunkData = worldManager.chunks.get(key);
       if (!chunkData) continue;
 
-      // .slice() ist hier nötig, damit der Worker seine eigene Kopie im Cache behält,
-      // während der Buffer per Transferable an den Main-Thread wandert
       const bufferCopy = chunkData.slice();
       generatedChunks.push({
         key,
