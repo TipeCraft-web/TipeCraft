@@ -30,7 +30,7 @@ interface Props {
 }
 
 // 1. Wörter-Bann Liste (Groß-/Kleinschreibung in der Liste und im Chat wird ignoriert)
-const BANNED_WORDS = ['beleidigung1', 'beleidigung2', 'schimpfwort'];
+const BANNED_WORDS = ['hitler', 'beleidigung2', 'schimpfwort'];
 
 function containsBannedWord(text: string): boolean {
   const normalizedText = text.toLocaleLowerCase('de');
