@@ -2,6 +2,7 @@ import { useState, useRef, useEffect, useCallback } from 'react';
 import { worldManager, SEA_LEVEL, WORLD_MAX_Y } from './worldGen';
 import { activeMultiplayerSession, type MultiplayerGameMessage, type OnlinePlayer } from './multiplayer';
 import { Btn, MENU_FONT, MenuStyles, Panel } from './MenuUI';
+import { containsBannedWord } from './bannedWords';
 
 interface Message {
   text: string;
@@ -30,19 +31,6 @@ interface Props {
 }
 
 // 1. Wörter-Bann Liste (Groß- und Kleinschreibung wird komplett ignoriert)
-const BANNED_WORDS = ['beleidigung1', 'beleidigung2', 'schimpfwort'];
-
-function containsBannedWord(text: string): boolean {
-  const wordsInText = text
-    .toLowerCase()
-    .split(/[^a-zäöüß0-9]+/)
-    .filter(Boolean);
-
-  return BANNED_WORDS.some(banned => {
-    const cleanBanned = banned.trim().toLowerCase();
-    return cleanBanned !== '' && wordsInText.includes(cleanBanned);
-  });
-}
 
 const MUTED_STORAGE_KEY = 'tipecraft_muted_players';
 
