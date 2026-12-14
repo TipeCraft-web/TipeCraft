@@ -4,6 +4,7 @@ import {
   clickSlot, distribute, gatherToCursor, insertStack, returnCursor, swapWithHotbar, INV_ALL,
   type ContainerState, type Groups, type Rules,
 } from './containerEngine';
+import { useIconVersion } from './itemIcons';
 import { Backdrop, ItemView, Label, SlotBox, UI_FONT, panelStyle } from './uiKit';
 import type { InventorySlot } from './inventoryModel';
 
@@ -39,6 +40,7 @@ const isTouchDevice = () =>
 export default function ContainerScreen({
   title, rules, initial, onCommit, onClose, tick, onSimulate, returnOnClose, children,
 }: ContainerScreenProps) {
+  useIconVersion();
   const [state, setStateRaw] = useState<ContainerState>(() => ({
     groups: rules.recompute ? rules.recompute(initial) : initial, cursor: null,
   }));

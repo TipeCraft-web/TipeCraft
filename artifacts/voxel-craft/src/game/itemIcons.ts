@@ -1,6 +1,23 @@
 import type { CSSProperties } from 'react';
 import { BlockType, isItemOnly } from './blocks';
 import { blockTextureUrl } from './textures';
+import { getItemArt, getBlockCubeIcon, PREFER_GENERATED_ITEM_ART, subscribeIcons, getIconVersion } from './itemArt';
+import { useSyncExternalStore } from 'react';
+
+/** Hook: rendert neu, sobald neue Würfel-Icons fertig geladen sind. */
+export function useIconVersion(): number {
+  return useSyncExternalStore(subscribeIcons, getIconVersion, getIconVersion);
+}
+
+/** true, sobald für diesen Block ein Würfel-Icon bereitsteht */
+export function itemIconIsCube(type: BlockType): boolean {
+  return !isItemOnly(type) && getBlockCubeIcon(type) !== null;
+}
+
+/** Generiertes Pixel-Art-Icon als CSS-url() (oder null) */
+export function generatedItemArtUrl(type: BlockType): string | null {
+  return PREFER_GENERATED_ITEM_ART ? getItemArt(type) : null;
+}
 
 type ToolPalette = {
   outline: string;
@@ -196,6 +213,8 @@ export function getItemTextureFileName(type: BlockType): string | null {
 }
 
 export function itemTextureUrl(type: BlockType): string | null {
+  const art = generatedItemArtUrl(type);
+  if (art) return art;
   const fileName = getItemTextureFileName(type);
   if (!fileName) return null;
   return `${import.meta.env.BASE_URL}textures/items/${fileName}.png`;
@@ -213,6 +232,16 @@ export function getToolIconStyle(type: BlockType): CSSProperties {
 
   const customItemUrl = itemTextureUrl(type);
   const layers: string[] = [];
+
+  if (!isItemOnly(type)) {
+    const cube = getBlockCubeIcon(type);
+    if (cube) {
+      return {
+        backgroundImage: `url("${cube}")`, backgroundRepeat: 'no-repeat', backgroundPosition: 'center',
+        backgroundSize: 'contain', imageRendering: 'pixelated',
+      };
+    }
+  }
 
   if (customItemUrl) {
     layers.push(`url("${customItemUrl}")`);

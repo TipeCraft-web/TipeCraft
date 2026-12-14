@@ -1,6 +1,6 @@
 import { BlockType, BLOCK_COLORS, isItemOnly } from './blocks';
 import { blockTextureUrl } from './textures';
-import { getToolIconStyle } from './itemIcons';
+import { getToolIconStyle, itemIconIsCube, useIconVersion } from './itemIcons';
 import { usePlayerBlockPos } from './playerPosStore';
 import { useSettings } from './settings';
 
@@ -89,6 +89,7 @@ export default function HUD({
   onSlotSelect,
 }: HUDProps) {
   const { showCrosshair } = useSettings();
+  useIconVersion();
 
   return (
     <div style={{
@@ -173,8 +174,12 @@ export default function HUD({
                    imageRendering: 'pixelated' as const,
                  } : {}),
                  ...getToolIconStyle(block),
-                border: '1px solid rgba(0,0,0,0.4)',
-                boxShadow: block !== BlockType.AIR ? 'inset -2px -2px 4px rgba(0,0,0,0.3), inset 2px 2px 4px rgba(255,255,255,0.15)' : 'none',
+                ...(block !== BlockType.AIR && itemIconIsCube(block)
+                  ? { backgroundColor: 'transparent', border: 'none', boxShadow: 'none', backgroundSize: 'contain' }
+                  : {
+                    border: '1px solid rgba(0,0,0,0.4)',
+                    boxShadow: block !== BlockType.AIR ? 'inset -2px -2px 4px rgba(0,0,0,0.3), inset 2px 2px 4px rgba(255,255,255,0.15)' : 'none',
+                  }),
               }} />
               {hasCnt && cnt > 0 && (
                 <div style={{
