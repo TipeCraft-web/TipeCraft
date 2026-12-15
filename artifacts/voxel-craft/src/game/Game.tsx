@@ -1937,15 +1937,6 @@ export default function Game() {
               pointerEvents: 'auto', cursor: 'pointer',
             }}
           >Inventory</button>
-          {!gamePaused && !survivalRulesLocked && (
-            <div
-              data-touch-btn="1"
-              onTouchStart={event => { event.stopPropagation(); touchRef.current.toggleMode = true; }}
-              onTouchEnd={event => { event.stopPropagation(); touchRef.current.toggleMode = false; }}
-              onTouchCancel={event => { event.stopPropagation(); touchRef.current.toggleMode = false; }}
-              style={{ ...HUD_PILL_STYLE, pointerEvents: 'auto', cursor: 'pointer' }}
-            >⚙ MODE</div>
-          )}
           {!gamePaused && multiplayerRole === 'host' && multiplayerCode && (
             <div style={{ ...HUD_PILL_STYLE, gap: 8, pointerEvents: 'auto' }}>
               <span>{multiplayerCode}</span>
