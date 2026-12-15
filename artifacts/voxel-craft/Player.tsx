@@ -202,8 +202,8 @@ function HeldItemModel({ type }: { type: BlockType }) {
   }
   // Werkzeuge/Items: 1-Pixel-dickes Sprite, leicht gekippt wie in Minecraft
   return (
-    <group rotation={[0.1, -0.55, -0.35]}>
-      <ItemSprite type={type} size={0.62} />
+    <group rotation={[0.1, -0.40, -0.30]}>
+      <ItemSprite type={type} size={0.70} />
     </group>
   );
 }
