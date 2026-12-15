@@ -1,0 +1,57 @@
+import type { WorkerRequest, WorkerResponse } from './chunkMeshWorker';
+import { worldManager, type ChunkData } from './worldGen';
+
+type JobCallback = (res: WorkerResponse) => void;
+
+export class ChunkMeshPool {
+  private workers: Worker[] = [];
+  private callbacks = new Map<number, JobCallback>();
+  private nextJobId = 1;
+  private rrIndex = 0;
+
+  constructor(poolSize = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 4) - 1))) {
+    for (let i = 0; i < poolSize; i++) {
+      const worker = new Worker(new URL('./chunkMeshWorker.ts', import.meta.url), {
+        type: 'module',
+      });
+      worker.onmessage = (e: MessageEvent<WorkerResponse>) => {
+        const cb = this.callbacks.get(e.data.jobId);
+        if (cb) {
+          this.callbacks.delete(e.data.jobId);
+          cb(e.data);
+        }
+      };
+      this.workers.push(worker);
+    }
+  }
+
+  public requestChunkMesh(cx: number, cz: number, version = 0): Promise<WorkerResponse> {
+    const neighbors: (ChunkData | null)[] = new Array(9);
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        neighbors[(dz + 1) * 3 + (dx + 1)] = worldManager.getOrGenerateChunk(cx + dx, cz + dz);
+      }
+    }
+
+    const renderMinY = worldManager.getChunkRenderMinY(cx, cz);
+    const jobId = this.nextJobId++;
+
+    return new Promise((resolve) => {
+      this.callbacks.set(jobId, resolve);
+      const worker = this.workers[this.rrIndex++ % this.workers.length];
+      const msg: WorkerRequest = { jobId, cx, cz, version, neighbors, renderMinY };
+      worker.postMessage(msg);
+    });
+  }
+
+  public dispose() {
+    for (const worker of this.workers) {
+      worker.terminate();
+    }
+    this.workers = [];
+    this.callbacks.clear();
+  }
+}
+
+export const chunkMeshPool = new ChunkMeshPool();
+
