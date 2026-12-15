@@ -1,3 +1,4 @@
+
 import {
   BlockType,
   getBlockLightEmission,
@@ -12,6 +13,7 @@ import {
   CHUNK_SIZE,
   DEFAULT_CHUNK_RENDER_MIN_Y,
   SEA_LEVEL,
+  worldManager,
   WORLD_HEIGHT,
   WORLD_MAX_Y,
   WORLD_MIN_Y,
@@ -29,14 +31,6 @@ export interface ChunkGeometryBuffers {
 export interface ChunkGeometryData {
   opaque: ChunkGeometryBuffers | null;
   transparent: ChunkGeometryBuffers | null;
-}
-
-export interface MeshBuildInput {
-  cx: number;
-  cz: number;
-  /** 3x3 Grid: Index = (dz + 1) * 3 + (dx + 1), Center = 4 */
-  neighbors: (ChunkData | null)[];
-  renderMinY?: number;
 }
 
 const FACE_DIRS = new Int8Array([
@@ -108,7 +102,7 @@ function initLookupTables() {
     EMISSION_LUT[b] = getBlockLightEmission(block);
     const isWater = isWaterBlock(block);
     const isLava = isLavaBlock(block);
-    WATER_LUT[b] = isWater || isLava ? 1 : 0;
+    WATER_LUT[b] = isWater || isLava ? 1 : 0; // "Flüssigkeit": Höhenstufen + Flächen-Culling
     if (isWater) {
       const lvl = getWaterLevel(block);
       WATER_HEIGHT_LUT[b] = lvl === 8 ? 0.88 : Math.max(0.14, (lvl / 8) * 0.86);
@@ -165,21 +159,20 @@ const BLOCK_BRIGHTNESS = new Float32Array([
   0.80, 0.90, 1.00, 1.12, 1.24, 1.38, 1.52, 1.68,
 ]);
 
-export function buildChunkGeometryData({
-  cx,
-  cz,
-  neighbors,
-  renderMinY = DEFAULT_CHUNK_RENDER_MIN_Y,
-}: MeshBuildInput): ChunkGeometryData {
+export function buildChunkGeometryData(
+  cx: number,
+  cz: number,
+  data: ChunkData,
+  renderMinY = worldManager.getChunkRenderMinY(cx, cz) ?? DEFAULT_CHUNK_RENDER_MIN_Y,
+): ChunkGeometryData {
   initLookupTables();
   opaquePool.reset();
   transparentPool.reset();
 
-  const data = neighbors[4]!;
-  const chunkNorth = neighbors[1]; // dz = -1
-  const chunkWest  = neighbors[3]; // dx = -1
-  const chunkEast  = neighbors[5]; // dx = +1
-  const chunkSouth = neighbors[7]; // dz = +1
+  const chunkEast  = worldManager.getOrGenerateChunk(cx + 1, cz);
+  const chunkWest  = worldManager.getOrGenerateChunk(cx - 1, cz);
+  const chunkSouth = worldManager.getOrGenerateChunk(cx, cz + 1);
+  const chunkNorth = worldManager.getOrGenerateChunk(cx, cz - 1);
 
   const originX = cx * CHUNK_SIZE;
   const originZ = cz * CHUNK_SIZE;
@@ -187,7 +180,7 @@ export function buildChunkGeometryData({
   const strideY = CHUNK_SIZE;
   const strideZ = CHUNK_SIZE * WORLD_HEIGHT;
 
-  // 1. Exakte oberste nicht-leere Y-Hoehe im Chunk ermitteln
+  // 1. Exakte oberste nicht-leere Y-Höhe im Chunk ermitteln (auch unterhalb SEA_LEVEL!)
   let highestNonAirY = renderMinY;
   for (let lz = 0; lz < CHUNK_SIZE; lz++) {
     const zBase = lz * strideZ;
@@ -211,22 +204,38 @@ export function buildChunkGeometryData({
   skyLightBuf.fill(0, 0, totalCells);
   blockLightBuf.fill(0, 0, totalCells);
 
-  // 2. Kompaktes 40xHx40 Licht-Gitter aus dem 3x3 Chunk-Grid befuellen (inkl. Diagonalen!)
+  // 2. Kompaktes 40xHx40 Licht-Gitter direkt aus den vorhandenen Chunk-Arrays befüllen
   let qHead = 0;
   let qTail = 0;
 
   for (let gz = 0; gz < GRID_XZ; gz++) {
     const lz = gz - PAD;
     const gzBase = gz * lStrideZ;
-    const dzIdx = lz < 0 ? 0 : lz >= CHUNK_SIZE ? 2 : 1;
-    const srcLz = lz < 0 ? lz + CHUNK_SIZE : lz >= CHUNK_SIZE ? lz - CHUNK_SIZE : lz;
+
+    let zChunk: ChunkData | null = null;
+    let srcLz = lz;
+    if (lz >= 0 && lz < CHUNK_SIZE) {
+      zChunk = data;
+    } else if (lz < 0) {
+      zChunk = chunkNorth;
+      srcLz = lz + CHUNK_SIZE;
+    } else {
+      zChunk = chunkSouth;
+      srcLz = lz - CHUNK_SIZE;
+    }
 
     for (let gx = 0; gx < GRID_XZ; gx++) {
       const lx = gx - PAD;
-      const dxIdx = lx < 0 ? 0 : lx >= CHUNK_SIZE ? 2 : 1;
-      const srcLx = lx < 0 ? lx + CHUNK_SIZE : lx >= CHUNK_SIZE ? lx - CHUNK_SIZE : lx;
+      let srcChunk: ChunkData | null = zChunk;
+      let srcLx = lx;
 
-      const srcChunk = neighbors[dzIdx * 3 + dxIdx];
+      if (lx < 0) {
+        srcChunk = lz >= 0 && lz < CHUNK_SIZE ? chunkWest : null;
+        srcLx = lx + CHUNK_SIZE;
+      } else if (lx >= CHUNK_SIZE) {
+        srcChunk = lz >= 0 && lz < CHUNK_SIZE ? chunkEast : null;
+        srcLx = lx - CHUNK_SIZE;
+      }
 
       if (srcChunk) {
         const srcColBase = srcLz * strideZ + srcLx;
@@ -271,7 +280,7 @@ export function buildChunkGeometryData({
     }
   }
 
-  // 3. Kombinierter BFS-Durchlauf fuer Blocklicht & Himmelslicht-Streuung
+  // 3. Kombinierter BFS-Durchlauf für Blocklicht & Himmelslicht-Streuung
   const maxGx = GRID_XZ - 1;
   const maxGz = GRID_XZ - 1;
   const maxLy = lightHeight - 1;
@@ -383,17 +392,26 @@ export function buildChunkGeometryData({
     }
   }
 
-  // Allokationsfreier Zugriff auf Nachbarbloecke (inkl. Diagonalen)
   const getBlockAt = (lx: number, y: number, lz: number): number => {
     if (y < WORLD_MIN_Y) return BlockType.BEDROCK;
     if (y > WORLD_MAX_Y) return BlockType.AIR;
-    const dxIdx = lx < 0 ? 0 : lx >= CHUNK_SIZE ? 2 : 1;
-    const dzIdx = lz < 0 ? 0 : lz >= CHUNK_SIZE ? 2 : 1;
-    const chunk = neighbors[dzIdx * 3 + dxIdx];
-    if (!chunk) return BlockType.AIR;
-    const sLx = lx < 0 ? lx + CHUNK_SIZE : lx >= CHUNK_SIZE ? lx - CHUNK_SIZE : lx;
-    const sLz = lz < 0 ? lz + CHUNK_SIZE : lz >= CHUNK_SIZE ? lz - CHUNK_SIZE : lz;
-    return chunk[sLz * strideZ + (y - WORLD_MIN_Y) * strideY + sLx];
+    const yOff = (y - WORLD_MIN_Y) * strideY;
+    if (lx >= 0 && lx < CHUNK_SIZE && lz >= 0 && lz < CHUNK_SIZE) {
+      return data[lz * strideZ + yOff + lx];
+    }
+    if (lx >= CHUNK_SIZE && lz >= 0 && lz < CHUNK_SIZE) {
+      return chunkEast[lz * strideZ + yOff + (lx - CHUNK_SIZE)];
+    }
+    if (lx < 0 && lz >= 0 && lz < CHUNK_SIZE) {
+      return chunkWest[lz * strideZ + yOff + (lx + CHUNK_SIZE)];
+    }
+    if (lz >= CHUNK_SIZE && lx >= 0 && lx < CHUNK_SIZE) {
+      return chunkSouth[(lz - CHUNK_SIZE) * strideZ + yOff + lx];
+    }
+    if (lz < 0 && lx >= 0 && lx < CHUNK_SIZE) {
+      return chunkNorth[(lz + CHUNK_SIZE) * strideZ + yOff + lx];
+    }
+    return BlockType.AIR;
   };
 
   for (let lz = 0; lz < CHUNK_SIZE; lz++) {
@@ -403,6 +421,7 @@ export function buildChunkGeometryData({
     const isNorthEdge = lz === 0;
     const isSouthEdge = lz === maxLocal;
 
+    // Ohne emptyRowsAbove-Abbruch durchlaufen, damit hohe Blöcke über leerer Luft nie übersprungen werden!
     for (let y = renderMinY; y <= highestNonAirY; y++) {
       const yOffset = (y - WORLD_MIN_Y) * strideY;
       const ly = Math.max(0, Math.min(maxLy, y - lightMinY));
@@ -425,23 +444,19 @@ export function buildChunkGeometryData({
           if (WATER_LUT[above] === 1) {
             h00 = h01 = h11 = h10 = 1.0;
           } else {
-            const baseHeight = WATER_HEIGHT_LUT[block];
             const cornerWaterHeight = (dx: number, dz: number): number => {
-              if (
-                WATER_LUT[getBlockAt(lx + dx, y + 1, lz)] === 1 ||
-                WATER_LUT[getBlockAt(lx, y + 1, lz + dz)] === 1 ||
-                WATER_LUT[getBlockAt(lx + dx, y + 1, lz + dz)] === 1
-              ) {
-                return 1.0;
-              }
-              let sum = baseHeight;
+              let sum = WATER_HEIGHT_LUT[block];
               let count = 1;
-              const nb1 = getBlockAt(lx + dx, y, lz);
-              if (WATER_LUT[nb1] === 1) { sum += WATER_HEIGHT_LUT[nb1]; count++; }
-              const nb2 = getBlockAt(lx, y, lz + dz);
-              if (WATER_LUT[nb2] === 1) { sum += WATER_HEIGHT_LUT[nb2]; count++; }
-              const nb3 = getBlockAt(lx + dx, y, lz + dz);
-              if (WATER_LUT[nb3] === 1) { sum += WATER_HEIGHT_LUT[nb3]; count++; }
+              const offsets = [[dx, 0], [0, dz], [dx, dz]];
+              for (let k = 0; k < 3; k++) {
+                const nb = getBlockAt(lx + offsets[k][0], y, lz + offsets[k][1]);
+                const nbAbove = getBlockAt(lx + offsets[k][0], y + 1, lz + offsets[k][1]);
+                if (WATER_LUT[nbAbove] === 1) return 1.0;
+                if (WATER_LUT[nb] === 1) {
+                  sum += WATER_HEIGHT_LUT[nb];
+                  count++;
+                }
+              }
               return sum / count;
             };
             h00 = cornerWaterHeight(-1, -1);
@@ -463,22 +478,22 @@ export function buildChunkGeometryData({
               break;
             case 2:
               neighbor = lx === maxLocal
-                ? (chunkEast ? chunkEast[zBase + yOffset] : BlockType.AIR)
+                ? chunkEast[zBase + yOffset]
                 : data[scanIdx + 1];
               break;
             case 3:
               neighbor = lx === 0
-                ? (chunkWest ? chunkWest[zBase + yOffset + maxLocal] : BlockType.AIR)
+                ? chunkWest[zBase + yOffset + maxLocal]
                 : data[scanIdx - 1];
               break;
             case 4:
               neighbor = isSouthEdge
-                ? (chunkSouth ? chunkSouth[yOffset + lx] : BlockType.AIR)
+                ? chunkSouth[yOffset + lx]
                 : data[scanIdx + strideZ];
               break;
             default:
               neighbor = isNorthEdge
-                ? (chunkNorth ? chunkNorth[maxLocal * strideZ + yOffset + lx] : BlockType.AIR)
+                ? chunkNorth[maxLocal * strideZ + yOffset + lx]
                 : data[scanIdx - strideZ];
               break;
           }
@@ -598,4 +613,3 @@ export function buildChunkGeometryData({
     transparent: transparentPool.toBuffers(),
   };
 }
-
