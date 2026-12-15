@@ -122,7 +122,7 @@ Das Projekt ist plattformübergreifend optimiert und läuft flüssig im Webbrows
 - [ ] Command- & Barrier-Blöcke
 - [ ] Resource Packs (eigene Texturen laden)
 - [ ] Shader-Unterstützung
-- [ ] Mod-Support *(falls technisch über Plugin-/Script-API möglich)*
+- [ ] Mod-Support *(falls technisch über Plugin-/Script-API möglich alles was du wilst)*
 
 ##  Ab 1'000 Spielern 
 - [ ] Impressum , Datenschutzerklärung & Nutzungsbedingungen auf der Website einbinden
