@@ -2,9 +2,6 @@ import { createNoise2D, createNoise3D } from 'simplex-noise';
 import {
   BlockType,
   getWaterLevel,
-  isLavaBlock,
-  getLavaLevel,
-  lavaTypeFromLevel,
   isSolid,
   isWaterBlock,
   waterTypeFromLevel,
@@ -111,6 +108,48 @@ function smoothStep(value: number): number {
   return t * t * (3 - 2 * t);
 }
 
+type Noise2 = (x: number, y: number) => number;
+
+/** Fraktales Rauschen (mehrere Oktaven), Ergebnis ungefähr in [-1, 1]. */
+function fbm(n: Noise2, x: number, z: number, oct: number): number {
+  let sum = 0;
+  let amp = 1;
+  let norm = 0;
+  let f = 1;
+  for (let i = 0; i < oct; i++) {
+    sum += n(x * f + i * 17.3, z * f - i * 9.1) * amp;
+    norm += amp;
+    amp *= 0.5;
+    f *= 2;
+  }
+  return sum / norm;
+}
+
+/** Weiche stückweise Kurve (wie Minecrafts Terrain-Splines). */
+function spline(t: number, pts: [number, number][]): number {
+  if (t <= pts[0][0]) return pts[0][1];
+  for (let i = 1; i < pts.length; i++) {
+    if (t <= pts[i][0]) {
+      const k = smoothStep((t - pts[i - 1][0]) / (pts[i][0] - pts[i - 1][0]));
+      return pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * k;
+    }
+  }
+  return pts[pts.length - 1][1];
+}
+
+// Kontinentalität -> Basis-Höhe: tiefer Ozean, flache Küste, Ebenen, Hochland
+const HEIGHT_CURVE: [number, number][] = [
+  [-1, 30],
+  [-0.5, 42],
+  [-0.22, 54],
+  [-0.1, 60],
+  [0.0, 64],
+  [0.12, 68],
+  [0.35, 76],
+  [0.7, 90],
+  [1, 102],
+];
+
 interface ColumnSample {
   biome: Biome;
   baseSurfaceY: number;
@@ -136,10 +175,10 @@ function sampleColumn(wx: number, wz: number): ColumnSample {
     };
   }
 
-  // 1. Kontinentalität: Ozean vs. Inland (sehr weiche Übergänge)
-  const cont =
-    contNoise(wx * 0.0009, wz * 0.0009) * 0.72 +
-    contNoise(wx * 0.0024 + 41.2, wz * 0.0024 - 19.8) * 0.28;
+  // 1. Kontinentalität mit Domain-Warping (organische, nicht-gitterartige Küsten)
+  const wpx = wx + contNoise(wx * 0.0031 + 7.7, wz * 0.0031 - 3.1) * 40;
+  const wpz = wz + erosionNoise(wx * 0.0031 - 9.2, wz * 0.0031 + 5.4) * 40;
+  const cont = Math.max(-1, Math.min(1, fbm(contNoise, wpx * 0.0008, wpz * 0.0008, 4) * 1.3));
 
   // 2. Erosion & Peaks/Valleys
   const eros = erosionNoise(wx * 0.0014 - 13.5, wz * 0.0014 + 67.1);
@@ -165,27 +204,11 @@ function sampleColumn(wx: number, wz: number): ColumnSample {
     smoothStep((-0.05 - eros) * 2.2) *
     smoothStep((pv + 0.15) * 1.4);
 
-  // Hügeligeres, kontinuierliches Gelände (ohne Biom-Abhängigkeit -> keine harten Biom-Kanten!)
-  const rollingHills =
-    detailNoise(wx * 0.0048 + 17.3, wz * 0.0048 - 29.1) * 11.5 +
-    detailNoise(wx * 0.0115, wz * 0.0115) * 5.8 +
-    detailNoise(wx * 0.028, wz * 0.028) * 2.1;
-
-  const mediumHills =
-    smoothStep((0.18 - eros) * 2.0) *
-    smoothStep((pv + 0.35) * 1.2) *
-    16;
-
-  const plainsHeight =
-    70 +
-    cont * 12 +
-    (1 - eros) * 10 +
-    pv * 8 +
-    rollingHills +
-    mediumHills;
-
-  const oceanDepth = 42 + (cont + 0.5) * 22 + detailNoise(wx * 0.015, wz * 0.015) * 3;
-  let height = plainsHeight * (1 - oceanFactor) + oceanDepth * oceanFactor;
+  // Basis-Höhe aus Kurve + fraktale Hügel (an Küsten flach, im Inland stärker)
+  const landK = smoothStep((cont + 0.1) * 4);
+  const hillAmp = (0.45 + (1 - eros) * 0.55) * 15;
+  const hills = fbm(detailNoise, wpx * 0.006, wpz * 0.006, 4) * hillAmp * landK;
+  let height = spline(cont, HEIGHT_CURVE) + hills + pv * 5 * landK;
 
   // Gebirgszüge aufsetzen
   if (mountainScore > 0.01) {
@@ -347,7 +370,8 @@ export function hydrateDeepUnderground(cx: number, cz: number, data: ChunkData):
 // Die Planung hängt deshalb NUR von (cx, cz) + Weltseed ab (nicht von Chunk-Daten): so kann jeder
 // Chunk selbst ausrechnen, welche Strukturen aus Nachbar-Chunks in ihn hineinragen, und deren Teile schreiben.
 const STRUCTURE_REACH_CHUNKS = 3; // so weit (in Chunks) werden Nachbar-Strukturen berücksichtigt
-const STRUCTURE_SPACING_CHUNKS = 2; // Mindestabstand zwischen grossen Strukturen und anderen
+const STRUCTURE_SPACING_CHUNKS = 5; // Mindestabstand zwischen Strukturen (grosse Strukturen verdrängen andere)
+const STRUCTURE_CHANCE_ROLL = 0.985; // nur ca. 1,5 % der Chunks bekommen eine Struktur
 const OCEAN_MONUMENT_HEIGHT = 26; // Oberkante des Monuments soll ungefähr auf Meeresspiegel enden
 const BIG_STRUCTURES = new Set<StructureKey>([
   'DESERT_PYRAMID', 'OCEAN_MONUMENT', 'JUNGLE_TEMPLE', 'STONE_CIRCLE', 'ANCIENT_LIBRARY',
@@ -376,7 +400,7 @@ function getStructureCandidate(cx: number, cz: number): StructurePlan | null {
 
   let plan: StructurePlan | null = null;
   const roll = pseudoRand(cx * 7919 + cz * 3571);
-  if (roll > 0.91) {
+  if (roll > STRUCTURE_CHANCE_ROLL) {
     const originX = cx * CHUNK_SIZE;
     const originZ = cz * CHUNK_SIZE;
     const options = BIOME_STRUCTURES[sampleColumn(originX + 8, originZ + 8).biome];
@@ -592,7 +616,7 @@ function generateChunk(cx: number, cz: number, worldType: WorldType): ChunkData 
 
         // Terrain ist solid: Blocktyp nach Tiefe, Wasserlinie und Steilheit wählen
         const isUnderwater = y < SEA_LEVEL || (y === SEA_LEVEL && minNeighborY < SEA_LEVEL);
-        const isBeachZone = !isUnderwater && y <= SEA_LEVEL + 1 && minNeighborY <= SEA_LEVEL;
+        const isBeachZone = !isUnderwater && y <= SEA_LEVEL + 2 && minNeighborY <= SEA_LEVEL + 1;
         const isSteepCliff = maxNeighborDiff >= 3 || (col.isMountain && y >= 112);
 
         let block: BlockType;
@@ -663,7 +687,9 @@ function generateChunk(cx: number, cz: number, worldType: WorldType): ChunkData 
 
       if (bd.treeDensity <= 0) continue;
       const roll = pseudoRand(wx * 1234.567 + wz * 89.123);
-      if (roll >= bd.treeDensity) continue;
+      // Wälder wachsen in Gruppen mit Lichtungen statt gleichmässig verteilt
+      const cluster = 0.3 + 0.7 * smoothStep((detailNoise(wx * 0.018, wz * 0.018) + 0.25) * 1.6);
+      if (roll >= bd.treeDensity * cluster) continue;
 
       if (col.biome === Biome.DESERT) {
         if (groundBlock !== BlockType.SAND && groundBlock !== BlockType.RED_SAND) continue;
@@ -685,6 +711,14 @@ function generateChunk(cx: number, cz: number, worldType: WorldType): ChunkData 
         continue;
       }
 
+      // Kein Baum direkt neben einem anderen Stamm
+      if (
+        data[blockIndex(lx - 1, surfaceY + 1, lz)] === bd.treeLog ||
+        data[blockIndex(lx, surfaceY + 1, lz - 1)] === bd.treeLog
+      ) {
+        continue;
+      }
+
       const rawMaxH = col.biome === Biome.SWAMP ? 6 : bd.treeTrunkMax;
       const rawMinH = col.biome === Biome.SWAMP ? 4 : Math.max(3, bd.treeTrunkMin);
       const trunkH = rawMinH + Math.floor(pseudoRand(wx * 3 + wz) * (rawMaxH - rawMinH + 1));
@@ -693,19 +727,34 @@ function generateChunk(cx: number, cz: number, worldType: WorldType): ChunkData 
         data[blockIndex(lx, surfaceY + ty, lz)] = bd.treeLog;
       }
 
-      const leafRadius = Math.min(3, Math.max(2, bd.treeLeafRadius));
-      for (let ly = trunkH - 1; ly <= trunkH + 1; ly++) {
-        const radius = ly <= trunkH ? leafRadius : Math.max(1, leafRadius - 1);
-        for (let dx = -radius; dx <= radius; dx++) {
-          for (let dz = -radius; dz <= radius; dz++) {
-            if (Math.abs(dx) === radius && Math.abs(dz) === radius) continue;
-            const nlx = lx + dx;
-            const nlz = lz + dz;
-            const ny = surfaceY + ly;
-            if (nlx < 0 || nlx >= CHUNK_SIZE || nlz < 0 || nlz >= CHUNK_SIZE || ny > WORLD_MAX_Y) continue;
-            const leafIdx = blockIndex(nlx, ny, nlz);
-            if (data[leafIdx] === BlockType.AIR) {
-              data[leafIdx] = bd.treeLeaf;
+      const putLeaf = (px: number, py: number, pz2: number) => {
+        if (px < 0 || px >= CHUNK_SIZE || pz2 < 0 || pz2 >= CHUNK_SIZE || py > WORLD_MAX_Y) return;
+        const li = blockIndex(px, py, pz2);
+        if (data[li] === BlockType.AIR) data[li] = bd.treeLeaf;
+      };
+
+      if (col.biome === Biome.TAIGA) {
+        // Fichte: Kegelform
+        for (let ly = 2; ly <= trunkH + 2; ly++) {
+          const r = ly >= trunkH + 2 ? 0 : ly === trunkH + 1 ? 1 : ly % 2 === 0 ? 2 : 1;
+          for (let dx = -r; dx <= r; dx++) {
+            for (let dz = -r; dz <= r; dz++) {
+              if (r > 1 && Math.abs(dx) === r && Math.abs(dz) === r) continue;
+              putLeaf(lx + dx, surfaceY + ly, lz + dz);
+            }
+          }
+        }
+      } else {
+        // Runde, leicht unregelmässige Krone (Ellipsoid)
+        const r = Math.min(3, Math.max(2, bd.treeLeafRadius));
+        const cy = surfaceY + trunkH;
+        for (let dy = -2; dy <= 2; dy++) {
+          for (let dx = -r; dx <= r; dx++) {
+            for (let dz = -r; dz <= r; dz++) {
+              const d = (dx * dx + dz * dz) / (r * r) + (dy * dy) / 5.5;
+              if (d > 1.05) continue;
+              if (d > 0.8 && pseudoRand(wx * 7 + dx * 31 + dz * 17 + dy * 13 + wz * 5) > 0.55) continue;
+              putLeaf(lx + dx, cy + dy, lz + dz);
             }
           }
         }
@@ -747,8 +796,6 @@ class WorldManager {
   // Minecraft-Wasserphysik Queue
   private fluidQueue = new Set<string>();
   private fluidTickTimer = 0;
-  private lavaQueue = new Set<string>();
-  private lavaTickTimer = 0;
 
   constructor() {
     seedWorldNoise(this.seed);
@@ -770,8 +817,6 @@ class WorldManager {
     this.chunkRenderMinY.clear();
     this.fluidQueue.clear();
     this.fluidTickTimer = 0;
-    this.lavaQueue.clear();
-    this.lavaTickTimer = 0;
     hydratedChunks.clear();
   }
 
@@ -943,10 +988,6 @@ class WorldManager {
   }
 
   private enqueueFluidNeighbors(x: number, y: number, z: number): void {
-    for (const key of [
-      `${x},${y},${z}`, `${x + 1},${y},${z}`, `${x - 1},${y},${z}`, `${x},${y},${z + 1}`, `${x},${y},${z - 1}`,
-      `${x},${y + 1},${z}`, `${x},${y - 1},${z}`,
-    ]) this.lavaQueue.add(key);
     this.fluidQueue.add(`${x},${y},${z}`);
     this.fluidQueue.add(`${x + 1},${y},${z}`);
     this.fluidQueue.add(`${x - 1},${y},${z}`);
@@ -993,91 +1034,13 @@ class WorldManager {
       this.markChunkRenderDepth(cx, cz + 1, y);
     }
 
-    if (triggerFluid && (isWaterBlock(type) || isWaterBlock(prev) || isLavaBlock(type) || isLavaBlock(prev) || type === BlockType.AIR)) {
+    if (triggerFluid && (isWaterBlock(type) || isWaterBlock(prev) || type === BlockType.AIR)) {
       this.enqueueFluidNeighbors(x, y, z);
     }
   }
 
   // Minecraft-Wasserphysik Tick (wird im Render-Loop aufgerufen)
-  /**
-   * Lava: fließt langsamer und kürzer als Wasser (Quelle = 4, Fluss 3…1).
-   * Trifft sie auf Wasser, wird die Quelle zu Obsidian, fließende Lava zu Bruchstein.
-   */
-  private tickLava(dt: number): void {
-    if (this.lavaQueue.size === 0) return;
-    this.lavaTickTimer += dt;
-    if (this.lavaTickTimer < 1.2) return;
-    this.lavaTickTimer = 0;
-
-    const batch: string[] = [];
-    for (const key of this.lavaQueue) {
-      batch.push(key);
-      this.lavaQueue.delete(key);
-      if (batch.length >= 48) break;
-    }
-    const dirs: [number, number][] = [[1, 0], [-1, 0], [0, 1], [0, -1]];
-
-    for (const key of batch) {
-      const [xs, ys, zs] = key.split(',');
-      const x = Number(xs), y = Number(ys), z = Number(zs);
-      if (y <= WORLD_MIN_Y || y > WORLD_MAX_Y) continue;
-      const current = this.getBlock(x, y, z);
-      const above = this.getBlock(x, y + 1, z);
-      const below = this.getBlock(x, y - 1, z);
-
-      // Wasser-Kontakt: Obsidian / Bruchstein
-      if (isLavaBlock(current)) {
-        const wet = isWaterBlock(above) ||
-          dirs.some(([dx, dz]) => isWaterBlock(this.getBlock(x + dx, y, z + dz)));
-        if (wet) {
-          this.setBlock(x, y, z, current === BlockType.LAVA ? BlockType.OBSIDIAN : BlockType.COBBLESTONE, true);
-          continue;
-        }
-      }
-
-      // Fließende Lava neu berechnen
-      if (current !== BlockType.LAVA && (current === BlockType.AIR || isLavaBlock(current))) {
-        let target = 0;
-        if (isLavaBlock(above)) target = 3;
-        else {
-          for (const [dx, dz] of dirs) {
-            const lvl = getLavaLevel(this.getBlock(x + dx, y, z + dz));
-            if (lvl - 1 > target) target = lvl - 1;
-          }
-        }
-        const next = lavaTypeFromLevel(target);
-        if (next !== current) {
-          if (next !== BlockType.AIR && (isWaterBlock(above) || dirs.some(([dx, dz]) => isWaterBlock(this.getBlock(x + dx, y, z + dz))))) {
-            this.setBlock(x, y, z, BlockType.COBBLESTONE, true);
-            continue;
-          }
-          this.setBlock(x, y, z, next, true);
-        }
-      }
-
-      // Ausbreiten
-      const updated = this.getBlock(x, y, z);
-      const level = getLavaLevel(updated);
-      if (level <= 0) continue;
-      if (below === BlockType.AIR) {
-        this.setBlock(x, y - 1, z, BlockType.LAVA_FLOW_3, true);
-      } else if (isWaterBlock(below)) {
-        this.setBlock(x, y - 1, z, BlockType.STONE, true);
-      } else if (!isLavaBlock(below) && level > 1) {
-        const spread = lavaTypeFromLevel(level - 1);
-        for (const [dx, dz] of dirs) {
-          const nx = x + dx, nz = z + dz;
-          const nb = this.getBlock(nx, y, nz);
-          if (nb === BlockType.AIR || (isLavaBlock(nb) && nb !== BlockType.LAVA && getLavaLevel(nb) < level - 1)) {
-            this.setBlock(nx, y, nz, spread, true);
-          }
-        }
-      }
-    }
-  }
-
   tickFluids(dt: number): void {
-    this.tickLava(dt);
     if (this.fluidQueue.size === 0) return;
     this.fluidTickTimer += dt;
     if (this.fluidTickTimer < 0.2) return; // 5 Wasser-Ticks pro Sekunde
@@ -1192,4 +1155,3 @@ class WorldManager {
 }
 
 export const worldManager = new WorldManager();
-
