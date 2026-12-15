@@ -37,6 +37,10 @@ export interface MobState {
   hasLos: boolean;
   burning: boolean;
   skyTimer: number;
+  /** Luftvorrat in Sekunden (Ertrinken) */
+  air: number;
+  /** Zeit bis zum nächsten Lava-/Ertrinkungsschaden */
+  envTimer: number;
 }
 
 export interface MobSpec {
@@ -77,7 +81,7 @@ function makeMob(id: number, type: MobType, pos: [number, number, number], yaw: 
     state: 'idle', deathTimer: 0, hitFlash: 0, attackCooldown: 0, patrolTimer: 0,
     patrolDir: [0, 0], fleeTimer: 0, stepTimer: 0, dropEmitted: false,
     fuse: 0, onGround: false, strafeDir: 1, strafeTimer: 0, stuckTimer: 0,
-    memTimer: 0, target: [pos[0], pos[2]], hopTimer: 0, losTimer: 0, hasLos: false, burning: false, skyTimer: 0,
+    memTimer: 0, target: [pos[0], pos[2]], hopTimer: 0, losTimer: 0, hasLos: false, burning: false, skyTimer: 0, air: 12, envTimer: 0,
   };
 }
 

@@ -127,7 +127,7 @@ function defaultGameState(mode: 'CREATIVE' | 'SURVIVAL', modeLocked: boolean): W
     inventorySlots: inventory.slots,
     armorSlots: createEmptyArmor(),
     offhandSlot: null,
-    position: { x: 8, y: 120, z: 8 },
+    position: { x: 8, y: 80, z: 8 },
     viewDistance: getSettings().viewDistance, fogEnabled: getSettings().fogEnabled,
     worldBorderEnabled: getSettings().worldBorderEnabled,
     chests: [], furnaces: [],
@@ -1857,11 +1857,10 @@ export default function Game() {
             color:'#ffe0c8', fontSize:11, fontWeight:700, textAlign:'center',
             fontFamily:'"Courier New", monospace', pointerEvents:'none',
           }}
-        >Border Deactivatet</div>
+        >⚠ WELTGRENZE DEAKTIVIERT — Teleportieren und Reisen über die Grenze möglich</div>
       )}
 
-      
-{/* ── Top HUD status and controls ───────────────────────── */}
+      {/* ── Top HUD status and controls ───────────────────────── */}
       {started && !dead && (
         <>
           <div
@@ -1898,108 +1897,105 @@ export default function Game() {
               gap: 6, pointerEvents: 'none',
             }}
           >
+          <button
+            type="button"
+            aria-label={thirdPerson ? 'Zur Ego-Perspektive wechseln' : 'Zur Third-Person-Perspektive wechseln'}
+            aria-pressed={thirdPerson}
+            data-touch-btn="1"
+            onTouchStart={event => { event.stopPropagation(); event.preventDefault(); setThirdPerson(value => !value); }}
+            onClick={() => setThirdPerson(value => !value)}
+            style={{ ...HUD_PILL_STYLE, cursor: 'pointer', pointerEvents: 'auto' }}
+          >{thirdPerson ? '3RD PERSON' : '1ST PERSON'}</button>
+          {supportsTouchControls && (
             <button
               type="button"
-              aria-label={thirdPerson ? 'Zur Ego-Perspektive wechseln' : 'Zur Third-Person-Perspektive wechseln'}
-              aria-pressed={thirdPerson}
+              aria-label={settings.showStats ? 'F3-Debug-HUD ausblenden' : 'F3-Debug-HUD einblenden'}
+              aria-pressed={settings.showStats}
+              title="F3 Debug-HUD"
               data-touch-btn="1"
-              onPointerDown={e => {
-                e.stopPropagation();
-                setThirdPerson(value => !value);
+              onTouchStart={event => {
+                event.stopPropagation();
+                event.preventDefault();
+                updateSettings({ showStats: !getSettings().showStats });
               }}
-              style={{ ...HUD_PILL_STYLE, cursor: 'pointer', pointerEvents: 'auto', touchAction: 'manipulation' }}
-            >{thirdPerson ? '3RD PERSON' : '1ST PERSON'}</button>
-
-            {supportsTouchControls && (
-              <button
-                type="button"
-                aria-label={settings.showStats ? 'F3-Debug-HUD ausblenden' : 'F3-Debug-HUD einblenden'}
-                aria-pressed={settings.showStats}
-                title="F3 Debug-HUD"
-                data-touch-btn="1"
-                onPointerDown={e => {
-                  e.stopPropagation();
-                  updateSettings({ showStats: !getSettings().showStats });
-                }}
-                style={{
-                  ...HUD_PILL_STYLE,
-                  pointerEvents: 'auto', cursor: 'pointer', touchAction: 'manipulation',
-                  background: settings.showStats ? 'rgba(80,80,80,0.96)' : HUD_PILL_STYLE.background,
-                }}
-              >F3</button>
-            )}
-
-            <button
-              type="button"
-              aria-label="Inventar öffnen"
-              data-touch-btn="1"
-              onPointerDown={e => {
-                e.stopPropagation();
-                handleInventoryToggle();
-              }}
+              onClick={() => updateSettings({ showStats: !getSettings().showStats })}
               style={{
                 ...HUD_PILL_STYLE,
-                pointerEvents: 'auto', cursor: 'pointer', touchAction: 'manipulation',
+                pointerEvents: 'auto', cursor: 'pointer',
+                background: settings.showStats ? 'rgba(80,80,80,0.96)' : HUD_PILL_STYLE.background,
               }}
-            >Inventory</button>
-
-            {!gamePaused && multiplayerRole === 'host' && multiplayerCode && (
-              <div style={{ ...HUD_PILL_STYLE, gap: 8, pointerEvents: 'auto' }}>
-                <span>{multiplayerCode}</span>
-                <button
-                  type="button"
-                  data-touch-btn="1"
-                  aria-label="Web-Welt-Code kopieren"
-                  onPointerDown={e => {
-                    e.stopPropagation();
-                    const clipboard = navigator.clipboard;
-                    if (clipboard) {
-                      void clipboard.writeText(multiplayerCode)
-                        .then(() => setMultiplayerStatus('Code kopiert.'))
-                        .catch(() => setMultiplayerStatus(`Code: ${multiplayerCode}`));
-                    } else {
-                      setMultiplayerStatus(`Code: ${multiplayerCode}`);
-                    }
-                  }}
-                  style={{ ...HUD_PILL_STYLE, cursor: 'pointer', touchAction: 'manipulation' }}
-                >KOPIEREN</button>
-              </div>
-            )}
-
-            {!gamePaused && (
-              <>
-                <button
-                  type="button"
-                  aria-label="Pausenmenü öffnen"
-                  title="Pausenmenü"
-                  data-touch-btn="1"
-                  onPointerDown={e => {
-                    e.stopPropagation();
-                    handlePauseGame();
-                  }}
-                  style={{
-                    ...HUD_PILL_STYLE,
-                    cursor: 'pointer', pointerEvents: 'auto', touchAction: 'manipulation',
-                  }}
-                >Ⅱ MENU</button>
-
-                <button
-                  type="button"
-                  className="mobile-chat-toggle"
-                  aria-label={chatOpen ? 'Chat schließen' : 'Chat öffnen'}
-                  title="Chat"
-                  data-touch-btn="1"
-                  onPointerDown={e => {
-                    e.stopPropagation();
-                    setChatOpen(open => !open);
-                  }}
-                  style={{
-                    ...HUD_PILL_STYLE,
-                    cursor: 'pointer', pointerEvents: 'auto', touchAction: 'manipulation',
-                  }}
-                > CHAT</button>
-              </>
-            )}
+            >F3</button>
+          )}
+          <button
+            type="button"
+            aria-label="Inventar öffnen"
+            data-touch-btn="1"
+            onTouchStart={e => { e.stopPropagation(); e.preventDefault(); handleInventoryToggle(); }}
+            onClick={handleInventoryToggle}
+            style={{
+              ...HUD_PILL_STYLE,
+              pointerEvents: 'auto', cursor: 'pointer',
+            }}
+          >Inventory</button>
+          {!gamePaused && !survivalRulesLocked && (
+            <div
+              data-touch-btn="1"
+              onTouchStart={event => { event.stopPropagation(); touchRef.current.toggleMode = true; }}
+              onTouchEnd={event => { event.stopPropagation(); touchRef.current.toggleMode = false; }}
+              onTouchCancel={event => { event.stopPropagation(); touchRef.current.toggleMode = false; }}
+              style={{ ...HUD_PILL_STYLE, pointerEvents: 'auto', cursor: 'pointer' }}
+            >⚙ MODE</div>
+          )}
+          {!gamePaused && multiplayerRole === 'host' && multiplayerCode && (
+            <div style={{ ...HUD_PILL_STYLE, gap: 8, pointerEvents: 'auto' }}>
+              <span>{multiplayerCode}</span>
+              <button
+                type="button"
+                data-touch-btn="1"
+                aria-label="Web-Welt-Code kopieren"
+                onClick={() => {
+                  const clipboard = navigator.clipboard;
+                  if (clipboard) {
+                    void clipboard.writeText(multiplayerCode)
+                      .then(() => setMultiplayerStatus('Code kopiert.'))
+                      .catch(() => setMultiplayerStatus(`Code: ${multiplayerCode}`));
+                  } else {
+                    setMultiplayerStatus(`Code: ${multiplayerCode}`);
+                  }
+                }}
+                style={{ ...HUD_PILL_STYLE, cursor: 'pointer' }}
+              >KOPIEREN</button>
+            </div>
+          )}
+          {!gamePaused && (
+            <>
+              <button
+                type="button"
+                aria-label="Pausenmenü öffnen"
+                title="Pausenmenü"
+                data-touch-btn="1"
+                onClick={handlePauseGame}
+                onTouchStart={event => { event.stopPropagation(); event.preventDefault(); handlePauseGame(); }}
+                style={{
+                  ...HUD_PILL_STYLE,
+                  cursor: 'pointer', pointerEvents: 'auto',
+                }}
+              >Ⅱ MENU</button>
+              <button
+                type="button"
+                className="mobile-chat-toggle"
+                aria-label={chatOpen ? 'Chat schließen' : 'Chat öffnen'}
+                title="Chat"
+                data-touch-btn="1"
+                onClick={() => setChatOpen(open => !open)}
+                onTouchStart={event => { event.stopPropagation(); event.preventDefault(); setChatOpen(open => !open); }}
+                style={{
+                  ...HUD_PILL_STYLE,
+                  cursor: 'pointer', pointerEvents: 'auto',
+                }}
+              > CHAT</button>
+            </>
+          )}
           </div>
         </>
       )}

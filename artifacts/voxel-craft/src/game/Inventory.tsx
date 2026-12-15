@@ -48,7 +48,8 @@ function getBlockCat(t: BlockType): Cat {
 }
 
 const isWaterType = (t: number) =>
-  t === BlockType.WATER || (t >= BlockType.WATER_FLOW_7 && t <= BlockType.WATER_FLOW_1);
+  t === BlockType.WATER || (t >= BlockType.WATER_FLOW_7 && t <= BlockType.WATER_FLOW_1) ||
+  (t >= BlockType.LAVA_FLOW_3 && t <= BlockType.LAVA_FLOW_1);
 const PALETTE: BlockType[] = Array.from({ length: BlockType.STRING }, (_, i) => i + 1)
   .filter(t => !isWaterType(t)) as BlockType[];
 

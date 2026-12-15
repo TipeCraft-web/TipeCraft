@@ -1,7 +1,7 @@
 import { useRef, type CSSProperties, type ReactNode } from 'react';
 import { BlockType, BLOCK_COLORS, isItemOnly } from './blocks';
 import { blockTextureUrl } from './textures';
-import { getToolIconStyle } from './itemIcons';
+import { getToolIconStyle, itemIconIsCube } from './itemIcons';
 import type { InventorySlot } from './inventoryModel';
 
 export const UI_FONT = '"Courier New", monospace';
@@ -15,6 +15,9 @@ export function colorStr(t: BlockType): string {
 
 export function blockSwatch(type: BlockType, size: number): CSSProperties {
   const itemOnly = isItemOnly(type);
+  if (!itemOnly && itemIconIsCube(type)) {
+    return { width: size, height: size, boxSizing: 'border-box', ...getToolIconStyle(type) };
+  }
   return {
     width: size, height: size, borderRadius: 2,
     backgroundColor: itemOnly ? 'transparent' : colorStr(type),

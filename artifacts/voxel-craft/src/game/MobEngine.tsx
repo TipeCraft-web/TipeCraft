@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { BlockType, isSolid, isWaterBlock } from './blocks';
+import { BlockType, isSolid, isWaterBlock, isLavaBlock } from './blocks';
 import {
   applyMobSnapshot, cleanDeadMobs, clearMobs, createMobSnapshot, getLivingAnimalCount, getMobDrops,
   getMobs, getProjectiles, MAX_PROJECTILES, MOB_SPECS, spawnArrow, spawnMob,
@@ -465,6 +465,42 @@ function updateMob(mob: MobState, c: Ctx): void {
     mob.deathTimer = 0;
     mob.dropEmitted = true;
     return;
+  }
+
+  // Ertrinken: Kopf unter Wasser → Luft läuft ab, danach 2 Schaden pro Sekunde. Lava verbrennt.
+  {
+    const bx = Math.floor(mob.pos[0]), bz = Math.floor(mob.pos[2]);
+    const headUnder = isWaterBlock(worldManager.getBlock(bx, Math.floor(mob.pos[1] + spec.h * 0.9), bz));
+    const inLava = isLavaBlock(worldManager.getBlock(bx, Math.floor(mob.pos[1] + 0.3), bz));
+    let envDamage = 0;
+    if (headUnder) {
+      mob.air -= dt;
+      if (mob.air <= 0) {
+        mob.envTimer -= dt;
+        if (mob.envTimer <= 0) { mob.envTimer = 1; envDamage = 2; }
+      }
+    } else {
+      mob.air = Math.min(12, mob.air + dt * 4);
+    }
+    if (inLava) {
+      mob.burning = true;
+      mob.envTimer -= dt;
+      if (mob.envTimer <= 0) { mob.envTimer = 0.5; envDamage = Math.max(envDamage, 4); }
+    }
+    if (envDamage > 0) {
+      mob.health -= envDamage;
+      mob.hitFlash = 0.25;
+      playMobSound('hit', mob.type, 0.1);
+      if (mob.health <= 0) {
+        mob.health = 0;
+        mob.burning = false;
+        mob.fuse = 0;
+        mob.state = 'dead';
+        mob.deathTimer = 0.7;
+        playMobSound('death', mob.type, 0.1);
+        return;
+      }
+    }
   }
 
   // Daylight: exposed hostiles catch fire and take damage until they die; water or shade puts it out.

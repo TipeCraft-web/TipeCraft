@@ -2,6 +2,9 @@ import { createNoise2D, createNoise3D } from 'simplex-noise';
 import {
   BlockType,
   getWaterLevel,
+  isLavaBlock,
+  getLavaLevel,
+  lavaTypeFromLevel,
   isSolid,
   isWaterBlock,
   waterTypeFromLevel,
@@ -744,6 +747,8 @@ class WorldManager {
   // Minecraft-Wasserphysik Queue
   private fluidQueue = new Set<string>();
   private fluidTickTimer = 0;
+  private lavaQueue = new Set<string>();
+  private lavaTickTimer = 0;
 
   constructor() {
     seedWorldNoise(this.seed);
@@ -765,6 +770,8 @@ class WorldManager {
     this.chunkRenderMinY.clear();
     this.fluidQueue.clear();
     this.fluidTickTimer = 0;
+    this.lavaQueue.clear();
+    this.lavaTickTimer = 0;
     hydratedChunks.clear();
   }
 
@@ -936,6 +943,10 @@ class WorldManager {
   }
 
   private enqueueFluidNeighbors(x: number, y: number, z: number): void {
+    for (const key of [
+      `${x},${y},${z}`, `${x + 1},${y},${z}`, `${x - 1},${y},${z}`, `${x},${y},${z + 1}`, `${x},${y},${z - 1}`,
+      `${x},${y + 1},${z}`, `${x},${y - 1},${z}`,
+    ]) this.lavaQueue.add(key);
     this.fluidQueue.add(`${x},${y},${z}`);
     this.fluidQueue.add(`${x + 1},${y},${z}`);
     this.fluidQueue.add(`${x - 1},${y},${z}`);
@@ -982,13 +993,91 @@ class WorldManager {
       this.markChunkRenderDepth(cx, cz + 1, y);
     }
 
-    if (triggerFluid && (isWaterBlock(type) || isWaterBlock(prev) || type === BlockType.AIR)) {
+    if (triggerFluid && (isWaterBlock(type) || isWaterBlock(prev) || isLavaBlock(type) || isLavaBlock(prev) || type === BlockType.AIR)) {
       this.enqueueFluidNeighbors(x, y, z);
     }
   }
 
   // Minecraft-Wasserphysik Tick (wird im Render-Loop aufgerufen)
+  /**
+   * Lava: fließt langsamer und kürzer als Wasser (Quelle = 4, Fluss 3…1).
+   * Trifft sie auf Wasser, wird die Quelle zu Obsidian, fließende Lava zu Bruchstein.
+   */
+  private tickLava(dt: number): void {
+    if (this.lavaQueue.size === 0) return;
+    this.lavaTickTimer += dt;
+    if (this.lavaTickTimer < 1.2) return;
+    this.lavaTickTimer = 0;
+
+    const batch: string[] = [];
+    for (const key of this.lavaQueue) {
+      batch.push(key);
+      this.lavaQueue.delete(key);
+      if (batch.length >= 48) break;
+    }
+    const dirs: [number, number][] = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+
+    for (const key of batch) {
+      const [xs, ys, zs] = key.split(',');
+      const x = Number(xs), y = Number(ys), z = Number(zs);
+      if (y <= WORLD_MIN_Y || y > WORLD_MAX_Y) continue;
+      const current = this.getBlock(x, y, z);
+      const above = this.getBlock(x, y + 1, z);
+      const below = this.getBlock(x, y - 1, z);
+
+      // Wasser-Kontakt: Obsidian / Bruchstein
+      if (isLavaBlock(current)) {
+        const wet = isWaterBlock(above) ||
+          dirs.some(([dx, dz]) => isWaterBlock(this.getBlock(x + dx, y, z + dz)));
+        if (wet) {
+          this.setBlock(x, y, z, current === BlockType.LAVA ? BlockType.OBSIDIAN : BlockType.COBBLESTONE, true);
+          continue;
+        }
+      }
+
+      // Fließende Lava neu berechnen
+      if (current !== BlockType.LAVA && (current === BlockType.AIR || isLavaBlock(current))) {
+        let target = 0;
+        if (isLavaBlock(above)) target = 3;
+        else {
+          for (const [dx, dz] of dirs) {
+            const lvl = getLavaLevel(this.getBlock(x + dx, y, z + dz));
+            if (lvl - 1 > target) target = lvl - 1;
+          }
+        }
+        const next = lavaTypeFromLevel(target);
+        if (next !== current) {
+          if (next !== BlockType.AIR && (isWaterBlock(above) || dirs.some(([dx, dz]) => isWaterBlock(this.getBlock(x + dx, y, z + dz))))) {
+            this.setBlock(x, y, z, BlockType.COBBLESTONE, true);
+            continue;
+          }
+          this.setBlock(x, y, z, next, true);
+        }
+      }
+
+      // Ausbreiten
+      const updated = this.getBlock(x, y, z);
+      const level = getLavaLevel(updated);
+      if (level <= 0) continue;
+      if (below === BlockType.AIR) {
+        this.setBlock(x, y - 1, z, BlockType.LAVA_FLOW_3, true);
+      } else if (isWaterBlock(below)) {
+        this.setBlock(x, y - 1, z, BlockType.STONE, true);
+      } else if (!isLavaBlock(below) && level > 1) {
+        const spread = lavaTypeFromLevel(level - 1);
+        for (const [dx, dz] of dirs) {
+          const nx = x + dx, nz = z + dz;
+          const nb = this.getBlock(nx, y, nz);
+          if (nb === BlockType.AIR || (isLavaBlock(nb) && nb !== BlockType.LAVA && getLavaLevel(nb) < level - 1)) {
+            this.setBlock(nx, y, nz, spread, true);
+          }
+        }
+      }
+    }
+  }
+
   tickFluids(dt: number): void {
+    this.tickLava(dt);
     if (this.fluidQueue.size === 0) return;
     this.fluidTickTimer += dt;
     if (this.fluidTickTimer < 0.2) return; // 5 Wasser-Ticks pro Sekunde

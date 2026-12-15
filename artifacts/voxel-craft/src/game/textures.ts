@@ -179,6 +179,9 @@ const PATS: Record<number, Pat> = {
   [BlockType.CRAFTING_TABLE]: rings(),
   [BlockType.FURNACE]:        mosaic(18),
   [BlockType.LAVA]:           magmaPat(),
+  [BlockType.LAVA_FLOW_3]:    magmaPat(),
+  [BlockType.LAVA_FLOW_2]:    magmaPat(),
+  [BlockType.LAVA_FLOW_1]:    magmaPat(),
   [BlockType.COBBLED_DEEPSLATE]: mosaic(22),
   [BlockType.MOSS_BLOCK]:     noisePat(86, 0.22),
 };

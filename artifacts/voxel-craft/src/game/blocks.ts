@@ -125,8 +125,9 @@ export enum BlockType {
   KELP_BLOCK=219, LILY_PAD=220,
 
   // More
-  LAPIS_BLOCK_DARK=221, IRON_BARS=222, CHAIN_BLOCK=223,
-  TARGET_BLOCK=224, RAW_STONE=225,
+  LAPIS_BLOCK_DARK=221, IRON_BARS=222,
+  // Fließende Lava-Stufen (3 = stärkster Fluss, 1 = Rand); LAVA (201) ist der Quellblock
+  LAVA_FLOW_3=223, LAVA_FLOW_2=224, LAVA_FLOW_1=225,
 
   // Inventory-only items and equipment
   STICK=226, COAL=227, DIAMOND=228, IRON_INGOT=229,
@@ -386,9 +387,9 @@ export const BLOCK_COLORS: Record<number, [number,number,number]> = {
   [BlockType.LILY_PAD]:   h(0x287828),
   [BlockType.LAPIS_BLOCK_DARK]: h(0x102060),
   [BlockType.IRON_BARS]:  h(0x808888),
-  [BlockType.CHAIN_BLOCK]: h(0x505858),
-  [BlockType.TARGET_BLOCK]: h(0xD03028),
-  [BlockType.RAW_STONE]:  h(0x888888),
+  [BlockType.LAVA_FLOW_3]: h(0xFF4400),
+  [BlockType.LAVA_FLOW_2]: h(0xFF4400),
+  [BlockType.LAVA_FLOW_1]: h(0xFF4400),
   [BlockType.STICK]: h(0x9b6b3d),
   [BlockType.COAL]: h(0x292929),
   [BlockType.DIAMOND]: h(0x51d9dc),
@@ -546,8 +547,8 @@ export const BLOCK_NAMES: Record<number, string> = {
   [BlockType.DRIPSTONE_BLOCK]:'Dripstone Block',[BlockType.ROOTED_GRASS]:'Rooted Grass',
   [BlockType.SEAGRASS_BLOCK]:'Seagrass',[BlockType.KELP_BLOCK]:'Kelp Block',
   [BlockType.LILY_PAD]:'Lily Pad',[BlockType.LAPIS_BLOCK_DARK]:'Dark Lapis Block',
-  [BlockType.IRON_BARS]:'Iron Bars',[BlockType.CHAIN_BLOCK]:'Chain',
-  [BlockType.TARGET_BLOCK]:'Target',[BlockType.RAW_STONE]:'Raw Stone',
+  [BlockType.IRON_BARS]:'Iron Bars',[BlockType.LAVA_FLOW_3]:'Lava',
+  [BlockType.LAVA_FLOW_2]:'Lava',[BlockType.LAVA_FLOW_1]:'Lava',
   [BlockType.STICK]:'Stock',[BlockType.COAL]:'Kohle',
   [BlockType.DIAMOND]:'Diamant',[BlockType.IRON_INGOT]:'Eisenbarren',
   [BlockType.WOODEN_PICKAXE]:'Holzspitzhacke',[BlockType.STONE_PICKAXE]:'Steinspitzhacke',
@@ -614,8 +615,36 @@ export function waterTypeFromLevel(level: number): BlockType {
   return (BlockType.WATER_FLOW_7 + (7 - level)) as BlockType;
 }
 
+export function isLavaBlock(type: BlockType): boolean {
+  return type === BlockType.LAVA || (type >= BlockType.LAVA_FLOW_3 && type <= BlockType.LAVA_FLOW_1);
+}
+
+/** Lava-Level: Quelle = 4, Fluss 3 … 1 */
+export function getLavaLevel(type: BlockType): number {
+  if (type === BlockType.LAVA) return 4;
+  if (type === BlockType.LAVA_FLOW_3) return 3;
+  if (type === BlockType.LAVA_FLOW_2) return 2;
+  if (type === BlockType.LAVA_FLOW_1) return 1;
+  return 0;
+}
+
+export function lavaTypeFromLevel(level: number): BlockType {
+  if (level >= 4) return BlockType.LAVA;
+  if (level === 3) return BlockType.LAVA_FLOW_3;
+  if (level === 2) return BlockType.LAVA_FLOW_2;
+  if (level === 1) return BlockType.LAVA_FLOW_1;
+  return BlockType.AIR;
+}
+
+/** Wasser oder Lava */
+export function isFluidBlock(type: BlockType): boolean {
+  return isWaterBlock(type) || isLavaBlock(type);
+}
+
 export function isPlaceableBlock(type: BlockType): boolean {
-  return type !== BlockType.AIR && !isItemOnly(type) && !(type >= BlockType.WATER_FLOW_7 && type <= BlockType.WATER_FLOW_1);
+  return type !== BlockType.AIR && !isItemOnly(type) &&
+    !(type >= BlockType.WATER_FLOW_7 && type <= BlockType.WATER_FLOW_1) &&
+    !(type >= BlockType.LAVA_FLOW_3 && type <= BlockType.LAVA_FLOW_1);
 }
 
 function pickaxeTier(type: BlockType): number {
@@ -761,7 +790,7 @@ const PICKAXE_EFFECTIVE_BLOCKS = new Set<BlockType>([
 ]);
 
 export function getBlockHardness(block: BlockType): number {
-  if (block === BlockType.AIR || isWaterBlock(block) || block === BlockType.LAVA) return 0;
+  if (block === BlockType.AIR || isWaterBlock(block) || isLavaBlock(block)) return 0;
   return HARDNESS_OVERRIDES[block]
     ?? (LEAF_BLOCKS.has(block) ? 1 : PICKAXE_BLOCKS.has(block) ? 10 : 4);
 }
@@ -829,12 +858,12 @@ export function getSwordDamage(heldItem: BlockType): number {
 }
 
 export function isSolid(type: BlockType): boolean {
-  return type !== BlockType.AIR && !isWaterBlock(type) && type !== BlockType.LAVA;
+  return type !== BlockType.AIR && !isWaterBlock(type) && !isLavaBlock(type);
 }
 
 export function isTransparent(type: BlockType): boolean {
   return (
-    type === BlockType.AIR || isWaterBlock(type) || type === BlockType.LAVA ||
+    type === BlockType.AIR || isWaterBlock(type) || isLavaBlock(type) ||
     type === BlockType.LEAF || type === BlockType.GLASS || type === BlockType.CACTUS ||
     type === BlockType.BIRCH_LEAF || type === BlockType.SPRUCE_LEAF ||
     type === BlockType.DARK_OAK_LEAF || type === BlockType.JUNGLE_LEAF ||
@@ -852,7 +881,7 @@ export function isLightEmitting(type: BlockType): boolean {
   return type === BlockType.GLOWSTONE || type === BlockType.SEA_LANTERN ||
     type === BlockType.LANTERN || type === BlockType.SHROOMLIGHT ||
     type === BlockType.JACK_O_LANTERN || type === BlockType.BEACON ||
-    type === BlockType.LAVA || type === BlockType.MAGMA || type === BlockType.SOUL_FIRE;
+    isLavaBlock(type) || type === BlockType.MAGMA || type === BlockType.SOUL_FIRE;
 }
 
 export function getBlockLightEmission(type: BlockType): number {
@@ -864,6 +893,9 @@ export function getBlockLightEmission(type: BlockType): number {
     case BlockType.JACK_O_LANTERN:
     case BlockType.BEACON:
     case BlockType.LAVA:
+    case BlockType.LAVA_FLOW_3:
+    case BlockType.LAVA_FLOW_2:
+    case BlockType.LAVA_FLOW_1:
       return 15;
     case BlockType.RESPAWN_ANCHOR:
     case BlockType.SOUL_FIRE:

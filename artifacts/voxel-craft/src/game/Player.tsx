@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { Controls } from './Game';
 import { worldManager, CHUNK_SIZE, WORLD_MIN_Y, WORLD_BORDER_LIMIT } from './worldGen';
 import {
-  BlockType, BLOCK_COLORS, isSolid, isWaterBlock, canHarvestBlockWithTool, getBlockDrop,
+  BlockType, BLOCK_COLORS, isSolid, isWaterBlock, isLavaBlock, canHarvestBlockWithTool, getBlockDrop,
   getBlockHardness, getMiningSpeedMultiplier,
   getSwordDamage, isPlaceableBlock,
 } from './blocks';
@@ -18,6 +18,7 @@ import { getSettings } from './settings';
 import { getAtlas, getBlockDropTextures } from './textures';
 import PlayerAvatar from './PlayerAvatar';
 import { ItemSprite } from './ItemSprite';
+import BowModel from './BowModel';
 import type { DebugTargetBlock } from './Game';
 import type { RemotePlayerSnapshot } from './RemotePlayerAvatar';
 import { advanceHunger, applyNaturalRegeneration, damageHealth, eatFood, getFallDamage, isFood } from './survivalSystem';
@@ -108,6 +109,18 @@ function collidesAt(pos: THREE.Vector3): boolean {
   return false;
 }
 
+function isBodyInLava(pos: THREE.Vector3): boolean {
+  const hw = PLAYER_W / 2;
+  const x0 = Math.floor(pos.x - hw), x1 = Math.floor(pos.x + hw - 0.001);
+  const y0 = Math.floor(pos.y + 0.1), y1 = Math.floor(pos.y + PLAYER_H - 0.2);
+  const z0 = Math.floor(pos.z - hw), z1 = Math.floor(pos.z + hw - 0.001);
+  for (let bx = x0; bx <= x1; bx++)
+    for (let by = y0; by <= y1; by++)
+      for (let bz = z0; bz <= z1; bz++)
+        if (isLavaBlock(worldManager.getBlock(bx, by, bz))) return true;
+  return false;
+}
+
 function isBodyInWater(pos: THREE.Vector3): boolean {
   const hw = PLAYER_W / 2;
   const x0 = Math.floor(pos.x - hw), x1 = Math.floor(pos.x + hw - 0.001);
@@ -152,13 +165,16 @@ function raycastRemotePlayers(
   let closest: { playerId: string; distance: number } | null = null;
   const ray = direction.clone().normalize();
   for (const player of players) {
-    const center = new THREE.Vector3(player.x, player.y + 0.9, player.z);
-    const toCenter = center.sub(origin);
-    const distance = toCenter.dot(ray);
-    if (distance < 0 || distance > maxDistance) continue;
-    const closestPoint = origin.clone().addScaledVector(ray, distance);
-    if (closestPoint.distanceTo(center) > 0.65) continue;
-    if (!closest || distance < closest.distance) closest = { playerId: player.playerId, distance };
+    // Körper als Kapsel testen (Fuß-, Mitte-, Kopfhöhe), Trefferradius 0,6
+    for (const offset of [0.35, 0.9, 1.45]) {
+      const center = new THREE.Vector3(player.x, player.y + offset, player.z);
+      const toCenter = center.clone().sub(origin);
+      const distance = toCenter.dot(ray);
+      if (distance < 0 || distance > maxDistance) continue;
+      const closestPoint = origin.clone().addScaledVector(ray, distance);
+      if (closestPoint.distanceTo(center) > 0.6) continue;
+      if (!closest || distance < closest.distance) closest = { playerId: player.playerId, distance };
+    }
   }
   return closest;
 }
@@ -294,6 +310,8 @@ export default function Player({
   const swayRef = useRef({ x: 0, y: 0, lastYaw: 0, lastPitch: 0, lastX: 0, lastZ: 0, speed: 0 });
   const bowHandRef = useRef<THREE.Group | null>(null);
   const bowChargeStartRef = useRef<number | null>(null);
+  const bowReleasedAtRef = useRef(-Infinity);
+  const bowHasArrowRef = useRef(true);
   const bowChargeRef = useRef(0);
   const swingStartRef = useRef(-Infinity);
   const lastSwingAtRef = useRef(-Infinity);
@@ -309,6 +327,7 @@ export default function Player({
   const oxygenRef = useRef(MAX_OXYGEN);
   const oxygenTimerRef = useRef(0);
   const drownTimerRef = useRef(0);
+  const lavaDamageTimerRef = useRef(0);
   const lastRenderedBubblesRef = useRef(-1);
 
   useEffect(() => {
@@ -589,7 +608,15 @@ export default function Player({
     }
     prevToggle.current = t.toggleMode;
 
-    const inWater = isBodyInWater(pos.current);
+    const inLava = isBodyInLava(pos.current);
+    const inWater = isBodyInWater(pos.current) || inLava;
+    if (inLava && curMode === 'SURVIVAL') {
+      lavaDamageTimerRef.current += dt;
+      if (lavaDamageTimerRef.current >= 0.5) {
+        lavaDamageTimerRef.current -= 0.5;
+        takeDamage(4, 'Lava');
+      }
+    } else lavaDamageTimerRef.current = 0;
     const isFlying = flying.current && curMode === 'CREATIVE';
     const spd = isFlying
       ? FLY_SPEED
@@ -737,11 +764,22 @@ export default function Player({
           Math.sin(s * Math.PI) * -0.3 + sw.x * 0.8,
         );
       }
+      if (rig && heldNow === BlockType.BOW) {
+        const c = THREE.MathUtils.clamp(bowChargeRef.current, 0, 1);
+        const aim = c * c * (3 - 2 * c);
+        const tRel = (nowAnim - bowReleasedAtRef.current) / 1000;
+        const kick = tRel >= 0 && tRel < 0.3 ? Math.exp(-tRel * 14) : 0;
+        const tremble = c > 0.95 ? Math.sin(nowAnim * 0.05) * 0.003 : 0;
+        rig.position.x += -aim * 0.3 + tremble;
+        rig.position.y += aim * 0.09 + tremble;
+        rig.position.z += aim * 0.12 + kick * 0.07;
+        rig.rotation.y += aim * 0.42;
+        rig.rotation.x += -aim * 0.12 + kick * 0.2;
+        rig.rotation.z += aim * 0.1;
+      }
       if (bowHandRef.current) {
-        const charge = bowChargeRef.current;
-        bowHandRef.current.scale.setScalar(1 + charge * 0.08);
-        bowHandRef.current.position.set(0.02, 0.25, -0.32 + charge * 0.12);
-        bowHandRef.current.rotation.z = -charge * 0.18;
+        bowHandRef.current.position.set(0.02, 0.26, -0.28);
+        bowHandRef.current.rotation.set(0, 0, -0.1);
       }
     }
 
@@ -846,15 +884,17 @@ export default function Player({
             dir3.current.clone(),
             power,
           );
-          { swingStartRef.current = nowPerformance; swingCountRef.current++; }
+          bowReleasedAtRef.current = nowPerformance;
+          swingCountRef.current++;
           lastSwingAtRef.current = nowPerformance;
         }
       }
+      bowHasArrowRef.current = curMode === 'CREATIVE' || canPlace(BlockType.ARROW);
     } else {
       bowChargeStartRef.current = null;
       bowChargeRef.current = 0;
     }
-    const actionActive = doBreak || doPlace;
+    const actionActive = doBreak || (doPlace && activeHeldType !== BlockType.BOW);
     const actionNow = performance.now();
     if (actionActive && (!actionWasActiveRef.current || actionNow - lastSwingAtRef.current > 320)) {
       { swingStartRef.current = actionNow; swingCountRef.current++; }
@@ -1119,19 +1159,8 @@ if (foodUsed) {
             <meshStandardMaterial color="#b9855c" />
           </mesh>
           {heldType === BlockType.BOW && (
-            <group ref={bowHandRef} position={[0.02, 0.25, -0.32]}>
-              <mesh position={[-0.06, 0, 0]} rotation={[0, 0, -0.65]}>
-                <boxGeometry args={[0.055, 0.08, 0.42]} />
-                <meshStandardMaterial color="#75441f" />
-              </mesh>
-              <mesh position={[0.06, 0, 0]} rotation={[0, 0, 0.65]}>
-                <boxGeometry args={[0.055, 0.08, 0.42]} />
-                <meshStandardMaterial color="#a96e38" />
-              </mesh>
-              <mesh>
-                <boxGeometry args={[0.018, 0.018, 0.4]} />
-                <meshStandardMaterial color="#eee5d2" />
-              </mesh>
+            <group ref={bowHandRef} position={[0.02, 0.26, -0.28]}>
+              <BowModel chargeRef={bowChargeRef} releasedAtRef={bowReleasedAtRef} hasArrowRef={bowHasArrowRef} />
             </group>
           )}
           {heldType !== BlockType.AIR && heldType !== BlockType.BOW && (
