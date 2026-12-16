@@ -38,7 +38,7 @@ export function getDevicePixelRatio(): number {
 }
 
 export const SETTING_LIMITS = {
-  viewDistance: { min: 3, max: 256 },
+  viewDistance: { min: 3, max: 96 },
   fov: { min: 50, max: 110 },
   masterVolume: { min: 0, max: 100 },
   lookSensitivity: { min: 25, max: 200 },
