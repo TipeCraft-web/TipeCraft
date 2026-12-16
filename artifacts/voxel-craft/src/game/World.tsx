@@ -12,27 +12,24 @@ import {
 } from './worldGen';
 import { getAtlas } from './textures';
 import { useSettings } from './settings';
-import { buildChunkGeometryData, mergeChunkBuffers, type ChunkGeometryData } from './chunkMeshing';
+import {
+  buildChunkGeometryData,
+  mergeChunkBuffers,
+  type ChunkGeometryData,
+} from './chunkMeshing';
 import { buildChunkGeometryFar, LOD_STEPS } from './chunkMeshingFar';
 import type { ChunkBuildResponse, ChunkBuildTask } from './chunkWorkerProtocol';
 
 const MAX_SYNC_CHUNKS_PER_FRAME = 2;
-const FRAME_UPLOAD_BUDGET_MS = 4.0;
-const FAR_REGION_SIZE = 8; // 8x8 Chunks (128x128 Blöcke) pro gebündeltem Far-LOD-Mesh
-
-const getRegionKey = (cx: number, cz: number): string =>
-  `${Math.floor(cx / FAR_REGION_SIZE)},${Math.floor(cz / FAR_REGION_SIZE)}`;
+const FRAME_UPLOAD_BUDGET_MS = 5.0;
+const FAR_REGION_SIZE = 8; // 8x8 Chunks = 128x128 Blöcke pro Draw-Call
+const TELEPORT_THRESHOLD_CHUNKS = 16;
 
 // LOD-Stufen (Radius in Chunks): 0 = echte Chunks bis 12, danach feine bis grobe Heightmaps
-// 1 = 1x1 Blöcke, 2 = 2x2, 3 = 4x4, 4 = 8x8 (ab 48 Chunks Entfernung)
-const LOD_EDGES = [12, 17, 24, 48];
-// Chunks in diesem Radius werden immer geladen (auch hinter dem Spieler)
+// 1 = 1x1 Blöcke, 2 = 2x2, 3 = 4x4, 4 = 8x8
+const LOD_EDGES = [12, 18, 28, 48];
 const ALWAYS_RADIUS_SQ = 25;
 
-/**
- * Gewünschte LOD-Stufe. `current` = aktuelle Stufe des Chunks: Eine feinere Stufe bleibt
- * 1 Chunk länger bestehen (Hysterese), damit an den Grenzen nichts hin- und herwechselt.
- */
 const lodFor = (distSq: number, current = -1): number => {
   const d = Math.sqrt(distSq);
   let lod = 0;
@@ -43,6 +40,9 @@ const lodFor = (distSq: number, current = -1): number => {
   }
   return lod;
 };
+
+const getRegionKey = (cx: number, cz: number): string =>
+  `${Math.floor(cx / FAR_REGION_SIZE)},${Math.floor(cz / FAR_REGION_SIZE)}`;
 
 export interface BreakingState {
   active: boolean;
@@ -246,15 +246,14 @@ export default function World({
   const chunkMap = useRef<Map<string, ChunkEntry>>(new Map());
   const farRegionsRef = useRef<Map<string, FarRegion>>(new Map());
   const dirtyRegionsRef = useRef<Set<string>>(new Set());
+  const teleportBurstFramesRef = useRef(0);
   const lastLoadProgressRef = useRef(-1);
   const readyWorldRevisionRef = useRef(-1);
   const camDirRef = useRef(new THREE.Vector3(0, 0, -1));
-  // Sichtkegel
   const frustumRef = useRef(new THREE.Frustum());
   const pvRef = useRef(new THREE.Matrix4());
   const boxRef = useRef(new THREE.Box3());
   const lastScanDirRef = useRef(new THREE.Vector3(0, 0, -1));
-  // Leerlauf-Schutz: Chunk-Suche nur, wenn sich etwas geändert hat
   const needsScanRef = useRef(true);
   const lastAreaRef = useRef({ pcx: Number.NaN, pcz: Number.NaN, viewDistance: -1, revision: -1 });
   const { shadows } = useSettings();
@@ -318,6 +317,21 @@ export default function World({
   const currentRevisionRef = useRef(worldRevision);
   currentRevisionRef.current = worldRevision;
 
+  const clearAllFarRegions = () => {
+    farRegionsRef.current.forEach(region => {
+      if (region.opaque) {
+        groupRef.current?.remove(region.opaque);
+        region.opaque.geometry.dispose();
+      }
+      if (region.transparent) {
+        groupRef.current?.remove(region.transparent);
+        region.transparent.geometry.dispose();
+      }
+    });
+    farRegionsRef.current.clear();
+    dirtyRegionsRef.current.clear();
+  };
+
   const getSafeRenderMinY = (cx: number, cz: number): number => {
     return Math.min(DEFAULT_CHUNK_RENDER_MIN_Y, worldManager.getChunkRenderMinY(cx, cz));
   };
@@ -326,9 +340,9 @@ export default function World({
     if (job.revision !== currentRevisionRef.current || !groupRef.current) return;
     const { x: pcx, z: pcz } = playerChunkRef.current;
     const data = worldManager.getOrGenerateChunk(job.cx, job.cz);
-    const maxLodIndex = LOD_STEPS.length - 1;
+    const step = LOD_STEPS[Math.min(LOD_STEPS.length - 1, job.lod)];
     const geometry = job.lod > 0
-      ? buildChunkGeometryFar(job.cx, job.cz, data, LOD_STEPS[Math.min(maxLodIndex, job.lod)])
+      ? buildChunkGeometryFar(job.cx, job.cz, data, step)
       : buildChunkGeometryData(job.cx, job.cz, data, getSafeRenderMinY(job.cx, job.cz));
     worldManager.dirtyChunks.delete(job.key);
     dirtyQueueRef.current.delete(job.key);
@@ -351,7 +365,6 @@ export default function World({
   };
 
   useEffect(() => {
-    // Schatten-Einstellung geändert: vorhandene Chunks anpassen
     const { x: pcx, z: pcz } = playerChunkRef.current;
     chunkMap.current.forEach((entry, key) => {
       if (!entry.opaque) return;
@@ -367,18 +380,7 @@ export default function World({
     for (const key of Array.from(chunkMap.current.keys())) {
       removeChunkMeshes(groupRef.current, chunkMap.current, farRegionsRef.current, dirtyRegionsRef.current, key);
     }
-    farRegionsRef.current.forEach(region => {
-      if (region.opaque) {
-        groupRef.current?.remove(region.opaque);
-        region.opaque.geometry.dispose();
-      }
-      if (region.transparent) {
-        groupRef.current?.remove(region.transparent);
-        region.transparent.geometry.dispose();
-      }
-    });
-    farRegionsRef.current.clear();
-    dirtyRegionsRef.current.clear();
+    clearAllFarRegions();
     pendingJobsRef.current.clear();
     completedJobsRef.current.length = 0;
     dirtyQueueRef.current.clear();
@@ -459,7 +461,6 @@ export default function World({
     const crackMesh = crackMeshRef.current;
     const crackMaterial = crackMaterialRef.current;
 
-    // Wasserphysik im Tick-Takt aktualisieren
     if (!isWorldLoading && typeof worldManager.tickFluids === 'function') {
       worldManager.tickFluids(delta);
     }
@@ -483,7 +484,65 @@ export default function World({
     for (const key of worldManager.dirtyChunks) dirtyQueueRef.current.add(key);
     worldManager.dirtyChunks.clear();
 
+    const area = lastAreaRef.current;
+    if (area.pcx !== pcx || area.pcz !== pcz || area.viewDistance !== viewDistance || area.revision !== worldRevision) {
+      const isTeleport = Number.isFinite(area.pcx) && Number.isFinite(area.pcz) && (
+        Math.abs(pcx - area.pcx) > TELEPORT_THRESHOLD_CHUNKS ||
+        Math.abs(pcz - area.pcz) > TELEPORT_THRESHOLD_CHUNKS
+      );
+
+      area.pcx = pcx;
+      area.pcz = pcz;
+      area.viewDistance = viewDistance;
+      area.revision = worldRevision;
+      needsScanRef.current = true;
+
+      if (isTeleport) {
+        // Sofortiger Reset aller alten Jobs, Chunks und Regionen bei Teleport
+        pendingJobsRef.current.clear();
+        completedJobsRef.current.length = 0;
+        dirtyQueueRef.current.clear();
+        for (const key of Array.from(chunkMap.current.keys())) {
+          const entry = chunkMap.current.get(key);
+          if (entry?.opaque) {
+            groupRef.current.remove(entry.opaque);
+            entry.opaque.geometry.dispose();
+          }
+          if (entry?.transparent) {
+            groupRef.current.remove(entry.transparent);
+            entry.transparent.geometry.dispose();
+          }
+        }
+        chunkMap.current.clear();
+        clearAllFarRegions();
+        teleportBurstFramesRef.current = 45;
+      } else {
+        for (const key of Array.from(chunkMap.current.keys())) {
+          const [cxStr, czStr] = key.split(',');
+          const cx = Number(cxStr), cz = Number(czStr);
+          if (Math.abs(cx - pcx) > viewDistance + 1 || Math.abs(cz - pcz) > viewDistance + 1) {
+            removeChunkMeshes(groupRef.current, chunkMap.current, farRegionsRef.current, dirtyRegionsRef.current, key);
+          }
+        }
+
+        const stale: { key: string; d: number }[] = [];
+        chunkMap.current.forEach((entry, key) => {
+          const [cxStr, czStr] = key.split(',');
+          const dx = Number(cxStr) - pcx;
+          const dz = Number(czStr) - pcz;
+          const d = dx * dx + dz * dz;
+          if (entry.lod !== lodFor(d, entry.lod)) stale.push({ key, d });
+        });
+        stale.sort((a, b) => a.d - b.d);
+        for (let i = 0; i < stale.length; i++) dirtyQueueRef.current.add(stale[i].key);
+      }
+    }
+
+    const isBurst = isWorldLoading || teleportBurstFramesRef.current > 0;
+    if (teleportBurstFramesRef.current > 0) teleportBurstFramesRef.current--;
+
     const uploadStart = performance.now();
+    const budgetMs = isBurst ? 10.0 : FRAME_UPLOAD_BUDGET_MS;
     while (completedJobsRef.current.length > 0) {
       const completed = completedJobsRef.current.shift()!;
       needsScanRef.current = true;
@@ -513,44 +572,15 @@ export default function World({
               transparentMat.current,
               shadowsRef.current,
             );
-            // Spieler hat sich währenddessen bewegt: LOD stimmt nicht mehr -> neu bauen
             const dx = job.cx - pcx;
             const dz = job.cz - pcz;
             if (lodFor(dx * dx + dz * dz, job.lod) !== job.lod) dirtyQueueRef.current.add(job.key);
           }
         }
       }
-      if (!isWorldLoading && performance.now() - uploadStart >= FRAME_UPLOAD_BUDGET_MS) {
+      if (performance.now() - uploadStart >= budgetMs) {
         break;
       }
-    }
-
-    const area = lastAreaRef.current;
-    if (area.pcx !== pcx || area.pcz !== pcz || area.viewDistance !== viewDistance || area.revision !== worldRevision) {
-      area.pcx = pcx;
-      area.pcz = pcz;
-      area.viewDistance = viewDistance;
-      area.revision = worldRevision;
-      needsScanRef.current = true;
-      for (const key of Array.from(chunkMap.current.keys())) {
-        const [cxStr, czStr] = key.split(',');
-        const cx = Number(cxStr), cz = Number(czStr);
-        if (Math.abs(cx - pcx) > viewDistance + 1 || Math.abs(cz - pcz) > viewDistance + 1) {
-          removeChunkMeshes(groupRef.current, chunkMap.current, farRegionsRef.current, dirtyRegionsRef.current, key);
-        }
-      }
-
-      // LOD-Wechsel (nah -> voll, fern -> Far-LOD): nächste zuerst neu bauen
-      const stale: { key: string; d: number }[] = [];
-      chunkMap.current.forEach((entry, key) => {
-        const [cxStr, czStr] = key.split(',');
-        const dx = Number(cxStr) - pcx;
-        const dz = Number(czStr) - pcz;
-        const d = dx * dx + dz * dz;
-        if (entry.lod !== lodFor(d, entry.lod)) stale.push({ key, d });
-      });
-      stale.sort((a, b) => a.d - b.d);
-      for (let i = 0; i < stale.length; i++) dirtyQueueRef.current.add(stale[i].key);
     }
 
     // Blickrichtung & Sichtkegel
@@ -566,7 +596,7 @@ export default function World({
     }
 
     const isVisible = (cx: number, cz: number, distSq: number): boolean => {
-      if (isWorldLoading || distSq <= ALWAYS_RADIUS_SQ) return true;
+      if (isBurst || distSq <= ALWAYS_RADIUS_SQ) return true;
       const x = cx * CHUNK_SIZE;
       const z = cz * CHUNK_SIZE;
       const margin = CHUNK_SIZE * 0.5;
@@ -721,47 +751,50 @@ export default function World({
       }
     }
 
-    // Gebündelte 8x8 Far-LOD-Regionen aktualisieren (max. 2 Regionen pro Frame)
-    let rebuiltRegions = 0;
-    for (const rKey of dirtyRegionsRef.current) {
-      if (rebuiltRegions >= 2 && !isWorldLoading) break;
-      dirtyRegionsRef.current.delete(rKey);
+    // Geänderte 8x8 Far-LOD-Regionen zu gemeinsamen Meshes zusammenführen
+    if (dirtyRegionsRef.current.size > 0) {
+      const maxRegionsPerFrame = isBurst ? 8 : 4;
+      let rebuilt = 0;
+      for (const rKey of dirtyRegionsRef.current) {
+        if (rebuilt >= maxRegionsPerFrame) break;
+        dirtyRegionsRef.current.delete(rKey);
 
-      const region = farRegionsRef.current.get(rKey);
-      if (!region) continue;
+        const region = farRegionsRef.current.get(rKey);
+        if (!region) continue;
 
-      if (region.opaque) {
-        groupRef.current.remove(region.opaque);
-        region.opaque.geometry.dispose();
-        region.opaque = null;
-      }
-      if (region.transparent) {
-        groupRef.current.remove(region.transparent);
-        region.transparent.geometry.dispose();
-        region.transparent = null;
-      }
+        if (region.opaque) {
+          groupRef.current.remove(region.opaque);
+          region.opaque.geometry.dispose();
+          region.opaque = null;
+        }
+        if (region.transparent) {
+          groupRef.current.remove(region.transparent);
+          region.transparent.geometry.dispose();
+          region.transparent = null;
+        }
 
-      if (region.chunks.size === 0) {
-        farRegionsRef.current.delete(rKey);
-        continue;
-      }
+        if (region.chunks.size === 0) {
+          farRegionsRef.current.delete(rKey);
+          continue;
+        }
 
-      const allData = Array.from(region.chunks.values());
-      const mergedOpaque = createGeometry(mergeChunkBuffers(allData.map(d => d.opaque)));
-      if (mergedOpaque) {
-        const mesh = new THREE.Mesh(mergedOpaque, opaqueMat.current);
-        mesh.frustumCulled = true;
-        groupRef.current.add(mesh);
-        region.opaque = mesh;
+        const allData = Array.from(region.chunks.values());
+        const mergedOpaque = createGeometry(mergeChunkBuffers(allData.map(d => d.opaque)));
+        if (mergedOpaque) {
+          const mesh = new THREE.Mesh(mergedOpaque, opaqueMat.current);
+          mesh.frustumCulled = true;
+          groupRef.current.add(mesh);
+          region.opaque = mesh;
+        }
+        const mergedTrans = createGeometry(mergeChunkBuffers(allData.map(d => d.transparent)));
+        if (mergedTrans) {
+          const mesh = new THREE.Mesh(mergedTrans, transparentMat.current);
+          mesh.frustumCulled = true;
+          groupRef.current.add(mesh);
+          region.transparent = mesh;
+        }
+        rebuilt++;
       }
-      const mergedTrans = createGeometry(mergeChunkBuffers(allData.map(d => d.transparent)));
-      if (mergedTrans) {
-        const mesh = new THREE.Mesh(mergedTrans, transparentMat.current);
-        mesh.frustumCulled = true;
-        groupRef.current.add(mesh);
-        region.transparent = mesh;
-      }
-      rebuiltRegions++;
     }
 
     // Ladebildschirm wartet nur auf den inneren Spawn-Radius
