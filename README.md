@@ -97,7 +97,8 @@ Das Projekt ist plattformübergreifend optimiert und läuft flüssig im Webbrows
 - **Werkzeug-Stufe (Tool-Tiers):** Spitzhaken, die benötigt werden, damit bestimmte Blöcke überhaupt Items droppen.
 - **World-Border(2^20):** Die Worldborder schütz Spieler vor floating Point Fehlern
 - **Speichersystem(.tipeworld):** so verliert man seinen Fortschritt nicht
--**24/7 server(code: 999999)** Mit freunden spielen 
+-**24/7 server(code: 999999)** Mit freunden spielen
+  Info block texturen sind in arbeit für bessere qualität 
 
 
 ### 🛠️ Nächste Features
