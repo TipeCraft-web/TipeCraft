@@ -1,3 +1,4 @@
+
 import { useEffect, useState } from 'react';
 import { Btn, Divider, Notice, Panel, SectionLabel, Slider, Switch } from './MenuUI';
 import { DEFAULT_SETTINGS, SETTING_LIMITS, getDevicePixelRatio, updateSettings, useSettings } from './settings';
@@ -73,8 +74,19 @@ export default function GameOptionsPanel({
         max={limits.viewDistance.max}
         format={value => `${value} Chunks`}
         onChange={onViewDistanceChange}
-        hint="Empfohlen:16-32 Chunks.Wenn du ein starken PC hast kannst du auch hohe Werte bis 96 probieren."
+        hint="Empfohlen: 16–32 Chunks. Wenn du einen starken PC hast, kannst du auch hohe Werte bis 96 probieren."
       />
+      <Switch
+        label="Detailstufen (LOD)"
+        checked={settings.lodEnabled}
+        onChange={checked => updateSettings({ lodEnabled: checked })}
+        hint="Vereinfacht weit entfernte Chunks (ab 12 Chunks) für extrem hohe FPS. Ausschalten rendert alles in voller Qualität."
+      />
+      {!settings.lodEnabled && viewDistance > 24 && (
+        <Notice tone="warn" style={{ marginTop: -8, marginBottom: 12 }}>
+          Hinweis: Ohne LOD kosten Sichtweiten über 24 Chunks sehr viel Leistung und Arbeitsspeicher.
+        </Notice>
+      )}
       <Slider
         label="Sichtfeld"
         value={settings.fov}
@@ -144,6 +156,7 @@ export default function GameOptionsPanel({
           onViewDistanceChange(DEFAULT_SETTINGS.viewDistance);
           onFogEnabledChange(DEFAULT_SETTINGS.fogEnabled);
           updateSettings({
+            lodEnabled: DEFAULT_SETTINGS.lodEnabled,
             fov: DEFAULT_SETTINGS.fov,
             renderScale: DEFAULT_SETTINGS.renderScale,
             adaptiveResolution: DEFAULT_SETTINGS.adaptiveResolution,
@@ -198,3 +211,4 @@ export default function GameOptionsPanel({
   if (embedded) return <div style={{ maxHeight: 'calc(100dvh - 120px)', overflowY: 'auto', paddingRight: 2 }}>{content}</div>;
   return <Panel title="OPTIONS" onClose={onBack}>{content}</Panel>;
 }
+
