@@ -1,3 +1,4 @@
+
 import {
   BlockType,
   getBlockLightEmission,
@@ -90,10 +91,60 @@ export class GeometryBuilderPool {
   }
 }
 
+/**
+ * Fügt mehrere ChunkGeometryBuffers (z. B. ein 8x8-Raster aus Far-LOD-Chunks)
+ * zu einem einzigen Buffer zusammen, um Draw-Calls massiv zu reduzieren.
+ */
+export function mergeChunkBuffers(
+  buffers: readonly (ChunkGeometryBuffers | null | undefined)[],
+): ChunkGeometryBuffers | null {
+  let totalVertices = 0;
+  let totalIndices = 0;
+
+  for (let i = 0; i < buffers.length; i++) {
+    const b = buffers[i];
+    if (!b) continue;
+    totalVertices += b.positions.length / 3;
+    totalIndices += b.indices.length;
+  }
+
+  if (totalVertices === 0) return null;
+
+  const positions = new Float32Array(totalVertices * 3);
+  const normals = new Float32Array(totalVertices * 3);
+  const colors = new Float32Array(totalVertices * 3);
+  const uvs = new Float32Array(totalVertices * 2);
+  const indices = new Uint32Array(totalIndices);
+
+  let vOffset = 0;
+  let iOffset = 0;
+
+  for (let i = 0; i < buffers.length; i++) {
+    const b = buffers[i];
+    if (!b) continue;
+
+    const vCount = b.positions.length / 3;
+    positions.set(b.positions, vOffset * 3);
+    normals.set(b.normals, vOffset * 3);
+    colors.set(b.colors, vOffset * 3);
+    uvs.set(b.uvs, vOffset * 2);
+
+    const srcIndices = b.indices;
+    for (let j = 0; j < srcIndices.length; j++) {
+      indices[iOffset + j] = srcIndices[j] + vOffset;
+    }
+
+    vOffset += vCount;
+    iOffset += srcIndices.length;
+  }
+
+  return { positions, normals, colors, uvs, indices };
+}
+
 const opaquePool = new GeometryBuilderPool();
 const transparentPool = new GeometryBuilderPool();
 
-const MAX_BLOCK_TYPES = 1024; // Größe der Lookup-Tabellen, bei Bedarf erhöhen
+const MAX_BLOCK_TYPES = 1024;
 export const SOLID_LUT = new Uint8Array(MAX_BLOCK_TYPES);
 export const TRANSPARENT_LUT = new Uint8Array(MAX_BLOCK_TYPES);
 export const WATER_LUT = new Uint8Array(MAX_BLOCK_TYPES);
@@ -111,7 +162,7 @@ export function initLookupTables() {
     EMISSION_LUT[b] = getBlockLightEmission(block);
     const isWater = isWaterBlock(block);
     const isLava = isLavaBlock(block);
-    WATER_LUT[b] = isWater || isLava ? 1 : 0; // "Flüssigkeit": Höhenstufen + Flächen-Culling
+    WATER_LUT[b] = isWater || isLava ? 1 : 0;
     if (isWater) {
       const lvl = getWaterLevel(block);
       WATER_HEIGHT_LUT[b] = lvl === 8 ? 0.88 : Math.max(0.14, (lvl / 8) * 0.86);
@@ -157,7 +208,6 @@ const lightBlockBuf = new Uint8Array(MAX_GRID_CELLS);
 const skyLightBuf = new Uint8Array(MAX_GRID_CELLS);
 const blockLightBuf = new Uint8Array(MAX_GRID_CELLS);
 const bfsQueue = new Int32Array(MAX_GRID_CELLS);
-// Pro Spalte: unterste Y-Höhe der offenen Himmelsluft (alles darüber hat Himmelslicht 15)
 const skyBottom = new Int16Array(GRID_XZ * GRID_XZ);
 
 const SKY_BRIGHTNESS = new Float32Array([
@@ -271,7 +321,7 @@ export function buildChunkGeometryData(
           }
 
           if (b === BlockType.AIR) {
-            skyLightBuf[lIdx] = sky; // Sky-15-Zellen werden unten gezielt eingereiht
+            skyLightBuf[lIdx] = sky;
           } else if (TRANSPARENT_LUT[b] === 1) {
             sky = sky > 1 ? sky - 1 : 0;
             skyLightBuf[lIdx] = sky;
@@ -403,7 +453,6 @@ export function buildChunkGeometryData(
     return BlockType.AIR;
   };
 
-  // Wasser-Eckhöhe ohne Allokationen
   const waterCorner = (lx: number, y: number, lz: number, selfH: number, dx: number, dz: number): number => {
     let sum = selfH;
     let count = 1;
@@ -601,3 +650,4 @@ export function buildChunkGeometryData(
     transparent: transparentPool.toBuffers(),
   };
 }
+
