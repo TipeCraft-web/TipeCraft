@@ -338,6 +338,7 @@ let iconVersion = 0;
 const iconListeners = new Set<() => void>();
 export const subscribeIcons = (fn: () => void) => { iconListeners.add(fn); return () => { iconListeners.delete(fn); }; };
 export const getIconVersion = () => iconVersion;
+export const bumpIcons = () => { iconVersion++; iconListeners.forEach(fn => fn()); };
 
 function loadImage(url: string): Promise<HTMLImageElement | null> {
   return new Promise(resolve => {

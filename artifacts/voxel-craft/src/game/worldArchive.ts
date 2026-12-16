@@ -245,13 +245,13 @@ export function createWorldArchive(snapshot: WorldSnapshot, game: WorldArchiveGa
   const chunkMeta: { key: string; renderMinY: number }[] = [];
 
   for (const { key, renderMinY, data } of snapshot.chunks) {
-    if (data.byteLength !== CHUNK_BYTES) continue;
-    files[`chunks/${key}.bin`] = data;
+    if (data.length !== CHUNK_BYTES) continue;
+    files[`chunks/${key}.bin`] = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
     chunkMeta.push({ key, renderMinY });
   }
 
   const manifest: WorldArchiveManifest = {
-    version: 1,
+    version: 2,
     worldType: snapshot.worldType,
     seed: snapshot.seed,
     chunks: chunkMeta,
@@ -272,13 +272,13 @@ export function createWorldArchiveAsync(snapshot: WorldSnapshot, game: WorldArch
   const chunkMeta: { key: string; renderMinY: number }[] = [];
 
   for (const { key, renderMinY, data } of snapshot.chunks) {
-    if (data.byteLength !== CHUNK_BYTES) continue;
-    files[`chunks/${key}.bin`] = [data, { level: 1 }];
+    if (data.length !== CHUNK_BYTES) continue;
+    files[`chunks/${key}.bin`] = [new Uint8Array(data.buffer, data.byteOffset, data.byteLength), { level: 1 }];
     chunkMeta.push({ key, renderMinY });
   }
 
   const manifest: WorldArchiveManifest = {
-    version: 1,
+    version: 2,
     worldType: snapshot.worldType,
     seed: snapshot.seed,
     chunks: chunkMeta,
@@ -333,14 +333,22 @@ export function readWorldArchive(bytes: Uint8Array): WorldArchive {
   const game = sanitizeGameState(parsed.game);
   const rawChunks = Array.isArray(parsed.chunks) ? parsed.chunks.slice(0, MAX_CHUNKS) : [];
 
-  const chunks: { key: string; data: Uint8Array; renderMinY: number }[] = [];
+  const chunks: { key: string; data: Uint16Array; renderMinY: number }[] = [];
   for (const rawChunk of rawChunks) {
     if (!isRecord(rawChunk) || typeof rawChunk.key !== 'string') continue;
     const fileData = files[`chunks/${rawChunk.key}.bin`];
     if (!fileData) continue; // Fehlende Chunks überspringen -> werden aus Seed neu generiert
 
-    const migrated = migrateLegacyChunkData(fileData);
-    if (!migrated) continue;
+    // Version 2: 2 Byte pro Block, Version 1: 1 Byte pro Block
+    let blocks: Uint16Array;
+    if (Number(parsed.version) >= 2) {
+      if (fileData.byteLength !== CHUNK_BYTES * 2) continue;
+      blocks = new Uint16Array(fileData.slice().buffer);
+    } else {
+      const migrated = migrateLegacyChunkData(fileData);
+      if (!migrated) continue;
+      blocks = Uint16Array.from(migrated);
+    }
 
     const renderMinY = typeof rawChunk.renderMinY === 'number' && Number.isFinite(rawChunk.renderMinY)
       ? Math.floor(rawChunk.renderMinY)
@@ -348,7 +356,7 @@ export function readWorldArchive(bytes: Uint8Array): WorldArchive {
 
     chunks.push({
       key: rawChunk.key,
-      data: migrated,
+      data: blocks,
       renderMinY,
     });
   }

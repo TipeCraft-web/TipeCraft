@@ -19,7 +19,7 @@ export const SEA_LEVEL = 62;
 export const FAR_LANDS_START = 2_000_000;
 
 export type WorldType = 'normal' | 'superflat';
-export type ChunkData = Uint8Array;
+export type ChunkData = Uint16Array;
 
 export function getChunkKey(cx: number, cz: number): string {
   return `${cx},${cz}`;
@@ -88,7 +88,7 @@ function seedWorldNoise(seed: number): void {
 
 export interface WorldChunkSnapshot {
   key: string;
-  data: Uint8Array;
+  data: ChunkData;
   renderMinY: number;
 }
 
@@ -458,7 +458,7 @@ function getStructureBlocks(cx: number, cz: number, plan: StructurePlan): BP[] {
 }
 
 function generateChunk(cx: number, cz: number, worldType: WorldType): ChunkData {
-  const data = new Uint8Array(CHUNK_SIZE * WORLD_HEIGHT * CHUNK_SIZE);
+  const data = new Uint16Array(CHUNK_SIZE * WORLD_HEIGHT * CHUNK_SIZE);
   const strideY = CHUNK_SIZE;
   const strideZ = CHUNK_SIZE * WORLD_HEIGHT;
 

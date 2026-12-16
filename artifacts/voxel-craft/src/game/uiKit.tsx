@@ -14,20 +14,7 @@ export function colorStr(t: BlockType): string {
 }
 
 export function blockSwatch(type: BlockType, size: number): CSSProperties {
-  const itemOnly = isItemOnly(type);
-  if (!itemOnly && itemIconIsCube(type)) {
-    return { width: size, height: size, boxSizing: 'border-box', ...getToolIconStyle(type) };
-  }
-  return {
-    width: size, height: size, borderRadius: 2,
-    backgroundColor: itemOnly ? 'transparent' : colorStr(type),
-    backgroundImage: type !== BlockType.AIR && !itemOnly ? `url(${blockTextureUrl(type)})` : undefined,
-    backgroundSize: 'cover', imageRendering: 'pixelated',
-    border: itemOnly ? 'none' : '2px solid #5c5c5c',
-    boxShadow: itemOnly ? 'none' : 'inset 2px 2px 0 rgba(255,255,255,0.35), inset -2px -2px 0 rgba(0,0,0,0.3)',
-    boxSizing: 'border-box',
-    ...getToolIconStyle(type),
-  };
+  return { width: size, height: size, boxSizing: 'border-box', ...getToolIconStyle(type) };
 }
 
 export const panelStyle: CSSProperties = {

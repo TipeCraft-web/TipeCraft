@@ -23,8 +23,8 @@ const NONE = -32768;
 const COLS = CHUNK_SIZE * CHUNK_SIZE;
 
 // Laub und Stämme erkennen
-const LEAF_LUT = new Uint8Array(256);
-const LOG_LUT = new Uint8Array(256);
+const LEAF_LUT = new Uint8Array(1024);
+const LOG_LUT = new Uint8Array(1024);
 for (const t of [
   BlockType.LEAF, BlockType.BIRCH_LEAF, BlockType.SPRUCE_LEAF, BlockType.DARK_OAK_LEAF,
   BlockType.JUNGLE_LEAF, BlockType.ACACIA_LEAF, BlockType.AZALEA_LEAF,
@@ -36,8 +36,8 @@ for (const t of [
 
 // Laub wird als einfarbiger Block (weißes Beton-Tile x Vertexfarbe) gezeichnet:
 // So gibt es keine Alpha-Löcher im opaken Mesh.
-const LEAF_TINT = new Float32Array(256 * 3);
-const tintReady = new Uint8Array(256);
+const LEAF_TINT = new Float32Array(1024 * 3);
+const tintReady = new Uint8Array(1024);
 function leafTint(block: number) {
   if (tintReady[block]) return;
   const c = BLOCK_COLORS[block] ?? BLOCK_COLORS[BlockType.LEAF];
@@ -49,14 +49,14 @@ function leafTint(block: number) {
 
 // Spalten-Daten (pro Aufruf überschrieben)
 const cG = new Int16Array(COLS);    // Bodenhöhe
-const cGB = new Uint8Array(COLS);   // Bodenblock (0 = keiner)
+const cGB = new Uint16Array(COLS);   // Bodenblock (0 = keiner)
 const cWT = new Int16Array(COLS);   // Wasseroberkante
-const cWB = new Uint8Array(COLS);   // Wasserblock
+const cWB = new Uint16Array(COLS);   // Wasserblock
 const cLT = new Int16Array(COLS);   // oberstes Laub
 const cLB = new Int16Array(COLS);   // unterstes Laub
-const cLBlk = new Uint8Array(COLS); // Laubtyp
+const cLBlk = new Uint16Array(COLS); // Laubtyp
 const cTT = new Int16Array(COLS);   // Stammoberkante
-const cTB = new Uint8Array(COLS);   // Stammtyp
+const cTB = new Uint16Array(COLS);   // Stammtyp
 
 // Seiten: Fläche, dgx, dgz
 const SIDE_FACE = new Uint8Array([2, 3, 4, 5]);
@@ -117,14 +117,14 @@ export function buildChunkGeometryFar(
   const n = CHUNK_SIZE / step;
   const half = step >> 1;
   const H = new Int16Array(n * n);
-  const B = new Uint8Array(n * n);
+  const B = new Uint16Array(n * n);
   const WT = new Int16Array(n * n);
-  const WB = new Uint8Array(n * n);
+  const WB = new Uint16Array(n * n);
   const CT = new Int16Array(n * n);
   const CB = new Int16Array(n * n);
-  const CBlk = new Uint8Array(n * n);
+  const CBlk = new Uint16Array(n * n);
   const TT = new Int16Array(n * n);
-  const TB = new Uint8Array(n * n);
+  const TB = new Uint16Array(n * n);
   const cellCols = step * step;
 
   for (let gz = 0; gz < n; gz++) {

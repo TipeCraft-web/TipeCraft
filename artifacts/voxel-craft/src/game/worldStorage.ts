@@ -114,7 +114,8 @@ export async function isStorageAvailable(): Promise<boolean> {
 
 // ── Komprimierung ─────────────────────────────────────────────────────────────
 
-function compressChunk(data: Uint8Array): Promise<Uint8Array> {
+function compressChunk(blocks: Uint16Array): Promise<Uint8Array> {
+  const data = new Uint8Array(blocks.buffer, blocks.byteOffset, blocks.byteLength);
   return new Promise<Uint8Array>(resolve => {
     try {
       deflateAsync(data, { level: 1 }, (error, out) => {
@@ -277,9 +278,11 @@ export async function loadWorldChunks(
     const record = records[index];
     try {
       const data = inflateSync(record.data);
-      if (data.byteLength === CHUNK_BYTES) {
-        chunks.push({ key: record.key, data, renderMinY: record.renderMinY });
-      }
+      // Neu: 2 Byte pro Block. Alte Speicherstände: 1 Byte pro Block.
+      const blocks = data.byteLength === CHUNK_BYTES * 2 ? new Uint16Array(data.slice().buffer)
+        : data.byteLength === CHUNK_BYTES ? Uint16Array.from(data)
+        : null;
+      if (blocks) chunks.push({ key: record.key, data: blocks, renderMinY: record.renderMinY });
     } catch {
       // Beschädigter Chunk: wird beim Spielen aus dem Seed neu erzeugt.
     }

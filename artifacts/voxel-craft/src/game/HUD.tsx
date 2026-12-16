@@ -1,6 +1,5 @@
-import { BlockType, BLOCK_COLORS, isItemOnly } from './blocks';
-import { blockTextureUrl } from './textures';
-import { getToolIconStyle, itemIconIsCube, useIconVersion } from './itemIcons';
+import { BlockType } from './blocks';
+import { getToolIconStyle, useIconVersion } from './itemIcons';
 import { usePlayerBlockPos } from './playerPosStore';
 import { useSettings } from './settings';
 
@@ -17,12 +16,6 @@ interface HUDProps {
   counts: Record<number, number>;
   selectedSlot: number;
   onSlotSelect: (i: number) => void;
-}
-
-function colorStyle(type: BlockType): string {
-  if (type === BlockType.AIR) return 'rgba(255,255,255,0.08)';
-  const [r, g, b] = BLOCK_COLORS[type] ?? [0.35, 0.35, 0.35];
-  return `rgb(${Math.round(r*255)},${Math.round(g*255)},${Math.round(b*255)})`;
 }
 
 function PixelHeart({ full, half }: { full: boolean; half: boolean }) {
@@ -165,22 +158,7 @@ export default function HUD({
                 cursor: 'pointer', position: 'relative',
               }}
             >
-              <div style={{
-                width: 32, height: 32,
-                background: colorStyle(block),
-                 ...(block !== BlockType.AIR && !isItemOnly(block) ? {
-                   backgroundImage: `url(${blockTextureUrl(block)})`,
-                   backgroundSize: 'cover',
-                   imageRendering: 'pixelated' as const,
-                 } : {}),
-                 ...getToolIconStyle(block),
-                ...(block !== BlockType.AIR && itemIconIsCube(block)
-                  ? { backgroundColor: 'transparent', border: 'none', boxShadow: 'none', backgroundSize: 'contain' }
-                  : {
-                    border: '1px solid rgba(0,0,0,0.4)',
-                    boxShadow: block !== BlockType.AIR ? 'inset -2px -2px 4px rgba(0,0,0,0.3), inset 2px 2px 4px rgba(255,255,255,0.15)' : 'none',
-                  }),
-              }} />
+              <div style={{ width: 32, height: 32, ...getToolIconStyle(block) }} />
               {hasCnt && cnt > 0 && (
                 <div style={{
                   position: 'absolute', right: 2, bottom: 0,

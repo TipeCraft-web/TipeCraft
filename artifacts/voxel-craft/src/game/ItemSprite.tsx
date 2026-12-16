@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import * as THREE from 'three';
 import type { BlockType } from './blocks';
 // `FALLBACK_ITEM_ICONS` muss in itemIcons.ts mit `export` versehen sein.
-import { itemTextureUrl, FALLBACK_ITEM_ICONS } from './itemIcons';
+import { itemTextureUrl, generatedItemArtUrl, FALLBACK_ITEM_ICONS } from './itemIcons';
 
 const textureCache = new Map<BlockType, THREE.Texture>();
 const geometryCache = new Map<BlockType, THREE.BufferGeometry>();
@@ -15,6 +15,8 @@ function getSources(type: BlockType): string[] {
   const out: string[] = [];
   const png = itemTextureUrl(type);
   if (png) out.push(png);
+  const art = generatedItemArtUrl(type);
+  if (art) out.push(art);
   const fallback = FALLBACK_ITEM_ICONS.get(type);
   if (fallback) out.push(fallback.slice(5, -2)); // url("...") entfernen
   return out;

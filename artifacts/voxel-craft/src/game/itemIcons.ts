@@ -1,7 +1,7 @@
 import type { CSSProperties } from 'react';
 import { BlockType, isItemOnly } from './blocks';
 import { blockTextureUrl } from './textures';
-import { getItemArt, getBlockCubeIcon, PREFER_GENERATED_ITEM_ART, subscribeIcons, getIconVersion } from './itemArt';
+import { getItemArt, getBlockCubeIcon, PREFER_GENERATED_ITEM_ART, subscribeIcons, getIconVersion, bumpIcons } from './itemArt';
 import { useSyncExternalStore } from 'react';
 
 /** Hook: rendert neu, sobald neue Würfel-Icons fertig geladen sind. */
@@ -212,64 +212,51 @@ export function getItemTextureFileName(type: BlockType): string | null {
   return enumName.toLowerCase();
 }
 
+/** Eigene PNGs aus /textures/items/, die nachweislich existieren. */
+const customIcons = new Map<BlockType, string>();
+const probed = new Set<BlockType>();
+
 export function itemTextureUrl(type: BlockType): string | null {
-  const art = generatedItemArtUrl(type);
-  if (art) return art;
   const fileName = getItemTextureFileName(type);
-  if (!fileName) return null;
-  return `${import.meta.env.BASE_URL}textures/items/${fileName}.png`;
+  return fileName ? `${import.meta.env.BASE_URL}textures/items/${fileName}.png` : null;
+}
+
+/** Prüft einmalig, ob ein eigenes PNG existiert, und rendert dann neu. */
+function customIcon(type: BlockType): string | null {
+  if (!probed.has(type)) {
+    probed.add(type);
+    const url = itemTextureUrl(type);
+    if (url && typeof Image !== 'undefined') {
+      const img = new Image();
+      img.onload = () => { customIcons.set(type, url); bumpIcons(); };
+      img.src = url;
+    }
+  }
+  return customIcons.get(type) ?? null;
 }
 
 /**
- * Zweistufiges Item-Icon-System:
- * 1. Primär: /textures/items/<block_name>.png (falls vom Nutzer im Ordner hinterlegt)
- * 2. Fallback:
- *    - Bei reinen Items (Werkzeuge, Schwerter, Barren, Kohle, Stock, Diamant): scharfes 16x16 Pixel-SVG
- *    - Bei allen Blöcken: automatisch die Seitentextur des jeweiligen Blocks (blockTextureUrl)
+ * Genau EINE Bildebene pro Item (gestapelte Ebenen wurden durch Transparenz doppelt sichtbar).
+ * Reihenfolge: eigenes PNG > Pixel-Art/SVG (Items) bzw. Würfel/Seitentextur (Blöcke).
  */
 export function getToolIconStyle(type: BlockType): CSSProperties {
   if (type === BlockType.AIR) return {};
-
-  const customItemUrl = itemTextureUrl(type);
-  const layers: string[] = [];
-
-  if (!isItemOnly(type)) {
-    const cube = getBlockCubeIcon(type);
-    if (cube) {
-      return {
-        backgroundImage: `url("${cube}")`, backgroundRepeat: 'no-repeat', backgroundPosition: 'center',
-        backgroundSize: 'contain', imageRendering: 'pixelated',
-      };
+  const custom = customIcon(type);
+  let image = custom ? `url("${custom}")` : null;
+  if (!image) {
+    if (isItemOnly(type)) {
+      const art = generatedItemArtUrl(type);
+      image = art ? `url("${art}")` : FALLBACK_ITEM_ICONS.get(type) ?? null;
+    } else {
+      image = `url("${getBlockCubeIcon(type) ?? blockTextureUrl(type)}")`;
     }
   }
-
-  if (customItemUrl) {
-    layers.push(`url("${customItemUrl}")`);
-  }
-
-  if (isItemOnly(type)) {
-    const fallbackSvg = FALLBACK_ITEM_ICONS.get(type);
-    if (fallbackSvg) {
-      layers.push(fallbackSvg);
-    }
-    return {
-      backgroundColor: 'transparent',
-      backgroundImage: layers.join(', '),
-      backgroundRepeat: 'no-repeat',
-      backgroundPosition: 'center',
-      backgroundSize: 'contain',
-      imageRendering: 'pixelated',
-    };
-  }
-
-  // Normale Blöcke: erst /textures/items/<name>.png prüfen, sonst Seitentextur des Blocks!
-  layers.push(`url("${blockTextureUrl(type)}")`);
-
   return {
-    backgroundImage: layers.join(', '),
+    backgroundColor: 'transparent',
+    backgroundImage: image ?? 'none',
     backgroundRepeat: 'no-repeat',
     backgroundPosition: 'center',
-    backgroundSize: 'cover',
+    backgroundSize: 'contain',
     imageRendering: 'pixelated',
   };
 }

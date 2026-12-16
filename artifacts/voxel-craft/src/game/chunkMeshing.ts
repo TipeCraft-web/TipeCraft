@@ -93,7 +93,7 @@ export class GeometryBuilderPool {
 const opaquePool = new GeometryBuilderPool();
 const transparentPool = new GeometryBuilderPool();
 
-const MAX_BLOCK_TYPES = 256;
+const MAX_BLOCK_TYPES = 1024; // Größe der Lookup-Tabellen, bei Bedarf erhöhen
 export const SOLID_LUT = new Uint8Array(MAX_BLOCK_TYPES);
 export const TRANSPARENT_LUT = new Uint8Array(MAX_BLOCK_TYPES);
 export const WATER_LUT = new Uint8Array(MAX_BLOCK_TYPES);
