@@ -1,8 +1,10 @@
+
 import { useSyncExternalStore } from 'react';
 
 // Persönliche Einstellungen, die im Browser gespeichert werden (gelten für alle Welten).
 export interface GameSettings {
   viewDistance: number;        // Chunks
+  lodEnabled: boolean;         // Detailstufen (LOD) für entfernte Chunks nutzen
   fogEnabled: boolean;
   worldBorderEnabled: boolean;
   fov: number;                 // Grad
@@ -36,7 +38,7 @@ export function getDevicePixelRatio(): number {
 }
 
 export const SETTING_LIMITS = {
-  viewDistance: { min: 3, max: 96},
+  viewDistance: { min: 3, max: 96 },
   fov: { min: 50, max: 110 },
   masterVolume: { min: 0, max: 100 },
   lookSensitivity: { min: 25, max: 200 },
@@ -55,6 +57,7 @@ function defaultRenderScale(): number {
 
 export const DEFAULT_SETTINGS: GameSettings = {
   viewDistance: 8,
+  lodEnabled: true,
   fogEnabled: true,
   worldBorderEnabled: true,
   fov: 75,
@@ -86,6 +89,7 @@ function sanitize(raw: unknown): GameSettings {
   const limits = SETTING_LIMITS;
   return {
     viewDistance: clampNumber(src.viewDistance, limits.viewDistance.min, limits.viewDistance.max, DEFAULT_SETTINGS.viewDistance),
+    lodEnabled: bool(src.lodEnabled, DEFAULT_SETTINGS.lodEnabled),
     fogEnabled: bool(src.fogEnabled, DEFAULT_SETTINGS.fogEnabled),
     worldBorderEnabled: bool(src.worldBorderEnabled, DEFAULT_SETTINGS.worldBorderEnabled),
     fov: clampNumber(src.fov, limits.fov.min, limits.fov.max, DEFAULT_SETTINGS.fov),
@@ -143,3 +147,4 @@ export function subscribeSettings(listener: () => void): () => void {
 export function useSettings(): GameSettings {
   return useSyncExternalStore(subscribeSettings, getSettings, getSettings);
 }
+
