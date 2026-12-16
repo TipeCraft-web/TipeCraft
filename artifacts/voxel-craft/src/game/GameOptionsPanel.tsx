@@ -73,7 +73,7 @@ export default function GameOptionsPanel({
         max={limits.viewDistance.max}
         format={value => `${value} Chunks`}
         onChange={onViewDistanceChange}
-        hint="Empfohlen:16.Wenn du ein starken PC hast kannst du auch hohe werte probieren."
+        hint="Empfohlen:16-32 Chunks.Wenn du ein starken PC hast kannst du auch hohe Werte bis 96 probieren."
       />
       <Slider
         label="Sichtfeld"
