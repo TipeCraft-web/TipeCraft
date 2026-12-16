@@ -46,6 +46,7 @@ export const BANNED_WORDS: string[] = [
   "sex",
   "ficken",
   "nazi",
+  "goon",
   
 ];
 
