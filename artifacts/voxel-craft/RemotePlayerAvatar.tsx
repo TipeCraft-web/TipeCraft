@@ -37,11 +37,17 @@ export default function RemotePlayerAvatar({ player }: { player: RemotePlayerSna
     window.addEventListener('tipecraft-player-hit', onHit);
     return () => window.removeEventListener('tipecraft-player-hit', onHit);
   }, [player.playerId]);
+
   const initialPosition = useMemo(
     () => [player.x, player.y, player.z] as [number, number, number],
     [],
   );
-  const isAdmin = player.isAdmin || player.username.toLocaleLowerCase('en') === 'tipecraft';
+
+  const lowerName = player.username.toLocaleLowerCase('en');
+  const isAdmin = player.isAdmin || lowerName === 'tipecraft';
+  const isTonizeit = lowerName === 'tonizeit';
+  const isSpecial = isAdmin || isTonizeit;
+
   target.current.set(player.x, player.y, player.z);
   targetYaw.current = player.yaw;
 
@@ -80,9 +86,9 @@ export default function RemotePlayerAvatar({ player }: { player: RemotePlayerSna
       <Html position={[0, 2.2, 0]} center distanceFactor={12} style={{ pointerEvents: 'none' }}>
         <span style={{
           display: 'block', width: 'max-content',
-          padding: isAdmin ? '4px 9px' : '3px 7px',
+          padding: isSpecial ? '4px 9px' : '3px 7px',
           color: '#fff', background: 'rgba(0, 0, 0, 0.38)',
-          font: `${isAdmin ? '700 16px' : 'bold 12px'} "Courier New", monospace`,
+          font: `${isSpecial ? '700 16px' : 'bold 12px'} "Courier New", monospace`,
           whiteSpace: 'nowrap',
           textShadow: '1px 1px 2px #000',
         }}>
@@ -92,7 +98,16 @@ export default function RemotePlayerAvatar({ player }: { player: RemotePlayerSna
               <span style={{ color: '#00AA00' }}>{player.username}</span>
               <span style={{ color: '#FFD700' }}> ♚ ADMIN</span>
             </>
-          ) : player.username}
+          ) : isTonizeit ? (
+            <>
+              <span style={{ color: '#3399FF' }}>♚ </span>
+              <span style={{ color: '#3399FF' }}>{player.username}</span>
+              <span style={{ color: '#3399FF' }}> ♚ </span>
+              <span style={{ color: '#FFD700' }}>VIP</span>
+            </>
+          ) : (
+            player.username
+          )}
         </span>
       </Html>
     </group>
