@@ -1,4 +1,3 @@
-
 import { useEffect, useMemo, useRef } from 'react';
 import { getMasterGain } from './blockSounds';
 import { useSettings } from './settings';
@@ -146,7 +145,7 @@ export function DayNight({
   viewDistance,
 }: DayNightProps) {
   const { scene, camera } = useThree();
-  const { shadows, particles } = useSettings();
+  const { shadows, particles, fogEnabled } = useSettings();
 
   const dirLightRef = useRef<THREE.DirectionalLight>(null);
   const ambientLightRef = useRef<THREE.AmbientLight>(null);
@@ -284,9 +283,6 @@ export function DayNight({
   useEffect(() => {
     if (!scene.background) {
       scene.background = new THREE.Color('#78a7ff');
-    }
-    if (!scene.fog) {
-      scene.fog = new THREE.Fog('#78a7ff', 140, 210);
     }
   }, [scene]);
 
@@ -474,6 +470,15 @@ export function DayNight({
     if (scene.background instanceof THREE.Color) {
       scene.background.copy(tempColor);
     }
+
+    // Nebel nur, wenn in den Optionen aktiviert (unter Wasser immer)
+    const wantFog = fogEnabled || underwaterNow;
+    if (wantFog && !scene.fog) {
+      scene.fog = new THREE.Fog(tempColor.clone(), 140, 210);
+    } else if (!wantFog && scene.fog) {
+      scene.fog = null;
+    }
+
     if (scene.fog instanceof THREE.Fog) {
       scene.fog.color.copy(tempColor);
       if (underwaterNow) {
