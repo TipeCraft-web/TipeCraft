@@ -2066,9 +2066,8 @@ export default function Game() {
               worldSeed={worldManager.getSeed()}
             />
           )}
-          {fogEnabled && <fog attach="fog" args={['#9dcde8', Math.max(16, viewDistance * 16 - 64), viewDistance * 16 + 16]} />}
 
-          <DayNight playerPosRef={playerPosRef} dayTimeRef={dayTimeRef} />
+          <DayNight playerPosRef={playerPosRef} dayTimeRef={dayTimeRef} viewDistance={viewDistance} />
           {!awaitingHostWorld && (
             <World
               playerChunkRef={playerChunkRef}
