@@ -30,7 +30,8 @@ const TELEPORT_THRESHOLD_CHUNKS = 16;
 const LOD_EDGES = [12, 18, 28, 48];
 const ALWAYS_RADIUS_SQ = 25;
 
-const lodFor = (distSq: number, current = -1): number => {
+const lodFor = (distSq: number, current = -1, lodEnabled = true): number => {
+  if (!lodEnabled) return 0;
   const d = Math.sqrt(distSq);
   let lod = 0;
   for (let i = 0; i < LOD_EDGES.length; i++) {
@@ -255,10 +256,12 @@ export default function World({
   const boxRef = useRef(new THREE.Box3());
   const lastScanDirRef = useRef(new THREE.Vector3(0, 0, -1));
   const needsScanRef = useRef(true);
-  const lastAreaRef = useRef({ pcx: Number.NaN, pcz: Number.NaN, viewDistance: -1, revision: -1 });
-  const { shadows } = useSettings();
+  const lastAreaRef = useRef({ pcx: Number.NaN, pcz: Number.NaN, viewDistance: -1, revision: -1, lodEnabled: true });
+  const { shadows, lodEnabled } = useSettings();
   const shadowsRef = useRef(shadows);
   shadowsRef.current = shadows;
+  const lodEnabledRef = useRef(lodEnabled);
+  lodEnabledRef.current = lodEnabled;
 
   // Kreisförmige Sichtweite
   const chunkOffsets = useMemo(() => {
@@ -457,6 +460,7 @@ export default function World({
   useFrame((_, delta) => {
     if (!groupRef.current) return;
     const { x: pcx, z: pcz } = playerChunkRef.current;
+    const activeLodEnabled = lodEnabledRef.current;
     const breaking = breakingRef.current;
     const crackMesh = crackMeshRef.current;
     const crackMaterial = crackMaterialRef.current;
@@ -485,7 +489,13 @@ export default function World({
     worldManager.dirtyChunks.clear();
 
     const area = lastAreaRef.current;
-    if (area.pcx !== pcx || area.pcz !== pcz || area.viewDistance !== viewDistance || area.revision !== worldRevision) {
+    if (
+      area.pcx !== pcx ||
+      area.pcz !== pcz ||
+      area.viewDistance !== viewDistance ||
+      area.revision !== worldRevision ||
+      area.lodEnabled !== activeLodEnabled
+    ) {
       const isTeleport = Number.isFinite(area.pcx) && Number.isFinite(area.pcz) && (
         Math.abs(pcx - area.pcx) > TELEPORT_THRESHOLD_CHUNKS ||
         Math.abs(pcz - area.pcz) > TELEPORT_THRESHOLD_CHUNKS
@@ -495,10 +505,10 @@ export default function World({
       area.pcz = pcz;
       area.viewDistance = viewDistance;
       area.revision = worldRevision;
+      area.lodEnabled = activeLodEnabled;
       needsScanRef.current = true;
 
       if (isTeleport) {
-        // Sofortiger Reset aller alten Jobs, Chunks und Regionen bei Teleport
         pendingJobsRef.current.clear();
         completedJobsRef.current.length = 0;
         dirtyQueueRef.current.clear();
@@ -531,7 +541,7 @@ export default function World({
           const dx = Number(cxStr) - pcx;
           const dz = Number(czStr) - pcz;
           const d = dx * dx + dz * dz;
-          if (entry.lod !== lodFor(d, entry.lod)) stale.push({ key, d });
+          if (entry.lod !== lodFor(d, entry.lod, activeLodEnabled)) stale.push({ key, d });
         });
         stale.sort((a, b) => a.d - b.d);
         for (let i = 0; i < stale.length; i++) dirtyQueueRef.current.add(stale[i].key);
@@ -574,7 +584,7 @@ export default function World({
             );
             const dx = job.cx - pcx;
             const dz = job.cz - pcz;
-            if (lodFor(dx * dx + dz * dz, job.lod) !== job.lod) dirtyQueueRef.current.add(job.key);
+            if (lodFor(dx * dx + dz * dz, job.lod, activeLodEnabled) !== job.lod) dirtyQueueRef.current.add(job.key);
           }
         }
       }
@@ -665,6 +675,7 @@ export default function World({
       const lod = lodFor(
         (cx - pcx) * (cx - pcx) + (cz - pcz) * (cz - pcz),
         chunkMap.current.get(key)?.lod ?? -1,
+        activeLodEnabled,
       );
       const job: ActiveChunkJob = {
         jobId: ++nextJobIdRef.current,
@@ -743,6 +754,7 @@ export default function World({
             lod: lodFor(
               (cx - pcx) * (cx - pcx) + (cz - pcz) * (cz - pcz),
               chunkMap.current.get(key)?.lod ?? -1,
+              activeLodEnabled,
             ),
           };
           dirtyQueueRef.current.delete(key);
