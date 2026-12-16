@@ -54,15 +54,14 @@ export default function StartupSplash() {
       aria-live="polite"
     >
       <div className="startup-splash-center">
-        <div className="startup-splash-title">TIPETEK</div>
-        <div className="startup-splash-subtitle">TIPECRAFT STUDIOS</div>
+        <div className="startup-splash-title">TipeTek</div>
       </div>
 
       <div className="startup-splash-footer">
         <div className="startup-splash-track" aria-hidden="true">
           <span className="startup-splash-bar" />
         </div>
-        <div className="startup-splash-caption">Loading resources...</div>
+        <div className="startup-splash-caption">TipeCraft is loading resources</div>
       </div>
     </div>,
     document.body,
