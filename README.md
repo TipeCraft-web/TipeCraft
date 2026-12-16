@@ -31,6 +31,7 @@ The project is cross-platform optimized and runs smoothly in web browsers, as a 
 - **Ore Generation & Smelting:** Natural underground ore veins and a fully functional furnace logic to smelt items.
 - **Tool-Tier System:** Pickaxes with specific mining tiers required to get block drops.
 - -**24/7 server(code: 999999)** play with friends
+- note block textures are in rework
 
 ### 🛠️ Roadmap 
 
