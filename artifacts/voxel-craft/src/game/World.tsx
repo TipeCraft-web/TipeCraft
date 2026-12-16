@@ -1,3 +1,4 @@
+
 import { useRef, useEffect, useLayoutEffect, useMemo } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
@@ -11,18 +12,23 @@ import {
 } from './worldGen';
 import { getAtlas } from './textures';
 import { useSettings } from './settings';
-import { buildChunkGeometryData, type ChunkGeometryData } from './chunkMeshing';
+import { buildChunkGeometryData, mergeChunkBuffers, type ChunkGeometryData } from './chunkMeshing';
 import { buildChunkGeometryFar, LOD_STEPS } from './chunkMeshingFar';
 import type { ChunkBuildResponse, ChunkBuildTask } from './chunkWorkerProtocol';
 
 const MAX_SYNC_CHUNKS_PER_FRAME = 2;
 const FRAME_UPLOAD_BUDGET_MS = 4.0;
+const FAR_REGION_SIZE = 8; // 8x8 Chunks (128x128 Blöcke) pro gebündeltem Far-LOD-Mesh
+
+const getRegionKey = (cx: number, cz: number): string =>
+  `${Math.floor(cx / FAR_REGION_SIZE)},${Math.floor(cz / FAR_REGION_SIZE)}`;
 
 // LOD-Stufen (Radius in Chunks): 0 = echte Chunks bis 12, danach feine bis grobe Heightmaps
-// 1 = 1x1 Blöcke (fast wie echt), 2 = 2x2, 3 = 4x4
-const LOD_EDGES = [12, 17, 24];
+// 1 = 1x1 Blöcke, 2 = 2x2, 3 = 4x4, 4 = 8x8 (ab 48 Chunks Entfernung)
+const LOD_EDGES = [12, 17, 24, 48];
 // Chunks in diesem Radius werden immer geladen (auch hinter dem Spieler)
 const ALWAYS_RADIUS_SQ = 25;
+
 /**
  * Gewünschte LOD-Stufe. `current` = aktuelle Stufe des Chunks: Eine feinere Stufe bleibt
  * 1 Chunk länger bestehen (Hysterese), damit an den Grenzen nichts hin- und herwechselt.
@@ -94,6 +100,13 @@ interface ChunkEntry {
   opaque: THREE.Mesh | null;
   transparent: THREE.Mesh | null;
   lod: number;
+  regionKey?: string;
+}
+
+interface FarRegion {
+  chunks: Map<string, ChunkGeometryData>;
+  opaque: THREE.Mesh | null;
+  transparent: THREE.Mesh | null;
 }
 
 interface ActiveChunkJob {
@@ -132,6 +145,8 @@ function createGeometry(buffers: ChunkGeometryData['opaque']): THREE.BufferGeome
 function removeChunkMeshes(
   group: THREE.Group | null,
   chunkMap: Map<string, ChunkEntry>,
+  farRegions: Map<string, FarRegion>,
+  dirtyRegions: Set<string>,
   key: string,
 ): void {
   const entry = chunkMap.get(key);
@@ -144,12 +159,20 @@ function removeChunkMeshes(
     group?.remove(entry.transparent);
     entry.transparent.geometry.dispose();
   }
+  if (entry.regionKey) {
+    const region = farRegions.get(entry.regionKey);
+    if (region && region.chunks.delete(key)) {
+      dirtyRegions.add(entry.regionKey);
+    }
+  }
   chunkMap.delete(key);
 }
 
 function addChunkMeshes(
   group: THREE.Group | null,
   chunkMap: Map<string, ChunkEntry>,
+  farRegions: Map<string, FarRegion>,
+  dirtyRegions: Set<string>,
   cx: number,
   cz: number,
   pcx: number,
@@ -161,14 +184,29 @@ function addChunkMeshes(
   shadowsEnabled: boolean,
 ): boolean {
   if (!group) return false;
-  const entry: ChunkEntry = { opaque: null, transparent: null, lod };
+  const key = getChunkKey(cx, cz);
+
+  if (lod > 0) {
+    const rKey = getRegionKey(cx, cz);
+    let region = farRegions.get(rKey);
+    if (!region) {
+      region = { chunks: new Map(), opaque: null, transparent: null };
+      farRegions.set(rKey, region);
+    }
+    region.chunks.set(key, data);
+    dirtyRegions.add(rKey);
+    chunkMap.set(key, { opaque: null, transparent: null, lod, regionKey: rKey });
+    return true;
+  }
+
+  const entry: ChunkEntry = { opaque: null, transparent: null, lod: 0 };
   const distSq = (cx - pcx) * (cx - pcx) + (cz - pcz) * (cz - pcz);
   const nearPlayer = distSq <= 16;
 
   const opaque = createGeometry(data.opaque);
   if (opaque) {
     const mesh = new THREE.Mesh(opaque, opaqueMaterial);
-    mesh.receiveShadow = shadowsEnabled && nearPlayer && lod === 0;
+    mesh.receiveShadow = shadowsEnabled && nearPlayer;
     mesh.frustumCulled = true;
     group.add(mesh);
     entry.opaque = mesh;
@@ -180,7 +218,7 @@ function addChunkMeshes(
     group.add(mesh);
     entry.transparent = mesh;
   }
-  chunkMap.set(getChunkKey(cx, cz), entry);
+  chunkMap.set(key, entry);
   return true;
 }
 
@@ -206,6 +244,8 @@ export default function World({
   const { camera } = useThree();
   const groupRef = useRef<THREE.Group>(null);
   const chunkMap = useRef<Map<string, ChunkEntry>>(new Map());
+  const farRegionsRef = useRef<Map<string, FarRegion>>(new Map());
+  const dirtyRegionsRef = useRef<Set<string>>(new Set());
   const lastLoadProgressRef = useRef(-1);
   const readyWorldRevisionRef = useRef(-1);
   const camDirRef = useRef(new THREE.Vector3(0, 0, -1));
@@ -286,15 +326,18 @@ export default function World({
     if (job.revision !== currentRevisionRef.current || !groupRef.current) return;
     const { x: pcx, z: pcz } = playerChunkRef.current;
     const data = worldManager.getOrGenerateChunk(job.cx, job.cz);
+    const maxLodIndex = LOD_STEPS.length - 1;
     const geometry = job.lod > 0
-      ? buildChunkGeometryFar(job.cx, job.cz, data, LOD_STEPS[Math.min(3, job.lod)])
+      ? buildChunkGeometryFar(job.cx, job.cz, data, LOD_STEPS[Math.min(maxLodIndex, job.lod)])
       : buildChunkGeometryData(job.cx, job.cz, data, getSafeRenderMinY(job.cx, job.cz));
     worldManager.dirtyChunks.delete(job.key);
     dirtyQueueRef.current.delete(job.key);
-    removeChunkMeshes(groupRef.current, chunkMap.current, job.key);
+    removeChunkMeshes(groupRef.current, chunkMap.current, farRegionsRef.current, dirtyRegionsRef.current, job.key);
     addChunkMeshes(
       groupRef.current,
       chunkMap.current,
+      farRegionsRef.current,
+      dirtyRegionsRef.current,
       job.cx,
       job.cz,
       pcx,
@@ -322,8 +365,20 @@ export default function World({
 
   useLayoutEffect(() => {
     for (const key of Array.from(chunkMap.current.keys())) {
-      removeChunkMeshes(groupRef.current, chunkMap.current, key);
+      removeChunkMeshes(groupRef.current, chunkMap.current, farRegionsRef.current, dirtyRegionsRef.current, key);
     }
+    farRegionsRef.current.forEach(region => {
+      if (region.opaque) {
+        groupRef.current?.remove(region.opaque);
+        region.opaque.geometry.dispose();
+      }
+      if (region.transparent) {
+        groupRef.current?.remove(region.transparent);
+        region.transparent.geometry.dispose();
+      }
+    });
+    farRegionsRef.current.clear();
+    dirtyRegionsRef.current.clear();
     pendingJobsRef.current.clear();
     completedJobsRef.current.length = 0;
     dirtyQueueRef.current.clear();
@@ -442,10 +497,12 @@ export default function World({
             dirtyQueueRef.current.add(job.key);
           } else {
             worldManager.installGeneratedChunks(response.generatedChunks);
-            removeChunkMeshes(groupRef.current, chunkMap.current, job.key);
+            removeChunkMeshes(groupRef.current, chunkMap.current, farRegionsRef.current, dirtyRegionsRef.current, job.key);
             addChunkMeshes(
               groupRef.current,
               chunkMap.current,
+              farRegionsRef.current,
+              dirtyRegionsRef.current,
               job.cx,
               job.cz,
               pcx,
@@ -479,7 +536,7 @@ export default function World({
         const [cxStr, czStr] = key.split(',');
         const cx = Number(cxStr), cz = Number(czStr);
         if (Math.abs(cx - pcx) > viewDistance + 1 || Math.abs(cz - pcz) > viewDistance + 1) {
-          removeChunkMeshes(groupRef.current, chunkMap.current, key);
+          removeChunkMeshes(groupRef.current, chunkMap.current, farRegionsRef.current, dirtyRegionsRef.current, key);
         }
       }
 
@@ -590,7 +647,6 @@ export default function World({
 
       let chunks;
       if (lod > 0) {
-        // Far-LOD braucht nur den eigenen Chunk (falls im Hauptthread schon vorhanden/editiert)
         const own = worldManager.chunks.get(key);
         chunks = own
           ? [{
@@ -638,7 +694,6 @@ export default function World({
           for (let i = 0; i < keysToLoad.length; i++) {
             if (!dispatchJob(keysToLoad[i])) break;
           }
-          // Nichts mehr zu laden/unterwegs/veraltet: bis zur nächsten Änderung nicht mehr suchen
           if (keysToLoad.length === 0 && pendingJobsRef.current.size === 0 && dirtyQueueRef.current.size === 0) {
             needsScanRef.current = false;
           }
@@ -664,6 +719,49 @@ export default function World({
           buildChunkLocally(job);
         }
       }
+    }
+
+    // Gebündelte 8x8 Far-LOD-Regionen aktualisieren (max. 2 Regionen pro Frame)
+    let rebuiltRegions = 0;
+    for (const rKey of dirtyRegionsRef.current) {
+      if (rebuiltRegions >= 2 && !isWorldLoading) break;
+      dirtyRegionsRef.current.delete(rKey);
+
+      const region = farRegionsRef.current.get(rKey);
+      if (!region) continue;
+
+      if (region.opaque) {
+        groupRef.current.remove(region.opaque);
+        region.opaque.geometry.dispose();
+        region.opaque = null;
+      }
+      if (region.transparent) {
+        groupRef.current.remove(region.transparent);
+        region.transparent.geometry.dispose();
+        region.transparent = null;
+      }
+
+      if (region.chunks.size === 0) {
+        farRegionsRef.current.delete(rKey);
+        continue;
+      }
+
+      const allData = Array.from(region.chunks.values());
+      const mergedOpaque = createGeometry(mergeChunkBuffers(allData.map(d => d.opaque)));
+      if (mergedOpaque) {
+        const mesh = new THREE.Mesh(mergedOpaque, opaqueMat.current);
+        mesh.frustumCulled = true;
+        groupRef.current.add(mesh);
+        region.opaque = mesh;
+      }
+      const mergedTrans = createGeometry(mergeChunkBuffers(allData.map(d => d.transparent)));
+      if (mergedTrans) {
+        const mesh = new THREE.Mesh(mergedTrans, transparentMat.current);
+        mesh.frustumCulled = true;
+        groupRef.current.add(mesh);
+        region.transparent = mesh;
+      }
+      rebuiltRegions++;
     }
 
     // Ladebildschirm wartet nur auf den inneren Spawn-Radius
@@ -719,3 +817,4 @@ export default function World({
     </>
   );
 }
+
