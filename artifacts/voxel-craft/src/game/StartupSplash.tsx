@@ -1,89 +1,70 @@
-.startup-splash {
-  position: fixed;
-  inset: 0;
-  z-index: 9999;
-  background-color: #2f7d32; /* Sattes Minecraft-Grün */
-  color: #ffffff;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-  user-select: none;
-  transition: opacity 0.4s ease-out;
-}
+import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
+import startBackgroundUrl from '@assets/IMG_1402_1791524151994.jpeg';
+import { preloadGameTextures } from './textures';
+import './StartupSplash.css';
 
-.startup-splash.is-fading {
-  opacity: 0;
-  pointer-events: none;
-}
+export default function StartupSplash() {
+  const [fadingOut, setFadingOut] = useState(false);
+  const [unmounted, setUnmounted] = useState(false);
 
-/* Zentrierter Logo-Bereich */
-.startup-splash-center {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-}
+  useEffect(() => {
+    let active = true;
+    const previousBodyOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
 
-.startup-splash-title {
-  font-size: clamp(2.5rem, 6vw, 4.5rem);
-  font-weight: 900;
-  letter-spacing: 0.18em;
-  text-transform: uppercase;
-  line-height: 1;
-}
+    const backgroundReady = new Promise<void>((resolve) => {
+      const image = new Image();
+      image.src = startBackgroundUrl;
+      image.decode().then(() => resolve()).catch(() => resolve());
+    });
 
-.startup-splash-subtitle {
-  font-size: 0.85rem;
-  font-weight: 700;
-  letter-spacing: 0.35em;
-  opacity: 0.9;
-}
+    const preloadTasks = Promise.all([
+      preloadGameTextures(),
+      backgroundReady,
+      document.fonts?.ready ?? Promise.resolve(),
+    ]);
 
-/* Unterer Bereich mit dem typischen Mojang-Ladebalken */
-.startup-splash-footer {
-  position: absolute;
-  bottom: 14%;
-  width: min(72vw, 460px);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 12px;
-}
+    const timeout = new Promise<void>((resolve) => setTimeout(resolve, 6000));
 
-.startup-splash-track {
-  width: 100%;
-  height: 16px;
-  border: 2px solid #ffffff;
-  padding: 2px; /* Typischer Abstand zwischen Rahmen und Füllung */
-  background: transparent;
-  box-sizing: border-box;
-  overflow: hidden;
-}
+    void Promise.race([preloadTasks, timeout]).finally(() => {
+      if (!active) return;
+      // Startet die Ausblend-Animation
+      setFadingOut(true);
+      document.body.style.overflow = previousBodyOverflow;
 
-.startup-splash-bar {
-  display: block;
-  height: 100%;
-  width: 35%;
-  background-color: #ffffff;
-  animation: mojang-indeterminate 1.4s infinite ease-in-out;
-}
+      // Entfernt die Komponente nach der CSS-Transition (400ms)
+      setTimeout(() => {
+        if (active) setUnmounted(true);
+      }, 400);
+    });
 
-.startup-splash-caption {
-  font-size: 0.75rem;
-  letter-spacing: 0.08em;
-  opacity: 0.85;
-}
+    return () => {
+      active = false;
+      document.body.style.overflow = previousBodyOverflow;
+    };
+  }, []);
 
-@keyframes mojang-indeterminate {
-  0% {
-    transform: translateX(-110%);
-  }
-  50% {
-    transform: translateX(100%);
-  }
-  100% {
-    transform: translateX(300%);
-  }
+  if (unmounted || typeof document === 'undefined') return null;
+
+  return createPortal(
+    <div
+      className={`startup-splash ${fadingOut ? 'is-fading' : ''}`}
+      role="status"
+      aria-live="polite"
+    >
+      <div className="startup-splash-center">
+        <div className="startup-splash-title">TIPETEK</div>
+        <div className="startup-splash-subtitle">TIPECRAFT STUDIOS</div>
+      </div>
+
+      <div className="startup-splash-footer">
+        <div className="startup-splash-track" aria-hidden="true">
+          <span className="startup-splash-bar" />
+        </div>
+        <div className="startup-splash-caption">Loading resources...</div>
+      </div>
+    </div>,
+    document.body,
+  );
 }
