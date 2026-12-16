@@ -35,6 +35,18 @@ export const BANNED_WORDS: string[] = [
   'nigga',
   'faggot',
   'retard',
+  "putin",
+  "trump",
+  "67",
+  "sixseven",
+  "huss",
+  "Lea",
+  "Hitler",
+  "dieentwiklersindscheisse",
+  "sex",
+  "ficken",
+  "nazi",
+  
 ];
 
 // Wandelt Leetspeak, Umlaute und Wiederholungen in normalisierten Text um
