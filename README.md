@@ -67,6 +67,10 @@ The project is cross-platform optimized and runs smoothly in web browsers, as a 
 ### 📄 License & Open Source Guidelines
 This project is **Open Source** under the **Creative Commons Attribution-NonCommercial-ShareAlike (CC BY-NC-SA)** license. The game is 100% free and will always remain completely ad-free! No commercial use allowed.
 
+## Game **developers:**
+- [ ] **TipeCraft-web** 
+- [ ] **TipeCraftchimeratroy** (info not real name!!!!!!!)
+
 ---
 
 ## Deutsche Version
@@ -137,3 +141,7 @@ Das Projekt ist plattformübergreifend optimiert und läuft flüssig im Webbrows
  
 ### 📄 Lizenz & Open Source Richtlinien
 Dieses Projekt ist **Open Source** unter der **Creative Commons Attribution-NonCommercial-ShareAlike (CC BY-NC-SA)** Lizenz. Das Spiel ist und bleibt zu 100% kostenlos und komplett werbefrei! Jede kommerzielle Nutzung ist verboten.
+
+## Spiel **Entwickler:**
+- [ ] **TipeCraft-web** 
+- [ ] **TipeCraftchimeratroy** (Info nicht echter name!!!!!!!)
