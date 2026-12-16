@@ -13,12 +13,12 @@ import {
   type ChunkGeometryData,
 } from './chunkMeshing';
 
-/** Zellgröße in Blöcken pro LOD-Stufe (Index = lod, 0 = volle Qualität, 4 = 8x8 Blöcke). */
+/** Zellgröße in Blöcken pro LOD-Stufe (Index = lod, 0 = volle Qualität). */
 export const LOD_STEPS = [0, 1, 2, 4, 8] as const;
 
 const opaquePool = new GeometryBuilderPool(32768);
 const waterPool = new GeometryBuilderPool(4096);
-const EDGE_DROP = 4;      // Seitenwand am Chunk-Rand (spart verdeckte Dreiecke)
+const EDGE_DROP = 14;     // Schließt Seitenwände an Klippen & LOD-Übergängen
 const WATER_TOP = 0.88;
 const NONE = -32768;
 const COLS = CHUNK_SIZE * CHUNK_SIZE;
@@ -48,18 +48,18 @@ function leafTint(block: number) {
   tintReady[block] = 1;
 }
 
-// Spalten-Daten (einmalig allokiert, pro Aufruf überschrieben)
-const cG = new Int16Array(COLS);     // Bodenhöhe
+// Spalten-Daten (pro Aufruf überschrieben, Zero-Allocation)
+const cG = new Int16Array(COLS);    // Bodenhöhe
 const cGB = new Uint16Array(COLS);   // Bodenblock (0 = keiner)
-const cWT = new Int16Array(COLS);    // Wasseroberkante
+const cWT = new Int16Array(COLS);   // Wasseroberkante
 const cWB = new Uint16Array(COLS);   // Wasserblock
-const cLT = new Int16Array(COLS);    // oberstes Laub
-const cLB = new Int16Array(COLS);    // unterstes Laub
+const cLT = new Int16Array(COLS);   // oberstes Laub
+const cLB = new Int16Array(COLS);   // unterstes Laub
 const cLBlk = new Uint16Array(COLS); // Laubtyp
-const cTT = new Int16Array(COLS);    // Stammoberkante
+const cTT = new Int16Array(COLS);   // Stammoberkante
 const cTB = new Uint16Array(COLS);   // Stammtyp
 
-// Wiederverwendete Zellen-Arrays (verhindert GC-Allokationen beim schnellen Nachladen)
+// Zellen-Arrays (einmalig allokiert, max. 16x16 = 256 Zellen)
 const H = new Int16Array(COLS);
 const B = new Uint16Array(COLS);
 const WT = new Int16Array(COLS);
