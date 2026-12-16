@@ -1,50 +1,89 @@
-import { useEffect, useState } from 'react';
-import { createPortal } from 'react-dom';
-import startBackgroundUrl from '@assets/IMG_1402_1791524151994.jpeg';
-import { preloadGameTextures } from './textures';
+.startup-splash {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background-color: #2f7d32; /* Sattes Minecraft-Grün */
+  color: #ffffff;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  user-select: none;
+  transition: opacity 0.4s ease-out;
+}
 
-export default function StartupSplash() {
-  const [ready, setReady] = useState(false);
+.startup-splash.is-fading {
+  opacity: 0;
+  pointer-events: none;
+}
 
-  useEffect(() => {
-    let active = true;
-    const previousBodyOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    const backgroundReady = new Promise<void>(resolve => {
-      const image = new Image();
-      image.onload = () => resolve();
-      image.onerror = () => resolve();
-      image.src = startBackgroundUrl;
-      if (image.complete) resolve();
-    });
+/* Zentrierter Logo-Bereich */
+.startup-splash-center {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
 
-    void Promise.all([
-      preloadGameTextures(),
-      backgroundReady,
-      document.fonts?.ready ?? Promise.resolve(),
-    ]).finally(() => {
-      if (active) {
-        document.body.style.overflow = previousBodyOverflow;
-        setReady(true);
-      }
-    });
+.startup-splash-title {
+  font-size: clamp(2.5rem, 6vw, 4.5rem);
+  font-weight: 900;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  line-height: 1;
+}
 
-    return () => {
-      active = false;
-      document.body.style.overflow = previousBodyOverflow;
-    };
-  }, []);
+.startup-splash-subtitle {
+  font-size: 0.85rem;
+  font-weight: 700;
+  letter-spacing: 0.35em;
+  opacity: 0.9;
+}
 
-  if (ready) return null;
+/* Unterer Bereich mit dem typischen Mojang-Ladebalken */
+.startup-splash-footer {
+  position: absolute;
+  bottom: 14%;
+  width: min(72vw, 460px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
 
-  return createPortal(
-    <div className="startup-splash" role="status" aria-live="polite">
-      <div className="startup-splash-title">TipeTek</div>
-      <div className="startup-splash-caption">TipeCraft is loading recources</div>
-      <div className="startup-splash-track" aria-hidden="true">
-        <span />
-      </div>
-    </div>,
-    document.body,
-  );
+.startup-splash-track {
+  width: 100%;
+  height: 16px;
+  border: 2px solid #ffffff;
+  padding: 2px; /* Typischer Abstand zwischen Rahmen und Füllung */
+  background: transparent;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.startup-splash-bar {
+  display: block;
+  height: 100%;
+  width: 35%;
+  background-color: #ffffff;
+  animation: mojang-indeterminate 1.4s infinite ease-in-out;
+}
+
+.startup-splash-caption {
+  font-size: 0.75rem;
+  letter-spacing: 0.08em;
+  opacity: 0.85;
+}
+
+@keyframes mojang-indeterminate {
+  0% {
+    transform: translateX(-110%);
+  }
+  50% {
+    transform: translateX(100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
 }
