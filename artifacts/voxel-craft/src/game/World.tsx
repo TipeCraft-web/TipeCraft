@@ -2,17 +2,28 @@ import { useRef, useEffect, useLayoutEffect, useMemo } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import {
+  CHUNK_SIZE,
   DEFAULT_CHUNK_RENDER_MIN_Y,
+  WORLD_MAX_Y,
+  WORLD_MIN_Y,
   worldManager,
   getChunkKey,
 } from './worldGen';
 import { getAtlas } from './textures';
 import { useSettings } from './settings';
 import { buildChunkGeometryData, type ChunkGeometryData } from './chunkMeshing';
+import { buildChunkGeometryFar } from './chunkMeshingFar';
 import type { ChunkBuildResponse, ChunkBuildTask } from './chunkWorkerProtocol';
 
 const MAX_SYNC_CHUNKS_PER_FRAME = 2;
 const FRAME_UPLOAD_BUDGET_MS = 4.0;
+
+// Echte (volle) Chunks nur bis zu diesem Radius, darüber Far-LOD
+const REAL_CHUNK_RADIUS = 12;
+const REAL_RADIUS_SQ = REAL_CHUNK_RADIUS * REAL_CHUNK_RADIUS;
+// Chunks in diesem Radius werden immer geladen (auch hinter dem Spieler)
+const ALWAYS_RADIUS_SQ = 25;
+const lodFor = (distSq: number) => (distSq > REAL_RADIUS_SQ ? 1 : 0);
 
 export interface BreakingState {
   active: boolean;
@@ -66,7 +77,11 @@ function createCrackTexture(stage: number) {
   return texture;
 }
 
-interface ChunkEntry { opaque: THREE.Mesh | null; transparent: THREE.Mesh | null }
+interface ChunkEntry {
+  opaque: THREE.Mesh | null;
+  transparent: THREE.Mesh | null;
+  lod: number;
+}
 
 interface ActiveChunkJob {
   jobId: number;
@@ -74,6 +89,7 @@ interface ActiveChunkJob {
   cx: number;
   cz: number;
   revision: number;
+  lod: number;
 }
 
 interface ChunkWorkerSlot {
@@ -126,19 +142,20 @@ function addChunkMeshes(
   pcx: number,
   pcz: number,
   data: ChunkGeometryData,
+  lod: number,
   opaqueMaterial: THREE.MeshLambertMaterial,
   transparentMaterial: THREE.MeshLambertMaterial,
   shadowsEnabled: boolean,
 ): boolean {
   if (!group) return false;
-  const entry: ChunkEntry = { opaque: null, transparent: null };
+  const entry: ChunkEntry = { opaque: null, transparent: null, lod };
   const distSq = (cx - pcx) * (cx - pcx) + (cz - pcz) * (cz - pcz);
   const nearPlayer = distSq <= 16;
 
   const opaque = createGeometry(data.opaque);
   if (opaque) {
     const mesh = new THREE.Mesh(opaque, opaqueMaterial);
-    mesh.receiveShadow = shadowsEnabled && nearPlayer;
+    mesh.receiveShadow = shadowsEnabled && nearPlayer && lod === 0;
     mesh.frustumCulled = true;
     group.add(mesh);
     entry.opaque = mesh;
@@ -179,14 +196,19 @@ export default function World({
   const lastLoadProgressRef = useRef(-1);
   const readyWorldRevisionRef = useRef(-1);
   const camDirRef = useRef(new THREE.Vector3(0, 0, -1));
-  // Leerlauf-Schutz: Chunk-Suche nur, wenn sich etwas geändert hat (Spieler-Chunk, Sichtweite, Welt, fertige/offene Jobs)
+  // Sichtkegel
+  const frustumRef = useRef(new THREE.Frustum());
+  const pvRef = useRef(new THREE.Matrix4());
+  const boxRef = useRef(new THREE.Box3());
+  const lastScanDirRef = useRef(new THREE.Vector3(0, 0, -1));
+  // Leerlauf-Schutz: Chunk-Suche nur, wenn sich etwas geändert hat
   const needsScanRef = useRef(true);
   const lastAreaRef = useRef({ pcx: Number.NaN, pcz: Number.NaN, viewDistance: -1, revision: -1 });
   const { shadows } = useSettings();
   const shadowsRef = useRef(shadows);
   shadowsRef.current = shadows;
 
-  // Kreisförmige Sichtweite spart ca. 21% Chunks an den unsichtbaren Ecken
+  // Kreisförmige Sichtweite
   const chunkOffsets = useMemo(() => {
     const offsets: { x: number; z: number; distSq: number; invDist: number }[] = [];
     const maxDistSq = (viewDistance + 0.5) * (viewDistance + 0.5);
@@ -251,12 +273,9 @@ export default function World({
     if (job.revision !== currentRevisionRef.current || !groupRef.current) return;
     const { x: pcx, z: pcz } = playerChunkRef.current;
     const data = worldManager.getOrGenerateChunk(job.cx, job.cz);
-    const geometry = buildChunkGeometryData(
-      job.cx,
-      job.cz,
-      data,
-      getSafeRenderMinY(job.cx, job.cz),
-    );
+    const geometry = job.lod > 0
+      ? buildChunkGeometryFar(job.cx, job.cz, data)
+      : buildChunkGeometryData(job.cx, job.cz, data, getSafeRenderMinY(job.cx, job.cz));
     worldManager.dirtyChunks.delete(job.key);
     dirtyQueueRef.current.delete(job.key);
     removeChunkMeshes(groupRef.current, chunkMap.current, job.key);
@@ -268,6 +287,7 @@ export default function World({
       pcx,
       pcz,
       geometry,
+      job.lod,
       opaqueMat.current,
       transparentMat.current,
       shadowsRef.current,
@@ -282,7 +302,7 @@ export default function World({
       const [cxStr, czStr] = key.split(',');
       const dx = Number(cxStr) - pcx;
       const dz = Number(czStr) - pcz;
-      entry.opaque.receiveShadow = shadows && dx * dx + dz * dz <= 16;
+      entry.opaque.receiveShadow = shadows && entry.lod === 0 && dx * dx + dz * dz <= 16;
     });
     opaqueMat.current.needsUpdate = true;
   }, [shadows, playerChunkRef]);
@@ -418,10 +438,15 @@ export default function World({
               pcx,
               pcz,
               response.geometry,
+              job.lod,
               opaqueMat.current,
               transparentMat.current,
               shadowsRef.current,
             );
+            // Spieler hat sich währenddessen bewegt: LOD stimmt nicht mehr -> neu bauen
+            const dx = job.cx - pcx;
+            const dz = job.cz - pcz;
+            if (lodFor(dx * dx + dz * dz) !== job.lod) dirtyQueueRef.current.add(job.key);
           }
         }
       }
@@ -444,11 +469,41 @@ export default function World({
           removeChunkMeshes(groupRef.current, chunkMap.current, key);
         }
       }
+
+      // LOD-Wechsel (nah -> voll, fern -> Far-LOD): nächste zuerst neu bauen
+      const stale: { key: string; d: number }[] = [];
+      chunkMap.current.forEach((entry, key) => {
+        const [cxStr, czStr] = key.split(',');
+        const dx = Number(cxStr) - pcx;
+        const dz = Number(czStr) - pcz;
+        const d = dx * dx + dz * dz;
+        if (entry.lod !== lodFor(d)) stale.push({ key, d });
+      });
+      stale.sort((a, b) => a.d - b.d);
+      for (let i = 0; i < stale.length; i++) dirtyQueueRef.current.add(stale[i].key);
     }
 
+    // Blickrichtung & Sichtkegel
     camera.getWorldDirection(camDirRef.current);
     const dirX = camDirRef.current.x;
     const dirZ = camDirRef.current.z;
+    camera.updateMatrixWorld();
+    pvRef.current.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    frustumRef.current.setFromProjectionMatrix(pvRef.current);
+    if (camDirRef.current.dot(lastScanDirRef.current) < 0.99) {
+      lastScanDirRef.current.copy(camDirRef.current);
+      needsScanRef.current = true;
+    }
+
+    const isVisible = (cx: number, cz: number, distSq: number): boolean => {
+      if (isWorldLoading || distSq <= ALWAYS_RADIUS_SQ) return true;
+      const x = cx * CHUNK_SIZE;
+      const z = cz * CHUNK_SIZE;
+      const margin = CHUNK_SIZE * 0.5;
+      boxRef.current.min.set(x - margin, WORLD_MIN_Y, z - margin);
+      boxRef.current.max.set(x + CHUNK_SIZE + margin, WORLD_MAX_Y + 1, z + CHUNK_SIZE + margin);
+      return frustumRef.current.intersectsBox(boxRef.current);
+    };
 
     const getOrderedKeysToLoad = (limit: number): string[] => {
       const result: string[] = [];
@@ -472,14 +527,12 @@ export default function World({
         const cz = pcz + offset.z;
         const key = getChunkKey(cx, cz);
         if (chunkMap.current.has(key) || pendingJobsRef.current.has(key)) continue;
+        if (!isVisible(cx, cz, offset.distSq)) continue;
 
         const dot = (offset.x * dirX + offset.z * dirZ) * offset.invDist;
-        // Chunks hinter dem Spieler (außerhalb des Sichtfelds) werden erst zuletzt geladen
-        const behindPenalty = dot < -0.35 && offset.distSq > 9 ? 1000 : 0;
-        const score = offset.distSq - dot * 12 + behindPenalty;
-        candidates.push({ key, score });
+        candidates.push({ key, score: offset.distSq - dot * 12 });
 
-        if (candidates.length >= 128) break;
+        if (candidates.length >= 256) break;
       }
 
       candidates.sort((a, b) => a.score - b.score);
@@ -509,14 +562,31 @@ export default function World({
       }
       if (targetSlot.inFlight >= 2) return false;
 
+      const lod = lodFor((cx - pcx) * (cx - pcx) + (cz - pcz) * (cz - pcz));
       const job: ActiveChunkJob = {
         jobId: ++nextJobIdRef.current,
         key,
         cx,
         cz,
         revision: worldRevision,
+        lod,
       };
-      const chunks = worldManager.snapshotChunkNeighborhood(cx, cz);
+
+      let chunks;
+      if (lod > 0) {
+        // Far-LOD braucht nur den eigenen Chunk (falls im Hauptthread schon vorhanden/editiert)
+        const own = worldManager.chunks.get(key);
+        chunks = own
+          ? [{
+              key,
+              data: own.slice(),
+              renderMinY: worldManager.getChunkRenderMinY(cx, cz) ?? DEFAULT_CHUNK_RENDER_MIN_Y,
+            }]
+          : [];
+      } else {
+        chunks = worldManager.snapshotChunkNeighborhood(cx, cz);
+      }
+
       const task: ChunkBuildTask = {
         ...job,
         worldType: worldManager.worldType,
@@ -552,7 +622,7 @@ export default function World({
           for (let i = 0; i < keysToLoad.length; i++) {
             if (!dispatchJob(keysToLoad[i])) break;
           }
-          // Nichts mehr zu laden, nichts unterwegs, nichts veraltet: bis zur nächsten Änderung nicht mehr suchen
+          // Nichts mehr zu laden/unterwegs/veraltet: bis zur nächsten Änderung nicht mehr suchen
           if (keysToLoad.length === 0 && pendingJobsRef.current.size === 0 && dirtyQueueRef.current.size === 0) {
             needsScanRef.current = false;
           }
@@ -562,12 +632,14 @@ export default function World({
         for (let i = 0; i < keysToLoad.length; i++) {
           const key = keysToLoad[i];
           const [cxStr, czStr] = key.split(',');
+          const cx = Number(cxStr), cz = Number(czStr);
           const job: ActiveChunkJob = {
             jobId: ++nextJobIdRef.current,
             key,
-            cx: Number(cxStr),
-            cz: Number(czStr),
+            cx,
+            cz,
             revision: worldRevision,
+            lod: lodFor((cx - pcx) * (cx - pcx) + (cz - pcz) * (cz - pcz)),
           };
           dirtyQueueRef.current.delete(key);
           buildChunkLocally(job);
@@ -575,7 +647,7 @@ export default function World({
       }
     }
 
-    // Sofort-Start: Ladebildschirm wartet nur auf den inneren Spawn-Radius
+    // Ladebildschirm wartet nur auf den inneren Spawn-Radius
     if (isWorldLoading) {
       const totalChunks = spawnOffsets.length;
       let loadedChunks = 0;
@@ -628,4 +700,3 @@ export default function World({
     </>
   );
 }
-

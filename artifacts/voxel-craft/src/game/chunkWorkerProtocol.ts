@@ -1,5 +1,5 @@
 import type { ChunkGeometryData } from './chunkMeshing';
-import type { WorldChunkSnapshot, WorldType } from './worldGen';
+import type { WorldChunkSnapshot, worldManager } from './worldGen';
 
 export interface ChunkBuildTask {
   jobId: number;
@@ -7,9 +7,11 @@ export interface ChunkBuildTask {
   cx: number;
   cz: number;
   revision: number;
-  worldType: WorldType;
+  worldType: typeof worldManager.worldType;
   seed: number;
   renderMinY: number;
+  /** 0 = volle Qualität, 1 = Far-LOD (Heightmap) */
+  lod?: number;
   chunks: WorldChunkSnapshot[];
 }
 
