@@ -12,18 +12,31 @@ import {
 import { getAtlas } from './textures';
 import { useSettings } from './settings';
 import { buildChunkGeometryData, type ChunkGeometryData } from './chunkMeshing';
-import { buildChunkGeometryFar } from './chunkMeshingFar';
+import { buildChunkGeometryFar, LOD_STEPS } from './chunkMeshingFar';
 import type { ChunkBuildResponse, ChunkBuildTask } from './chunkWorkerProtocol';
 
 const MAX_SYNC_CHUNKS_PER_FRAME = 2;
 const FRAME_UPLOAD_BUDGET_MS = 4.0;
 
-// Echte (volle) Chunks nur bis zu diesem Radius, darüber Far-LOD
-const REAL_CHUNK_RADIUS = 12;
-const REAL_RADIUS_SQ = REAL_CHUNK_RADIUS * REAL_CHUNK_RADIUS;
+// LOD-Stufen (Radius in Chunks): 0 = echte Chunks bis 12, danach feine bis grobe Heightmaps
+// 1 = 1x1 Blöcke (fast wie echt), 2 = 2x2, 3 = 4x4
+const LOD_EDGES = [12, 17, 24];
 // Chunks in diesem Radius werden immer geladen (auch hinter dem Spieler)
 const ALWAYS_RADIUS_SQ = 25;
-const lodFor = (distSq: number) => (distSq > REAL_RADIUS_SQ ? 1 : 0);
+/**
+ * Gewünschte LOD-Stufe. `current` = aktuelle Stufe des Chunks: Eine feinere Stufe bleibt
+ * 1 Chunk länger bestehen (Hysterese), damit an den Grenzen nichts hin- und herwechselt.
+ */
+const lodFor = (distSq: number, current = -1): number => {
+  const d = Math.sqrt(distSq);
+  let lod = 0;
+  for (let i = 0; i < LOD_EDGES.length; i++) {
+    const keepsFiner = current >= 0 && current <= i;
+    if (d > LOD_EDGES[i] + (keepsFiner ? 1 : 0)) lod = i + 1;
+    else break;
+  }
+  return lod;
+};
 
 export interface BreakingState {
   active: boolean;
@@ -274,7 +287,7 @@ export default function World({
     const { x: pcx, z: pcz } = playerChunkRef.current;
     const data = worldManager.getOrGenerateChunk(job.cx, job.cz);
     const geometry = job.lod > 0
-      ? buildChunkGeometryFar(job.cx, job.cz, data)
+      ? buildChunkGeometryFar(job.cx, job.cz, data, LOD_STEPS[Math.min(3, job.lod)])
       : buildChunkGeometryData(job.cx, job.cz, data, getSafeRenderMinY(job.cx, job.cz));
     worldManager.dirtyChunks.delete(job.key);
     dirtyQueueRef.current.delete(job.key);
@@ -446,7 +459,7 @@ export default function World({
             // Spieler hat sich währenddessen bewegt: LOD stimmt nicht mehr -> neu bauen
             const dx = job.cx - pcx;
             const dz = job.cz - pcz;
-            if (lodFor(dx * dx + dz * dz) !== job.lod) dirtyQueueRef.current.add(job.key);
+            if (lodFor(dx * dx + dz * dz, job.lod) !== job.lod) dirtyQueueRef.current.add(job.key);
           }
         }
       }
@@ -477,7 +490,7 @@ export default function World({
         const dx = Number(cxStr) - pcx;
         const dz = Number(czStr) - pcz;
         const d = dx * dx + dz * dz;
-        if (entry.lod !== lodFor(d)) stale.push({ key, d });
+        if (entry.lod !== lodFor(d, entry.lod)) stale.push({ key, d });
       });
       stale.sort((a, b) => a.d - b.d);
       for (let i = 0; i < stale.length; i++) dirtyQueueRef.current.add(stale[i].key);
@@ -562,7 +575,10 @@ export default function World({
       }
       if (targetSlot.inFlight >= 2) return false;
 
-      const lod = lodFor((cx - pcx) * (cx - pcx) + (cz - pcz) * (cz - pcz));
+      const lod = lodFor(
+        (cx - pcx) * (cx - pcx) + (cz - pcz) * (cz - pcz),
+        chunkMap.current.get(key)?.lod ?? -1,
+      );
       const job: ActiveChunkJob = {
         jobId: ++nextJobIdRef.current,
         key,
@@ -639,7 +655,10 @@ export default function World({
             cx,
             cz,
             revision: worldRevision,
-            lod: lodFor((cx - pcx) * (cx - pcx) + (cz - pcz) * (cz - pcz)),
+            lod: lodFor(
+              (cx - pcx) * (cx - pcx) + (cz - pcz) * (cz - pcz),
+              chunkMap.current.get(key)?.lod ?? -1,
+            ),
           };
           dirtyQueueRef.current.delete(key);
           buildChunkLocally(job);

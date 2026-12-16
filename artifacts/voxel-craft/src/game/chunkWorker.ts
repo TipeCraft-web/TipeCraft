@@ -1,5 +1,5 @@
 import { buildChunkGeometryData } from './chunkMeshing';
-import { buildChunkGeometryFar } from './chunkMeshingFar';
+import { buildChunkGeometryFar, LOD_STEPS } from './chunkMeshingFar';
 import type { ChunkBuildResponse, ChunkBuildTask } from './chunkWorkerProtocol';
 import { DEFAULT_CHUNK_RENDER_MIN_Y, getChunkKey, worldManager, type WorldChunkSnapshot } from './worldGen';
 
@@ -48,7 +48,7 @@ workerScope.onmessage = event => {
     const isFar = (task.lod ?? 0) > 0;
     const data = worldManager.getOrGenerateChunk(task.cx, task.cz);
     const geometry = isFar
-      ? buildChunkGeometryFar(task.cx, task.cz, data)
+      ? buildChunkGeometryFar(task.cx, task.cz, data, LOD_STEPS[Math.min(3, task.lod ?? 1)])
       : buildChunkGeometryData(task.cx, task.cz, data, task.renderMinY);
 
     const generatedChunks: WorldChunkSnapshot[] = [];
