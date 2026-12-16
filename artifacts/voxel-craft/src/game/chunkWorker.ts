@@ -1,3 +1,4 @@
+
 import { buildChunkGeometryData } from './chunkMeshing';
 import { buildChunkGeometryFar, LOD_STEPS } from './chunkMeshingFar';
 import type { ChunkBuildResponse, ChunkBuildTask } from './chunkWorkerProtocol';
@@ -11,9 +12,9 @@ const workerScope = self as unknown as {
 let currentSeed: number | null = null;
 let currentWorldType: string | null = null;
 
-// FIFO-Cache-Limit: verhindert unbegrenztes Wachstum
-const MAX_WORKER_CACHED_CHUNKS = 384;
-const EVICT_BATCH_SIZE = 96;
+// FIFO-Cache-Limit: verhindert unbegrenztes Wachstum bei 96 Chunks Sichtweite
+const MAX_WORKER_CACHED_CHUNKS = 512;
+const EVICT_BATCH_SIZE = 128;
 
 function pruneWorkerCache() {
   if (worldManager.chunks.size <= MAX_WORKER_CACHED_CHUNKS) return;
@@ -45,10 +46,12 @@ workerScope.onmessage = event => {
       worldManager.chunks.set(chunk.key, chunk.data);
     }
 
-    const isFar = (task.lod ?? 0) > 0;
+    const lod = task.lod ?? 0;
+    const isFar = lod > 0;
     const data = worldManager.getOrGenerateChunk(task.cx, task.cz);
+    const maxLodIndex = LOD_STEPS.length - 1;
     const geometry = isFar
-      ? buildChunkGeometryFar(task.cx, task.cz, data, LOD_STEPS[Math.min(3, task.lod ?? 1)])
+      ? buildChunkGeometryFar(task.cx, task.cz, data, LOD_STEPS[Math.min(maxLodIndex, lod)])
       : buildChunkGeometryData(task.cx, task.cz, data, task.renderMinY);
 
     const generatedChunks: WorldChunkSnapshot[] = [];
@@ -110,3 +113,4 @@ workerScope.onmessage = event => {
     });
   }
 };
+
