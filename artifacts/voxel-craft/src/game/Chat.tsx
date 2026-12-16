@@ -308,7 +308,7 @@ export default function Chat({
       }
       if (!found) {
         addMsg('Kein sicherer Landeplatz gefunden – bitte nochmal /rtp versuchen.', '#ff8888');
-      }  
+      }
     } else if (cmd === '/time') {
       const t = parts[1]?.toLowerCase();
       if (t === 'day' || t === 'tag') {
@@ -463,6 +463,8 @@ export default function Chat({
         {visible.map((m, i) => {
           const age  = (now - m.ts) / 1000;
           const fade = !open && age > 5 ? Math.max(0, 1 - (age - 5) / 2) : 1;
+          const isTonizeit = m.chatSender?.toLocaleLowerCase('en') === 'tonizeit';
+          const isSpecialSender = Boolean(m.isAdmin || isTonizeit);
           return (
             <div key={i} style={{
               background: 'rgba(0,0,0,0.55)', padding: '2px 8px', borderRadius: 0,
@@ -480,10 +482,18 @@ export default function Chat({
                       <span style={{ color: '#FFAA00' }}> ♚ ADMIN</span>
                       <span style={{ color: '#fff' }}>{m.isWhisper ? ' flüstert dir zu: ' : ': '}</span>
                     </>
+                  ) : isTonizeit ? (
+                    <>
+                      <span style={{ color: '#3399FF' }}>♚ </span>
+                      <span style={{ color: '#3399FF', fontWeight: 'bold' }}>{m.chatSender}</span>
+                      <span style={{ color: '#3399FF' }}> ♚ </span>
+                      <span style={{ color: '#FFD700', fontWeight: 'bold' }}>VIP</span>
+                      <span style={{ color: '#fff' }}>{m.isWhisper ? ' flüstert dir zu: ' : ': '}</span>
+                    </>
                   ) : (
                     <span>{m.isWhisper ? `[${m.chatSender} flüstert dir zu]: ` : `[${m.chatSender}] `}</span>
                   )}
-                  <span style={{ color: m.isAdmin ? '#fff' : m.color }}>{m.chatText}</span>
+                  <span style={{ color: isSpecialSender ? '#fff' : m.color }}>{m.chatText}</span>
                 </>
               ) : m.text}
             </div>
@@ -554,41 +564,52 @@ export default function Chat({
               }}
             >
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                {players.map(player => (
-                  <div
-                    key={player.peerId}
-                    style={{
-                      display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-                      gap: 10, padding: '9px 10px', background: 'rgba(0,0,0,0.4)',
-                      border: '1px solid rgba(255,255,255,0.25)',
-                    }}
-                  >
-                    <div style={{ overflowWrap: 'anywhere', fontSize: 14 }}>
-                      <span>{player.username}</span>
-                      {player.isAdmin && <span style={{ color: '#ffd166', marginLeft: 8 }}>[Admin]</span>}
-                      {player.isHost && <span style={{ color: '#86d86d', marginLeft: 8 }}>[Host]</span>}
-                      {mutedPlayers.has(player.username.toLowerCase()) && (
-                        <span style={{ color: '#ff6666', marginLeft: 8 }}>[Gemutet]</span>
+                {players.map(player => {
+                  const isPlayerTonizeit = player.username.toLocaleLowerCase('en') === 'tonizeit';
+                  return (
+                    <div
+                      key={player.peerId}
+                      style={{
+                        display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                        gap: 10, padding: '9px 10px', background: 'rgba(0,0,0,0.4)',
+                        border: '1px solid rgba(255,255,255,0.25)',
+                      }}
+                    >
+                      <div style={{ overflowWrap: 'anywhere', fontSize: 14 }}>
+                        <span style={{ color: isPlayerTonizeit ? '#3399FF' : undefined }}>
+                          {player.username}
+                        </span>
+                        {player.isAdmin && <span style={{ color: '#ffd166', marginLeft: 8 }}>[Admin]</span>}
+                        {isPlayerTonizeit && (
+                          <span style={{ marginLeft: 8 }}>
+                            <span style={{ color: '#3399FF' }}>♚ </span>
+                            <span style={{ color: '#FFD700' }}>VIP</span>
+                          </span>
+                        )}
+                        {player.isHost && <span style={{ color: '#86d86d', marginLeft: 8 }}>[Host]</span>}
+                        {mutedPlayers.has(player.username.toLowerCase()) && (
+                          <span style={{ color: '#ff6666', marginLeft: 8 }}>[Gemutet]</span>
+                        )}
+                        {player.username === playerName && <span style={{ color: '#aaa', marginLeft: 8 }}>[Du]</span>}
+                      </div>
+                      {player.username !== playerName && (
+                        <Btn
+                          label="NACHRICHT"
+                          size="sm"
+                          variant="info"
+                          onAction={() => {
+                            setInput(`/msg ${player.username} `);
+                            setPlayersOpen(false);
+                            onPlayersMenuOpenChange?.(false);
+                            onOpenChange(true);
+                            window.setTimeout(() => inputRef.current?.focus(), 50);
+                          }}
+                          style={{ flexShrink: 0, fontFamily: MENU_FONT }}
+                        />
                       )}
-                      {player.username === playerName && <span style={{ color: '#aaa', marginLeft: 8 }}>[Du]</span>}
                     </div>
-                    {player.username !== playerName && (
-                      <Btn
-                        label="NACHRICHT"
-                        size="sm"
-                        variant="info"
-                        onAction={() => {
-                          setInput(`/msg ${player.username} `);
-                          setPlayersOpen(false);
-                          onPlayersMenuOpenChange?.(false);
-                          onOpenChange(true);
-                          window.setTimeout(() => inputRef.current?.focus(), 50);
-                        }}
-                        style={{ flexShrink: 0, fontFamily: MENU_FONT }}
-                      />
-                    )}
-                  </div>
-                ))}
+                  );
+                })}
                 {players.length === 0 && (
                   <div style={{ color: '#ccc', textAlign: 'center', padding: 12 }}>Keine Spieler verbunden.</div>
                 )}
@@ -610,4 +631,3 @@ export default function Chat({
     </>
   );
 }
-
