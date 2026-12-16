@@ -744,7 +744,9 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
           Number.isInteger(gameMsg.x) &&
           Number.isInteger(gameMsg.y) &&
           Number.isInteger(gameMsg.z) &&
-          Number.isInteger(gameMsg.blockType)
+          Number.isInteger(gameMsg.blockType) &&
+          (gameMsg.blockType as number) >= 0 &&
+          (gameMsg.blockType as number) <= 0xffff
         ) {
           const x = gameMsg.x as number;
           const y = gameMsg.y as number;
