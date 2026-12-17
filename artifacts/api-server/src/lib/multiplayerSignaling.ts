@@ -18,6 +18,9 @@ import {
   type Account,
 } from "./accountStore";
 import { handleModerationCommand, isInsideBorder } from "./moderation";
+import { handleChestMessage, onChestBlockChange, releaseChests, type ChestWorld } from "./chests";
+import type { Slots } from "./loot";
+import { worldManager } from "#worldgen";
 
 type PeerRole = "host" | "guest";
 
@@ -77,9 +80,13 @@ interface Room {
   weather?: "clear" | "rain";
   weatherTimer?: number;
   worldBans?: Map<string, string>;
+  chestWorld?: ChestWorld;
+  /** Letzte Position pro Account-ID */
+  positions?: Map<string, { x: number; y: number; z: number }>;
 }
 
 const DEDICATED_CODE = "999999";
+const DEDICATED_SEED = 374673456;
 const MAX_BLOCK_HISTORY = 100_000;
 const MAX_CHAT_HISTORY = 100;
 const BLOCK_BATCH_SIZE = 250;
@@ -135,7 +142,11 @@ async function initAndLoadDedicatedWorld(room: Room): Promise<void> {
         dayTime?: number;
         weather?: "clear" | "rain";
         spawnProtectionEnabled?: boolean;
+        chests?: Array<[string, Slots]>;
+        positions?: Array<[string, { x: number; y: number; z: number }]>;
       };
+      for (const [key, slots] of parsed.chests ?? []) room.chestWorld?.chests.set(key, slots);
+      for (const [id, pos] of parsed.positions ?? []) room.positions?.set(id, pos);
       if (typeof parsed.spawnProtectionEnabled === "boolean") {
         room.spawnProtectionEnabled = parsed.spawnProtectionEnabled;
       }
@@ -197,6 +208,8 @@ async function saveDedicatedWorldNow(room: Room): Promise<void> {
       dayTime: getCurrentDedicatedDayTime(room),
       weather: room.weather ?? "clear",
       spawnProtectionEnabled: room.spawnProtectionEnabled ?? true,
+      chests: [...(room.chestWorld?.chests ?? [])],
+      positions: [...(room.positions ?? [])],
     });
     await executeTurso(
       "INSERT INTO dedicated_worlds (code, state_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(code) DO UPDATE SET state_json = excluded.state_json, updated_at = excluded.updated_at",
@@ -266,6 +279,12 @@ function sendBanned(socket: WebSocket | null, fromId: string, reason: string | n
   sendJson(socket, { type: "game-data", fromId, data: { type: "banned", reason: reason?.trim() ?? "" } });
 }
 
+function savedSpawn(room: Room, accountId: string): unknown {
+  const pos = room.positions?.get(accountId);
+  if (!pos || !room.worldInit) return room.worldInit;
+  return { ...(room.worldInit as object), spawn: { x: pos.x - 3, y: pos.y, z: pos.z - 3 } };
+}
+
 function rejectUpgrade(socket: Duplex, status: number, text: string): void {
   socket.write(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\n\r\n`);
   socket.destroy();
@@ -300,7 +319,7 @@ function ensureDedicatedRoom(): Room {
     isDedicated: true,
     worldInit: {
       type: "world-init",
-      seed: 374673456,
+      seed: DEDICATED_SEED,
       worldType: "normal",
       mode: "CREATIVE",
       modeLocked: false,
@@ -319,6 +338,13 @@ function ensureDedicatedRoom(): Room {
     weatherTimer: 300,
   };
 
+  worldManager.resetWorld("normal", DEDICATED_SEED);
+  dedicatedRoom.positions = new Map();
+  dedicatedRoom.chestWorld = {
+    chests: new Map(),
+    locks: new Map(),
+    blockTypeAt: (key) => dedicatedRoom.blockMap?.get(key)?.blockType,
+  };
   rooms.set(DEDICATED_CODE, dedicatedRoom);
   logger.info({ code: DEDICATED_CODE }, "24/7 Dedicated Multiplayer Room ready");
   void initAndLoadDedicatedWorld(dedicatedRoom);
@@ -772,6 +798,13 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
         broadcastDedicated(room, peer.id, normalized);
       } else if (gameMsg.type === "player-attack") {
         handleDedicatedPlayerAttack(room, peer, gameMsg);
+      } else if (
+        room.chestWorld &&
+        (gameMsg.type === "chest-open" || gameMsg.type === "chest-update" || gameMsg.type === "chest-close")
+      ) {
+        const { reply, changed } = handleChestMessage(room.chestWorld, peer, gameMsg);
+        if (reply) sendJson(socket, { type: "game-data", fromId: room.host.id, data: reply });
+        if (changed) scheduleSaveDedicatedWorld(room);
       } else if (gameMsg.type === "block-change") {
         if (
           room.blockMap &&
@@ -817,6 +850,7 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
             }
           }
 
+          if (room.chestWorld) onChestBlockChange(room.chestWorld, key, blockType);
           room.blockMap.set(key, { type: "block-change", x, y, z, blockType });
           if (room.blockMap.size > MAX_BLOCK_HISTORY) {
             const oldestKey = room.blockMap.keys().next().value;
@@ -1047,6 +1081,11 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
     }
 
     room.peers.delete(peer.id);
+    if (room.chestWorld) releaseChests(room.chestWorld, peer.id);
+    if (peer.state && room.positions) {
+      room.positions.set(peer.accountId, { x: peer.state.x, y: peer.state.y, z: peer.state.z });
+      scheduleSaveDedicatedWorld(room);
+    }
     if (room.isDedicated) {
       for (const other of room.peers.values()) {
         if (other.socket) sendJson(other.socket, { type: "peer-left", peerId: peer.id });
@@ -1245,7 +1284,8 @@ export function attachMultiplayerSignaling(server: Server): WebSocketServer {
             sendJson(webSocket, {
               type: "game-data",
               fromId: room.host.id,
-              data: room.worldInit,
+              // gespeicherte Position (Client addiert +3 auf x/z)
+              data: savedSpawn(room, account.id),
             });
 
             const allBlocks = room.blockMap ? [...room.blockMap.values()] : [];
