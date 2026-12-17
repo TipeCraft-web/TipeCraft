@@ -205,6 +205,11 @@ async function saveDedicatedWorldNow(room: Room): Promise<void> {
   if (isSavingToDb) return;
   isSavingToDb = true;
   try {
+    for (const peer of room.peers.values()) {
+      if (peer.accountId && peer.state && room.positions) {
+        room.positions.set(peer.accountId, { x: peer.state.x, y: peer.state.y, z: peer.state.z });
+      }
+    }
     const payload = JSON.stringify({
       blocks: room.blockMap ? [...room.blockMap.values()] : [],
       dayTime: getCurrentDedicatedDayTime(room),
@@ -1146,7 +1151,7 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
     if (room.chestWorld) releaseChests(room.chestWorld, peer.id);
     if (peer.state && room.positions) {
       room.positions.set(peer.accountId, { x: peer.state.x, y: peer.state.y, z: peer.state.z });
-      scheduleSaveDedicatedWorld(room);
+      void saveDedicatedWorldNow(room);
     }
     if (room.isDedicated) {
       for (const other of room.peers.values()) {
