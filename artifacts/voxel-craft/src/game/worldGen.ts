@@ -471,6 +471,7 @@ function generateChunk(cx: number, cz: number, worldType: WorldType): ChunkData 
         data.fill(block, rowStart, rowStart + CHUNK_SIZE);
       }
     }
+    growPlants(data, cx * CHUNK_SIZE, cz * CHUNK_SIZE);
     hydratedChunks.add(getChunkKey(cx, cz));
     return data;
   }
@@ -779,7 +780,25 @@ function generateChunk(cx: number, cz: number, worldType: WorldType): ChunkData 
     }
   }
 
+  growPlants(data, originX, originZ);
   return data;
+}
+
+/** Deterministisch: hohes Gras und Blumen (in Gruppen) auf freiliegendem Gras. */
+function growPlants(data: ChunkData, originX: number, originZ: number): void {
+  for (let lz = 0; lz < CHUNK_SIZE; lz++) {
+    for (let lx = 0; lx < CHUNK_SIZE; lx++) {
+      const wx = originX + lx, wz = originZ + lz;
+      const roll = pseudoRand(wx * 341 + wz * 1327 + 91);
+      if (roll > 0.14) continue;
+      let y = WORLD_MAX_Y - 1;
+      while (y > WORLD_MIN_Y && data[blockIndex(lx, y, lz)] === BlockType.AIR) y--;
+      if (data[blockIndex(lx, y, lz)] !== BlockType.GRASS) continue;
+      const patch = pseudoRand((wx >> 3) * 733 + (wz >> 3) * 197);
+      data[blockIndex(lx, y + 1, lz)] = roll > 0.02 || patch > 0.4 ? BlockType.TALL_GRASS
+        : patch > 0.2 ? BlockType.POPPY : BlockType.DANDELION;
+    }
+  }
 }
 
 class WorldManager {

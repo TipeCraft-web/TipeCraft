@@ -50,6 +50,10 @@ import {
 } from './account';
 import { HUD_PILL_STYLE } from './hudStyle';
 import DeathScreen from './DeathScreen';
+import PrimedTntLayer from './PrimedTnt';
+import { playBlockBreakSound } from './blockSounds';
+import { igniteLocal, resetTnt, showPrimed } from './tnt';
+import { explosionDamage } from './explosion';
 import BanScreen, { type ActiveBanInfo } from './BanScreen';
 import { damageMob, getMobs } from './mobSystem';
 import {
@@ -553,10 +557,52 @@ export default function Game() {
     window.dispatchEvent(new CustomEvent('tipecraft-player-hit', { detail: { playerId: targetId } }));
   }, [multiplayerCode]);
 
+  const applyBlast = useCallback((x: number, y: number, z: number) => {
+    const p = playerPosRef.current;
+    const amount = explosionDamage(Math.hypot(p.x - x - 0.5, p.y + 0.9 - y - 0.5, p.z - z - 0.5));
+    if (amount > 0) pendingMobDamageRef.current += amount;
+    playBlockBreakSound(BlockType.TNT);
+  }, []);
+
+  const handleIgniteTnt = useCallback((x: number, y: number, z: number) => {
+    const session = multiplayerSessionRef.current;
+    if (session?.isServerDedicated()) {
+      session.sendToAll({ type: 'tnt-ignite', x, y, z });
+      return;
+    }
+    igniteLocal(x, y, z, {
+      setBlock: (bx, by, bz, type) => {
+        worldManager.setBlock(bx, by, bz, type);
+        if (!multiplayerRoleRef.current) return;
+        const change: BlockChangeMessage = { type: 'block-change', x: bx, y: by, z: bz, blockType: type };
+        blockHistoryRef.current.set(`${bx},${by},${bz}`, change);
+        multiplayerSessionRef.current?.sendToAll(change);
+      },
+      primed: (px, py, pz, fuse) => multiplayerSessionRef.current?.sendToAll({ type: 'tnt-primed', x: px, y: py, z: pz, fuse }),
+      exploded: (ex, ey, ez) => {
+        applyBlast(ex, ey, ez);
+        // Andere Spieler: nur Schaden/Ton, Blöcke kamen als block-change
+        multiplayerSessionRef.current?.sendToAll({ type: 'explosion', x: ex, y: ey, z: ez, blocks: [] });
+      },
+    });
+  }, [applyBlast]);
+
   const handleMultiplayerData = useCallback((
     sourcePeerId: string,
     message: MultiplayerGameMessage,
   ) => {
+    if (message.type === 'tnt-primed' || message.type === 'explosion') {
+      const session = multiplayerSessionRef.current;
+      // Auf dem 24/7-Server nur Pakete vom Server annehmen
+      if (session?.isServerDedicated() && sourcePeerId !== session.getHostId()) return;
+      if (message.type === 'tnt-primed') {
+        showPrimed(message.x, message.y, message.z, message.fuse);
+        return;
+      }
+      for (const [x, y, z] of message.blocks) worldManager.setBlock(x, y, z, BlockType.AIR);
+      applyBlast(message.x, message.y, message.z);
+      return;
+    }
     if (message.type === 'banned') {
       setBan({ reason: message.reason, until: null });
       return;
@@ -988,6 +1034,8 @@ export default function Game() {
   useEffect(() => {
     if (chatOpen || playersMenuOpen) document.exitPointerLock?.();
   }, [chatOpen, playersMenuOpen]);
+
+  useEffect(() => { if (!started) resetTnt(); }, [started]);
 
   // /kill ohne Server (Einzelspieler)
   useEffect(() => {
@@ -2141,6 +2189,7 @@ export default function Game() {
             />
           )}
           <WorldBorderVisual enabled={worldBorderEnabled} playerPosRef={playerPosRef} />
+          <PrimedTntLayer />
           <ItemDrops drops={drops} playerPosRef={playerPosRef} onCollect={onCollectDrop} onExpire={onExpireDrop} />
           {started && arrowShots.map(shot => (
             <ArrowProjectile
@@ -2201,6 +2250,7 @@ export default function Game() {
                 onChestOpen={handleChestOpen}
                 onCraftingTableOpen={handleCraftingTableOpen}
                 onFurnaceOpen={handleFurnaceOpen}
+                onIgniteTnt={handleIgniteTnt}
                 worldBorderEnabled={worldBorderEnabled}
                 isDead={dead}
                 respawnTrigger={respawnTrigger}

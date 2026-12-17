@@ -81,6 +81,7 @@ interface PlayerProps {
   onChestOpen?:    (x: number, y: number, z: number) => void;
   onCraftingTableOpen?: (x: number, y: number, z: number) => void;
   onFurnaceOpen?: (x: number, y: number, z: number) => void;
+  onIgniteTnt?: (x: number, y: number, z: number) => void;
   worldBorderEnabled?: boolean;
   thirdPerson?: boolean;
   isDead?:         boolean;
@@ -274,7 +275,7 @@ export default function Player({
   touchRef, externalSlot, externalHotbar,
   offhandValue, armorPoints, chatOpen,     onSwapHands, armorSlots, authoritativeMobs, onMobAttackRequest, onFireArrow,
   breakingRef,
-  canPlace, onBlockBreak, onBlockPlace, onWorldBlockChange, onChestOpen, onCraftingTableOpen, onFurnaceOpen,
+  canPlace, onBlockBreak, onBlockPlace, onWorldBlockChange, onChestOpen, onCraftingTableOpen, onFurnaceOpen, onIgniteTnt,
   worldBorderEnabled = true,
   thirdPerson = false,
   isDead = false, respawnTrigger = 0, tpRef, pendingMobDamageRef, pendingKnockbackRef,
@@ -1086,6 +1087,11 @@ if (foodUsed) {
           } else if (hitBlock === BlockType.FURNACE && onFurnaceOpen) {
             if (now - lastPlace.current > 400) {
               onFurnaceOpen(ray.hitPos.x, ray.hitPos.y, ray.hitPos.z);
+              lastPlace.current = now;
+            }
+          } else if (hitBlock === BlockType.TNT && onIgniteTnt) {
+            if (now - lastPlace.current > 400) {
+              onIgniteTnt(ray.hitPos.x, ray.hitPos.y, ray.hitPos.z);
               lastPlace.current = now;
             }
           } else if (ray.prevPos && now - lastPlace.current > 250) {

@@ -103,6 +103,9 @@ export interface TimeSyncMessage {
 
 /** Nur vom Server erzeugte Steuerpakete */
 export type ServerControlMessage =
+  | { type: 'tnt-ignite'; x: number; y: number; z: number }
+  | { type: 'tnt-primed'; x: number; y: number; z: number; fuse: number }
+  | { type: 'explosion'; x: number; y: number; z: number; blocks: Array<[number, number, number]> }
   | { type: 'chest-state'; x: number; y: number; z: number; slots: Array<{ type: number; count: number } | null> }
   | { type: 'chest-denied'; reason: string }
   | { type: 'chest-open' | 'chest-close'; x: number; y: number; z: number }
@@ -191,6 +194,12 @@ function isMobSnapshot(value: unknown): value is MobSnapshot {
 
 function isGameMessage(value: unknown): value is MultiplayerGameMessage {
   if (!isRecord(value) || typeof value.type !== 'string') return false;
+  if (value.type === 'tnt-primed') {
+    return [value.x, value.y, value.z].every(Number.isInteger) && Number(value.fuse) > 0 && Number(value.fuse) <= 10000;
+  }
+  if (value.type === 'explosion') {
+    return [value.x, value.y, value.z].every(Number.isInteger) && Array.isArray(value.blocks) && value.blocks.length <= 1000;
+  }
   if (value.type === 'chest-state') {
     return [value.x, value.y, value.z].every(Number.isInteger) && Array.isArray(value.slots) && value.slots.length === 27;
   }
