@@ -78,6 +78,7 @@ export interface ChatMessage {
   text: string;
   sender?: string;
   isAdmin?: boolean;
+  isVip?: boolean;
   playerId?: string;
   timestamp?: number;
   privateMessage?: 'sent' | 'received';
@@ -89,6 +90,7 @@ export interface OnlinePlayer {
   peerId: string;
   username: string;
   isAdmin: boolean;
+  isVip?: boolean;
   isHost: boolean;
 }
 
@@ -99,7 +101,14 @@ export interface TimeSyncMessage {
   weatherTimer?: number;
 }
 
+/** Nur vom Server erzeugte Steuerpakete */
+export type ServerControlMessage =
+  | { type: 'banned'; reason: string }
+  | { type: 'player-kill'; targetPlayerId: string }
+  | { type: 'position-correct'; x: number; y: number; z: number };
+
 export type MultiplayerGameMessage =
+  | ServerControlMessage
   | BlockChangeMessage
   | PlayerStateMessage
   | PlayerAttackMessage
@@ -178,6 +187,9 @@ function isMobSnapshot(value: unknown): value is MobSnapshot {
 
 function isGameMessage(value: unknown): value is MultiplayerGameMessage {
   if (!isRecord(value) || typeof value.type !== 'string') return false;
+  if (value.type === 'banned') return typeof value.reason === 'string';
+  if (value.type === 'player-kill') return typeof value.targetPlayerId === 'string';
+  if (value.type === 'position-correct') return [value.x, value.y, value.z].every(Number.isFinite);
   if (value.type === 'block-change') return isBlockChange(value);
   if (value.type === 'block-history') {
     return Array.isArray(value.changes) && value.changes.length <= 25_000 &&
@@ -595,6 +607,9 @@ export class MultiplayerSession {
         this.sendToAll(normalized);
       }
       emitGlobalGameEvents(normalized);
+      // Steuerpakete (Ban, Kill, Korrektur) darf nur der Server senden, nie ein P2P-Peer
+      const kind: string = normalized.type;
+      if (kind === 'banned' || kind === 'player-kill' || kind === 'position-correct') return;
       this.callbacks.onData(peerId, normalized);
     };
   }

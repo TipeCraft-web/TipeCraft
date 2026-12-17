@@ -1,4 +1,6 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
+import { locate } from './locate';
+import { getPlayerBlockPos } from './playerPosStore';
 import { worldManager, SEA_LEVEL, WORLD_MAX_Y } from './worldGen';
 import { activeMultiplayerSession, type MultiplayerGameMessage, type OnlinePlayer } from './multiplayer';
 import { Btn, MENU_FONT, MenuStyles, Panel } from './MenuUI';
@@ -12,6 +14,7 @@ interface Message {
   chatSender?: string;
   chatText?: string;
   isAdmin?: boolean;
+  isVip?: boolean;
   isWhisper?: boolean;
 }
 
@@ -112,6 +115,7 @@ export default function Chat({
     admin: boolean,
     color: string,
     isWhisper = false,
+    vip = false,
   ) => {
     setMessages(prev => [...prev.slice(-49), {
       text: '',
@@ -122,6 +126,7 @@ export default function Chat({
       chatText: text,
       isAdmin: admin || sender.toLocaleLowerCase('en') === 'tipecraft',
       isWhisper,
+      isVip: vip,
     }]);
   }, []);
 
@@ -150,10 +155,10 @@ export default function Chat({
           return;
         }
         if (msg.privateMessage === 'received') {
-          addPlayerMessage(label, msg.text, msg.isAdmin ?? false, '#ff9bf2', true);
+          addPlayerMessage(label, msg.text, msg.isAdmin ?? false, '#ff9bf2', true, msg.isVip);
           return;
         }
-        addPlayerMessage(label, msg.text, msg.isAdmin ?? false, msg.sender === 'Server' ? '#ffd166' : '#88ddff');
+        addPlayerMessage(label, msg.text, msg.isAdmin ?? false, msg.sender === 'Server' ? '#ffd166' : '#88ddff', false, msg.isVip);
       }
     };
     window.addEventListener('tipecraft-chat', onIncomingChat);
@@ -233,6 +238,27 @@ export default function Chat({
       return;
     }
 
+    // Rechte prüft der Server
+    if (activeMultiplayerSession && (cmd === '/kick' || cmd === '/vip' || (cmd === '/kill' && parts[1] !== '@e'))) {
+      activeMultiplayerSession.sendChat(raw.trim(), playerName);
+      return;
+    }
+
+    if (cmd === '/locate') {
+      const me = players.find(p => p.username === playerName);
+      if (activeMultiplayerSession && !isAdmin && !me?.isVip) {
+        addMsg('/locate ist nur für VIPs und Admins.', '#ff6666');
+        return;
+      }
+      if (!activeMultiplayerSession && !commandsEnabled) {
+        addMsg('Befehle sind in dieser Survival-Welt deaktiviert.', '#ff8888');
+        return;
+      }
+      const at = getPlayerBlockPos();
+      addMsg(locate(parts.slice(1).join(' '), at.x, at.z), '#5cb85c');
+      return;
+    }
+
     if (cmd === '/ban' || cmd === '/unban') {
       if (!activeMultiplayerSession) {
         addMsg('Dieser Befehl funktioniert nur in einer Multiplayer-Welt.', '#ff6666');
@@ -274,6 +300,10 @@ export default function Chat({
       tpRef.current = { x: 3, y: 120, z: 3 };
       addMsg('✓ Zum Spawn teleportiert (3 120 3)', '#5cb85c');
     } else if (cmd === '/kill') {
+      if (parts[1] !== '@e') {
+        window.dispatchEvent(new CustomEvent('tipecraft-self-kill'));
+        return;
+      }
       const winApi = window as unknown as { __killEntities?: () => number | void };
       const killFn = onKillEntities ?? winApi.__killEntities;
       window.dispatchEvent(new CustomEvent('tipecraft-kill-entities'));
@@ -363,7 +393,7 @@ export default function Chat({
     } else {
       addMsg(`Unbekannter Befehl: ${cmd} — /help`, '#ff8888');
     }
-  }, [tpRef, dayTimeRef, onSetMode, commandsEnabled, addMsg, playerName, isAdmin, onPlayersMenuOpenChange, onKillEntities, mutedPlayers, updateMutedPlayers]);
+  }, [tpRef, dayTimeRef, onSetMode, commandsEnabled, addMsg, playerName, isAdmin, players, onPlayersMenuOpenChange, onKillEntities, mutedPlayers, updateMutedPlayers]);
 
   const submit = useCallback(() => {
     const txt = input.trim();
@@ -390,12 +420,12 @@ export default function Chat({
       }
 
       const label = playerName || 'Du';
-      addPlayerMessage(label, txt, isAdmin, '#e0e0e0');
+      addPlayerMessage(label, txt, isAdmin, '#e0e0e0', false, players.find(p => p.username === playerName)?.isVip);
       activeMultiplayerSession?.sendChat(txt, playerName);
     }
     setInput('');
     onOpenChange(false);
-  }, [input, runCommand, addPlayerMessage, addMsg, onOpenChange, playerName, isAdmin, mutedPlayers]);
+  }, [input, runCommand, addPlayerMessage, addMsg, onOpenChange, playerName, isAdmin, players, mutedPlayers]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -464,7 +494,7 @@ export default function Chat({
           const age  = (now - m.ts) / 1000;
           const fade = !open && age > 5 ? Math.max(0, 1 - (age - 5) / 2) : 1;
           const isTonizeit = m.chatSender?.toLocaleLowerCase('en') === 'tonizeit';
-          const isSpecialSender = Boolean(m.isAdmin || isTonizeit);
+          const isSpecialSender = Boolean(m.isAdmin || m.isVip || isTonizeit);
           return (
             <div key={i} style={{
               background: 'rgba(0,0,0,0.55)', padding: '2px 8px', borderRadius: 0,
@@ -482,7 +512,7 @@ export default function Chat({
                       <span style={{ color: '#FFAA00' }}> ♚ ADMIN</span>
                       <span style={{ color: '#fff' }}>{m.isWhisper ? ' flüstert dir zu: ' : ': '}</span>
                     </>
-                  ) : isTonizeit ? (
+                  ) : m.isVip || isTonizeit ? (
                     <>
                       <span style={{ color: '#3399FF' }}>♚ </span>
                       <span style={{ color: '#3399FF', fontWeight: 'bold' }}>{m.chatSender}</span>
@@ -580,7 +610,7 @@ export default function Chat({
                           {player.username}
                         </span>
                         {player.isAdmin && <span style={{ color: '#ffd166', marginLeft: 8 }}>[Admin]</span>}
-                        {isPlayerTonizeit && (
+                        {(isPlayerTonizeit || player.isVip) && (
                           <span style={{ marginLeft: 8 }}>
                             <span style={{ color: '#3399FF' }}>♚ </span>
                             <span style={{ color: '#FFD700' }}>VIP</span>

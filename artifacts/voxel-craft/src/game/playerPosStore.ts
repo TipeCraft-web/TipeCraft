@@ -16,6 +16,8 @@ export function setPlayerBlockPos(x: number, y: number, z: number): void {
   listeners.forEach(listener => listener());
 }
 
+export const getPlayerBlockPos = (): BlockPos => current;
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   return () => { listeners.delete(listener); };

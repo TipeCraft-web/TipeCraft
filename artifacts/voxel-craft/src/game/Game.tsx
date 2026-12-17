@@ -50,6 +50,7 @@ import {
 } from './account';
 import { HUD_PILL_STYLE } from './hudStyle';
 import DeathScreen from './DeathScreen';
+import BanScreen, { type ActiveBanInfo } from './BanScreen';
 import { damageMob, getMobs } from './mobSystem';
 import {
   addItems, countInventory, createEmptyArmor, createInventoryFromLegacy, removeItems,
@@ -218,6 +219,7 @@ export default function Game() {
   const [playersMenuOpen, setPlayersMenuOpen] = useState(false);
   const [inventoryOpen,  setInventoryOpen]  = useState(false);
   const [dead,           setDead]           = useState(false);
+  const [ban,            setBan]            = useState<ActiveBanInfo | null>(null);
   const [deathCause, setDeathCause] = useState('Unbekannt');
   const [respawnTrigger, setRespawnTrigger] = useState(0);
   const [openChest,      setOpenChest]      = useState<{ x: number; y: number; z: number } | null>(null);
@@ -555,6 +557,25 @@ export default function Game() {
     sourcePeerId: string,
     message: MultiplayerGameMessage,
   ) => {
+    if (message.type === 'banned') {
+      setBan({ reason: message.reason, until: null });
+      return;
+    }
+    if (message.type === 'player-kill') {
+      if (message.targetPlayerId === multiplayerSessionRef.current?.localPlayerId) {
+        setDeathCause('/kill');
+        setDead(true);
+        setInventoryOpen(false);
+        setOpenChest(null);
+        setOpenCraftingTable(null);
+        setOpenFurnace(null);
+      }
+      return;
+    }
+    if (message.type === 'position-correct') {
+      tpRef.current = { x: message.x, y: message.y, z: message.z };
+      return;
+    }
     if (message.type === 'mob-state') {
       const sourceIsHost = onlinePlayersRef.current.some(
         player => player.peerId === sourcePeerId && player.isHost,
@@ -955,6 +976,13 @@ export default function Game() {
   useEffect(() => {
     if (chatOpen || playersMenuOpen) document.exitPointerLock?.();
   }, [chatOpen, playersMenuOpen]);
+
+  // /kill ohne Server (Einzelspieler)
+  useEffect(() => {
+    const kill = () => { setDeathCause('/kill'); setDead(true); setInventoryOpen(false); };
+    window.addEventListener('tipecraft-self-kill', kill);
+    return () => window.removeEventListener('tipecraft-self-kill', kill);
+  }, []);
 
   // Death detection
   useEffect(() => {
@@ -1754,6 +1782,7 @@ export default function Game() {
         userSelect:'none', WebkitUserSelect:'none', WebkitTouchCallout:'none',
       }}
     >
+      {ban && <BanScreen ban={ban} onMainMenu={() => { setBan(null); setMenuScreen('title'); }} />}
       <StartupSplash />
 
       {/* ── Startmenü (Titel, Weltliste, Optionen …) ─────────── */}
