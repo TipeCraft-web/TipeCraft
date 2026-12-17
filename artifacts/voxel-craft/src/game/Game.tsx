@@ -605,8 +605,12 @@ export default function Game() {
       applyBlast(message.x, message.y, message.z);
       return;
     }
-         if (message.type === 'banned') {
-      const info: ActiveBanInfo = { reason: message.reason, until: null };
+            if (message.type === 'banned') {
+      const info: ActiveBanInfo = {
+        reason: message.reason,
+        until: message.until ?? null,
+        bannedBy: message.bannedBy,
+      };
       setActiveBan(info);
       setBan(info);
       multiplayerSessionRef.current?.close();
