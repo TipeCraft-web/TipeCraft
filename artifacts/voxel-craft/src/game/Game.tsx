@@ -55,7 +55,7 @@ import { rollLoot } from './lootTables';
 import { playBlockBreakSound } from './blockSounds';
 import { igniteLocal, resetTnt, showPrimed } from './tnt';
 import { explosionDamage } from './explosion';
-import BanScreen, { type ActiveBanInfo } from './BanScreen';
+import BanScreen, { getActiveBan, setActiveBan, type ActiveBanInfo } from './BanScreen';
 import { damageMob, getMobs } from './mobSystem';
 import {
   addItems, countInventory, createEmptyArmor, createInventoryFromLegacy, removeItems,
@@ -224,7 +224,7 @@ export default function Game() {
   const [playersMenuOpen, setPlayersMenuOpen] = useState(false);
   const [inventoryOpen,  setInventoryOpen]  = useState(false);
   const [dead,           setDead]           = useState(false);
-  const [ban,            setBan]            = useState<ActiveBanInfo | null>(null);
+  const [ban,            setBan]            = useState<ActiveBanInfo | null>(() => getActiveBan());
   const [deathCause, setDeathCause] = useState('Unbekannt');
   const [respawnTrigger, setRespawnTrigger] = useState(0);
   const [openChest,      setOpenChest]      = useState<{ x: number; y: number; z: number } | null>(null);
@@ -605,10 +605,15 @@ export default function Game() {
       applyBlast(message.x, message.y, message.z);
       return;
     }
-    if (message.type === 'banned') {
-      setBan({ reason: message.reason, until: null });
+      if (message.type === 'banned') {
+      const info: ActiveBanInfo = { reason: message.reason, until: null };
+      setActiveBan(info);
+      setBan(info);
+      setWorldLoading(false);
+      setStarted(false);
       return;
     }
+
     if (message.type === 'player-kill') {
       if (message.targetPlayerId === multiplayerSessionRef.current?.localPlayerId) {
         setDeathCause('/kill');
