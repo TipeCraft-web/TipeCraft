@@ -1155,3 +1155,18 @@ class WorldManager {
 }
 
 export const worldManager = new WorldManager();
+
+/** Struktur, die an dieser Stelle eine Kiste erzeugt (auch vom Server für Loot genutzt). */
+export function getStructureChestAt(x: number, y: number, z: number): StructureKey | null {
+  const cx = Math.floor(x / CHUNK_SIZE), cz = Math.floor(z / CHUNK_SIZE);
+  for (let dz = -3; dz <= 3; dz++) {
+    for (let dx = -3; dx <= 3; dx++) {
+      const plan = getStructurePlan(cx + dx, cz + dz);
+      if (!plan) continue;
+      const hit = getStructureBlocks(cx + dx, cz + dz, plan)
+        .some(([bx, by, bz, type]) => bx === x && by === y && bz === z && type === BlockType.CHEST);
+      if (hit) return plan.key;
+    }
+  }
+  return null;
+}

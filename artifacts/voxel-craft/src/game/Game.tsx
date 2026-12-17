@@ -572,6 +572,18 @@ export default function Game() {
       }
       return;
     }
+    if (message.type === 'chest-state') {
+      chestsRef.current.set(`${message.x},${message.y},${message.z}`,
+        message.slots.map(s => (s ? { type: s.type as BlockType, count: s.count } : null)));
+      setOpenChest({ x: message.x, y: message.y, z: message.z });
+      return;
+    }
+    if (message.type === 'chest-denied') {
+      window.dispatchEvent(new CustomEvent('tipecraft-chat', {
+        detail: { type: 'chat', text: message.reason, systemMessage: true },
+      }));
+      return;
+    }
     if (message.type === 'position-correct') {
       tpRef.current = { x: message.x, y: message.y, z: message.z };
       return;
@@ -1676,9 +1688,16 @@ export default function Game() {
 
   const handleChestOpen = useCallback((x: number, y: number, z: number) => {
     document.exitPointerLock?.();
-    const key = `${x},${y},${z}`;
-    if (!chestsRef.current.has(key)) chestsRef.current.set(key, Array<InventorySlot>(CHEST_SLOTS).fill(null));
-    setOpenChest({ x, y, z });
+    const session = multiplayerSessionRef.current;
+    const onServer = session?.isServerDedicated() === true;
+    if (onServer) {
+      // Der Server öffnet die Truhe mit 'chest-state'
+      session.sendToAll({ type: 'chest-open', x, y, z });
+    } else {
+      const key = `${x},${y},${z}`;
+      if (!chestsRef.current.has(key)) chestsRef.current.set(key, Array<InventorySlot>(CHEST_SLOTS).fill(null));
+      setOpenChest({ x, y, z });
+    }
     setInventoryOpen(false);
     setOpenCraftingTable(null);
     setOpenFurnace(null);
@@ -1740,6 +1759,19 @@ export default function Game() {
     if (!openChest) return;
     chestsRef.current.set(`${openChest.x},${openChest.y},${openChest.z}`, newContents);
     applyInventorySlots(inventorySlots);
+    const session = multiplayerSessionRef.current;
+    if (session?.isServerDedicated()) {
+      session.sendToAll({ type: 'chest-update', ...openChest, slots: newContents });
+    }
+  }, [openChest]);
+
+  // Sperre auf dem Server freigeben, egal wie die Truhe geschlossen wurde
+  useEffect(() => {
+    if (!openChest) return;
+    return () => {
+      const session = multiplayerSessionRef.current;
+      if (session?.isServerDedicated()) session.sendToAll({ type: 'chest-close', ...openChest });
+    };
   }, [openChest]);
 
   const handleCraftingTableChange = useCallback((inventorySlots: InventorySlot[]) => {

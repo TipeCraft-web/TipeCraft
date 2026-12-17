@@ -103,6 +103,10 @@ export interface TimeSyncMessage {
 
 /** Nur vom Server erzeugte Steuerpakete */
 export type ServerControlMessage =
+  | { type: 'chest-state'; x: number; y: number; z: number; slots: Array<{ type: number; count: number } | null> }
+  | { type: 'chest-denied'; reason: string }
+  | { type: 'chest-open' | 'chest-close'; x: number; y: number; z: number }
+  | { type: 'chest-update'; x: number; y: number; z: number; slots: Array<{ type: number; count: number } | null> }
   | { type: 'banned'; reason: string }
   | { type: 'player-kill'; targetPlayerId: string }
   | { type: 'position-correct'; x: number; y: number; z: number };
@@ -187,6 +191,10 @@ function isMobSnapshot(value: unknown): value is MobSnapshot {
 
 function isGameMessage(value: unknown): value is MultiplayerGameMessage {
   if (!isRecord(value) || typeof value.type !== 'string') return false;
+  if (value.type === 'chest-state') {
+    return [value.x, value.y, value.z].every(Number.isInteger) && Array.isArray(value.slots) && value.slots.length === 27;
+  }
+  if (value.type === 'chest-denied') return typeof value.reason === 'string';
   if (value.type === 'banned') return typeof value.reason === 'string';
   if (value.type === 'player-kill') return typeof value.targetPlayerId === 'string';
   if (value.type === 'position-correct') return [value.x, value.y, value.z].every(Number.isFinite);
@@ -609,7 +617,7 @@ export class MultiplayerSession {
       emitGlobalGameEvents(normalized);
       // Steuerpakete (Ban, Kill, Korrektur) darf nur der Server senden, nie ein P2P-Peer
       const kind: string = normalized.type;
-      if (kind === 'banned' || kind === 'player-kill' || kind === 'position-correct') return;
+      if (kind === 'banned' || kind === 'player-kill' || kind === 'position-correct' || kind.startsWith('chest-')) return;
       this.callbacks.onData(peerId, normalized);
     };
   }
