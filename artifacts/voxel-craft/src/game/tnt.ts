@@ -15,11 +15,19 @@ export interface Primed {
   until: number;
 }
 
+export interface Velocity {
+  vx: number;
+  vy: number;
+  vz: number;
+}
+
 // --- Web Audio API Sound-Generator (benötigt keine MP3/WAV-Dateien) ---
 let audioCtx: AudioContext | null = null;
 function getAudio(): AudioContext | null {
   if (typeof window === 'undefined') return null;
-  if (!audioCtx) audioCtx = new (window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext)();
+  if (!audioCtx) {
+    audioCtx = new (window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext)();
+  }
   if (audioCtx.state === 'suspended') audioCtx.resume();
   return audioCtx;
 }
@@ -52,7 +60,7 @@ function playFuseSound(durationSec: number): void {
   noise.stop(ctx.currentTime + durationSec);
 }
 
-function playExplosionSound(): void {
+export function playExplosionSound(): void {
   const ctx = getAudio();
   if (!ctx) return;
 
@@ -100,7 +108,7 @@ let generation = 0;
 let rafId: number | null = null;
 let lastTime = 0;
 
-const GRAVITY = -22; // Blöcke pro Sekunde²
+const GRAVITY = -22; // Blöcke pro Sekunde² (identisch zum Backend)
 const listeners = new Set<() => void>();
 const emit = (next: Primed[]) => {
   primed = next;
@@ -123,7 +131,7 @@ function tick(now: number): void {
     y += vy * dt;
     z += vz * dt;
 
-    // Bodenkollision prüfen (Annahme: Block-Koordinaten sind ganzzahlig am Boden des Blocks)
+    // Bodenkollision prüfen
     const blockBelow = worldManager.getBlock(Math.floor(x), Math.floor(y), Math.floor(z));
     if (vy < 0 && blockBelow !== BlockType.AIR) {
       y = Math.floor(y) + 1; // Auf Oberkante des darunterliegenden Blocks setzen
@@ -155,17 +163,24 @@ export const usePrimedTnt = () =>
     () => primed,
   );
 
-export function showPrimed(x: number, y: number, z: number, fuse: number, onDone?: () => void): void {
+export function showPrimed(
+  x: number,
+  y: number,
+  z: number,
+  fuse: number,
+  onDone?: (finalPos: { x: number; y: number; z: number }) => void,
+  vel?: Velocity,
+): void {
   const angle = Math.random() * Math.PI * 2;
   const item: Primed = {
     id: nextId++,
     x,
     y,
     z,
-    // Kleiner Zufalls-Hüpfer nach oben beim Zünden (typisch Minecraft)
-    vx: Math.cos(angle) * 1.5,
-    vy: 4.5,
-    vz: Math.sin(angle) * 1.5,
+    // Nutzt Server-Velocity im Multiplayer, sonst Zufalls-Hüpfer im Singleplayer
+    vx: vel ? vel.vx : Math.cos(angle) * 1.5,
+    vy: vel ? vel.vy : 4.5,
+    vz: vel ? vel.vz : Math.sin(angle) * 1.5,
     until: performance.now() + fuse,
   };
 
@@ -176,8 +191,10 @@ export function showPrimed(x: number, y: number, z: number, fuse: number, onDone
 
   window.setTimeout(() => {
     if (started !== generation) return;
+    // Aktuelle gefallene Position VOR dem Entfernen auslesen
+    const current = primed.find(p => p.id === item.id) ?? item;
     emit(primed.filter(p => p.id !== item.id));
-    onDone?.();
+    onDone?.({ x: current.x, y: current.y, z: current.z });
   }, fuse);
 }
 
@@ -203,12 +220,10 @@ export function igniteLocal(x: number, y: number, z: number, hooks: LocalTntHook
   hooks.setBlock(x, y, z, BlockType.AIR);
   hooks.primed(x, y, z, fuse);
 
-  showPrimed(x, y, z, fuse, () => {
-    // Aktuelle Position nach dem Fallen auslesen!
-    const current = primed.find(p => p.until <= performance.now()) ?? { x, y, z };
-    const ex = Math.round(current.x);
-    const ey = Math.round(current.y);
-    const ez = Math.round(current.z);
+  showPrimed(x, y, z, fuse, finalPos => {
+    const ex = Math.round(finalPos.x);
+    const ey = Math.round(finalPos.y);
+    const ez = Math.round(finalPos.z);
 
     playExplosionSound();
 
