@@ -605,14 +605,26 @@ export default function Game() {
       applyBlast(message.x, message.y, message.z);
       return;
     }
-      if (message.type === 'banned') {
+         if (message.type === 'banned') {
       const info: ActiveBanInfo = { reason: message.reason, until: null };
       setActiveBan(info);
       setBan(info);
+      multiplayerSessionRef.current?.close();
+      multiplayerSessionRef.current = null;
+      multiplayerRoleRef.current = null;
+      awaitingHostWorldRef.current = false;
+      setAwaitingHostWorld(false);
+      setMultiplayerRole(null);
+      setMultiplayerCode('');
+      setRemotePlayers([]);
       setWorldLoading(false);
       setStarted(false);
+      setGamePaused(false);
+      setMenuScreen('title');
+      document.exitPointerLock?.();
       return;
     }
+
 
     if (message.type === 'player-kill') {
       if (message.targetPlayerId === multiplayerSessionRef.current?.localPlayerId) {
@@ -1879,7 +1891,19 @@ export default function Game() {
         userSelect:'none', WebkitUserSelect:'none', WebkitTouchCallout:'none',
       }}
     >
-      {ban && <BanScreen ban={ban} onMainMenu={() => { setBan(null); setMenuScreen('title'); }} />}
+      {ban && (
+        <BanScreen
+          ban={ban}
+          onMainMenu={() => {
+            setBan(null);
+            setStarted(false);
+            setWorldLoading(false);
+            setGamePaused(false);
+            setMenuScreen('title');
+          }}
+        />
+      )}
+
       <StartupSplash />
 
       {/* ── Startmenü (Titel, Weltliste, Optionen …) ─────────── */}
