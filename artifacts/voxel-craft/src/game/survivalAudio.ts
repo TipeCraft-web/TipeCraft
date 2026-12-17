@@ -1,76 +1,85 @@
 import { getMasterGain } from './blockSounds';
 
-function createAudioContext(): AudioContext | null {
+let sharedContext: AudioContext | null = null;
+let cachedNoiseBuffer: AudioBuffer | null = null;
+
+function getAudioContext(): AudioContext | null {
+  if (sharedContext && sharedContext.state !== 'closed') {
+    if (sharedContext.state === 'suspended') {
+      void sharedContext.resume();
+    }
+    return sharedContext;
+  }
   try {
     const AudioCtx = window.AudioContext ||
       (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    return AudioCtx ? new AudioCtx() : null;
+    sharedContext = AudioCtx ? new AudioCtx() : null;
+    return sharedContext;
   } catch {
     return null;
   }
 }
 
-// Erzeugt einen Rausch-Buffer für knackige Kauer- und Treffergeräusche
-function createNoiseBuffer(context: AudioContext, durationSec: number): AudioBuffer {
-  const sampleRate = context.sampleRate;
-  const length = Math.floor(sampleRate * durationSec);
-  const buffer = context.createBuffer(1, length, sampleRate);
+// Einmalig 1 Sekunde Rauschen generieren und wiederverwenden (spart CPU/RAM)
+function getNoiseBuffer(context: AudioContext): AudioBuffer {
+  if (cachedNoiseBuffer && cachedNoiseBuffer.sampleRate === context.sampleRate) {
+    return cachedNoiseBuffer;
+  }
+  const length = context.sampleRate; // 1 Sekunde
+  const buffer = context.createBuffer(1, length, context.sampleRate);
   const data = buffer.getChannelData(0);
   for (let i = 0; i < length; i++) {
     data[i] = Math.random() * 2 - 1;
   }
+  cachedNoiseBuffer = buffer;
   return buffer;
 }
 
 export function playDamageFeedback(): void {
-  const context = createAudioContext();
+  const context = getAudioContext();
   if (!context) return;
 
   const now = context.currentTime;
   const master = getMasterGain(context);
+  // Leichte Zufallsvariation wie in Minecraft (Pitch 0.9 - 1.1)
+  const pitchVar = 0.92 + Math.random() * 0.16;
 
-  // 1. Dumpfer Minecraft-Schlag (Thud)
-  const osc = context.createOscillator();
-  const oscGain = context.createGain();
-  osc.type = 'sawtooth';
-  osc.frequency.setValueAtTime(165, now);
-  osc.frequency.exponentialRampToValueAtTime(42, now + 0.16);
+  // 1. Trockener "Slap / Flesh"-Aufprall (charakteristisches Minecraft-Klatschen)
+  const slapNoise = context.createBufferSource();
+  slapNoise.buffer = getNoiseBuffer(context);
 
-  const filter = context.createBiquadFilter();
-  filter.type = 'lowpass';
-  filter.frequency.setValueAtTime(450, now);
+  const slapFilter = context.createBiquadFilter();
+  slapFilter.type = 'bandpass';
+  slapFilter.frequency.setValueAtTime(1100 * pitchVar, now);
+  slapFilter.frequency.exponentialRampToValueAtTime(320 * pitchVar, now + 0.085);
+  slapFilter.Q.setValueAtTime(1.8, now);
 
-  oscGain.gain.setValueAtTime(0.65, now); // Deutlich lauter
-  oscGain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+  const slapGain = context.createGain();
+  slapGain.gain.setValueAtTime(0.85, now);
+  slapGain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
 
-  osc.connect(filter);
-  filter.connect(oscGain);
-  oscGain.connect(master);
+  slapNoise.connect(slapFilter);
+  slapFilter.connect(slapGain);
+  slapGain.connect(master);
 
-  osc.start(now);
-  osc.stop(now + 0.19);
+  // Zufälliger Startpunkt im Rausch-Buffer für organischen Klang
+  slapNoise.start(now, Math.random() * 0.5, 0.1);
 
-  // 2. Knackiges Aufprall-Rauschen (Bone/Hit-Crunch)
-  const noise = context.createBufferSource();
-  noise.buffer = createNoiseBuffer(context, 0.12);
+  // 2. Kurzer, gedämpfter Körper-Impuls (kein langer Bass, sondern knackig)
+  const bodyOsc = context.createOscillator();
+  const bodyGain = context.createGain();
+  bodyOsc.type = 'triangle';
+  bodyOsc.frequency.setValueAtTime(210 * pitchVar, now);
+  bodyOsc.frequency.exponentialRampToValueAtTime(65 * pitchVar, now + 0.095);
 
-  const noiseFilter = context.createBiquadFilter();
-  noiseFilter.type = 'bandpass';
-  noiseFilter.frequency.setValueAtTime(900, now);
-  noiseFilter.Q.setValueAtTime(1.2, now);
+  bodyGain.gain.setValueAtTime(0.7, now);
+  bodyGain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
 
-  const noiseGain = context.createGain();
-  noiseGain.gain.setValueAtTime(0.55, now);
-  noiseGain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+  bodyOsc.connect(bodyGain);
+  bodyGain.connect(master);
 
-  noise.connect(noiseFilter);
-  noiseFilter.connect(noiseGain);
-  noiseGain.connect(master);
-
-  noise.start(now);
-  noise.stop(now + 0.13);
-
-  osc.onended = () => { void context.close(); };
+  bodyOsc.start(now);
+  bodyOsc.stop(now + 0.11);
 
   // Roter Schadens-Flash auf dem Bildschirm
   const flash = document.createElement('div');
@@ -84,59 +93,66 @@ export function playDamageFeedback(): void {
 }
 
 export function playEatingSound(): void {
-  const context = createAudioContext();
+  const context = getAudioContext();
   if (!context) return;
 
   const now = context.currentTime;
   const master = getMasterGain(context);
 
-  // 3 knackige Kau-Geräusche ("Nom - Nom - Nom") wie in Minecraft
-  const biteOffsets = [0, 0.11, 0.22];
+  // 4 schnelle, knusprige Bisse wie beim Minecraft-Essen
+  const biteOffsets = [0, 0.095, 0.19, 0.285];
 
-  biteOffsets.forEach((offset, index) => {
+  biteOffsets.forEach((offset) => {
     const startTime = now + offset;
-    const isLastBite = index === biteOffsets.length - 1;
+    const pitchVar = 0.85 + Math.random() * 0.35; // Jeder Biss klingt leicht anders
 
-    // Knuspriges Kauen (gefiltertes Rauschen mit wechselnder Tonhöhe)
-    const noise = context.createBufferSource();
-    noise.buffer = createNoiseBuffer(context, 0.085);
+    // Knuspriges "Crunch"-Rauschen
+    const crunch = context.createBufferSource();
+    crunch.buffer = getNoiseBuffer(context);
 
     const filter = context.createBiquadFilter();
     filter.type = 'bandpass';
-    // Variiert leicht pro Biss für organischen Klang
-    const baseFreq = isLastBite ? 1350 : (950 + index * 180);
-    filter.frequency.setValueAtTime(baseFreq, startTime);
-    filter.frequency.exponentialRampToValueAtTime(baseFreq * 0.65, startTime + 0.08);
-    filter.Q.setValueAtTime(2.2, startTime);
+    filter.frequency.setValueAtTime(1450 * pitchVar, startTime);
+    filter.frequency.exponentialRampToValueAtTime(750 * pitchVar, startTime + 0.065);
+    filter.Q.setValueAtTime(2.8, startTime); // Höheres Q = knuspriger
 
     const gain = context.createGain();
-    gain.gain.setValueAtTime(0.55, startTime); // Laut und deutlich hörbar
-    gain.gain.exponentialRampToValueAtTime(0.001, startTime + 0.085);
+    gain.gain.setValueAtTime(0.65, startTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, startTime + 0.07);
 
-    noise.connect(filter);
+    crunch.connect(filter);
     filter.connect(gain);
     gain.connect(master);
 
-    noise.start(startTime);
-    noise.stop(startTime + 0.09);
-
-    // Beim letzten Bissen ein kurzes "Schluck"-Ploppen (Burp/Swallow-Anklang)
-    if (isLastBite) {
-      const swallowOsc = context.createOscillator();
-      const swallowGain = context.createGain();
-      swallowOsc.type = 'sine';
-      swallowOsc.frequency.setValueAtTime(320, startTime + 0.04);
-      swallowOsc.frequency.exponentialRampToValueAtTime(640, startTime + 0.11);
-
-      swallowGain.gain.setValueAtTime(0.35, startTime + 0.04);
-      swallowGain.gain.exponentialRampToValueAtTime(0.001, startTime + 0.12);
-
-      swallowOsc.connect(swallowGain);
-      swallowGain.connect(master);
-
-      swallowOsc.start(startTime + 0.04);
-      swallowOsc.stop(startTime + 0.13);
-      swallowOsc.onended = () => { void context.close(); };
-    }
+    crunch.start(startTime, Math.random() * 0.5, 0.08);
   });
+
+  // Legendärer Minecraft-"Burp" (Rülpser) nach dem letzten Bissen
+  const burpStart = now + 0.37;
+  const burpDuration = 0.22;
+
+  // Tiefe, knarrende Stimme (Sägezahn)
+  const burpOsc = context.createOscillator();
+  burpOsc.type = 'sawtooth';
+  burpOsc.frequency.setValueAtTime(115, burpStart);
+  burpOsc.frequency.linearRampToValueAtTime(135, burpStart + 0.04); // Kurzer Anstieg
+  burpOsc.frequency.exponentialRampToValueAtTime(68, burpStart + burpDuration); // Abfallen
+
+  // Kehliger Resonanzfilter
+  const burpFilter = context.createBiquadFilter();
+  burpFilter.type = 'bandpass';
+  burpFilter.frequency.setValueAtTime(380, burpStart);
+  burpFilter.Q.setValueAtTime(3.2, burpStart);
+
+  const burpGain = context.createGain();
+  burpGain.gain.setValueAtTime(0.01, burpStart);
+  burpGain.gain.linearRampToValueAtTime(0.42, burpStart + 0.03);
+  burpGain.gain.exponentialRampToValueAtTime(0.001, burpStart + burpDuration);
+
+  burpOsc.connect(burpFilter);
+  burpFilter.connect(burpGain);
+  burpGain.connect(master);
+
+  burpOsc.start(burpStart);
+  burpOsc.stop(burpStart + burpDuration + 0.01);
 }
