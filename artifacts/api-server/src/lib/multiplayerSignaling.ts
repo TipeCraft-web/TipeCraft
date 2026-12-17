@@ -11,11 +11,13 @@ import {
   registerServerSession,
   releaseServerSession,
   closeServerSession,
+  setVip,
   getServerBan,
   addServerBan,
   removeServerBan,
   type Account,
 } from "./accountStore";
+import { handleModerationCommand, isInsideBorder } from "./moderation";
 
 type PeerRole = "host" | "guest";
 
@@ -34,6 +36,7 @@ interface RoomPeer {
   accountId: string;
   username: string;
   isAdmin: boolean;
+  isVip: boolean;
   connectedAt: number;
   /** Letzte bekannte Position/Modus (nur im 24/7-Raum, für PvP-Prüfung) */
   state?: PeerState;
@@ -53,6 +56,7 @@ interface ChatItem {
   text: string;
   sender?: string;
   isAdmin?: boolean;
+  isVip?: boolean;
   playerId?: string;
   timestamp: number;
 }
@@ -258,6 +262,10 @@ function sendJson(socket: WebSocket | null, value: unknown): void {
   }
 }
 
+function sendBanned(socket: WebSocket | null, fromId: string, reason: string | null | undefined): void {
+  sendJson(socket, { type: "game-data", fromId, data: { type: "banned", reason: reason?.trim() ?? "" } });
+}
+
 function rejectUpgrade(socket: Duplex, status: number, text: string): void {
   socket.write(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\n\r\n`);
   socket.destroy();
@@ -281,6 +289,7 @@ function ensureDedicatedRoom(): Room {
     accountId: "",
     username: "Server",
     isAdmin: true,
+    isVip: false,
     connectedAt: Date.now(),
   };
   const dedicatedRoom: Room = {
@@ -329,6 +338,7 @@ function createRoom(hostSocket: WebSocket, account: Account): Room {
     accountId: account.id,
     username: account.username,
     isAdmin: account.isAdmin,
+    isVip: account.isVip,
     connectedAt: Date.now(),
   };
   const room: Room = {
@@ -428,6 +438,7 @@ function getOnlinePlayers(room: Room): Array<{
   peerId: string;
   username: string;
   isAdmin: boolean;
+  isVip: boolean;
   isHost: boolean;
 }> {
   return [...room.peers.values()]
@@ -436,6 +447,7 @@ function getOnlinePlayers(room: Room): Array<{
       peerId: peer.id,
       username: peer.username,
       isAdmin: peer.isAdmin,
+      isVip: peer.isVip,
       isHost: !room.isDedicated && peer.id === room.host.id,
     }));
 }
@@ -539,6 +551,7 @@ function handleChatUtilityCommand(room: Room, peer: RoomPeer, text: string): boo
       playerId: peer.id,
       timestamp,
       isAdmin: peer.isAdmin,
+      isVip: peer.isVip,
       privateMessage: "sent",
       recipient: target.username,
     },
@@ -553,6 +566,7 @@ function handleChatUtilityCommand(room: Room, peer: RoomPeer, text: string): boo
       playerId: peer.id,
       timestamp,
       isAdmin: peer.isAdmin,
+      isVip: peer.isVip,
       privateMessage: "received",
       recipient: target.username,
     },
@@ -604,6 +618,15 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
     ) {
       const cleanText = ((packet.data as Record<string, unknown>).text as string).trim().slice(0, 300);
       if (handleChatUtilityCommand(room, peer, cleanText)) return;
+      const handled = await handleModerationCommand(cleanText, {
+        actor: peer,
+        peers: room.peers.values(),
+        actorIsHost: !room.isDedicated && peer.id === room.host.id,
+        send: (to, data) => sendJson(to.socket, { type: "game-data", fromId: room.host.id, data }),
+        setVip,
+        onRankChanged: () => sendPlayersList(room),
+      });
+      if (handled) return;
     }
 
     if (!room.isDedicated && packet.type === "game-data" && packet.data && typeof packet.data === "object") {
@@ -651,6 +674,7 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
             return;
           }
           room.worldBans?.set(target.username.toLocaleLowerCase("de"), reason);
+          sendBanned(target.socket, room.host.id, reason);
           sendJson(target.socket, {
             type: "game-data",
             fromId: room.host.id,
@@ -697,7 +721,7 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
               sendJson(other.socket, {
                 type: "game-data",
                 fromId: peer.id,
-                data: { type: "chat", text: cleanText, sender: peer.username, isAdmin: peer.isAdmin, playerId: peer.id, timestamp: Date.now() },
+                data: { type: "chat", text: cleanText, sender: peer.username, isAdmin: peer.isAdmin, isVip: peer.isVip, playerId: peer.id, timestamp: Date.now() },
               });
             }
           }
@@ -721,6 +745,15 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
           typeof gameMsg.z === "number" && Number.isFinite(gameMsg.z) &&
           typeof gameMsg.yaw === "number" && Number.isFinite(gameMsg.yaw)
         ) {
+          if (!isInsideBorder(gameMsg.x, gameMsg.z)) {
+            const last = peer.state ?? { x: 0, y: 120, z: 0 };
+            sendJson(socket, {
+              type: "game-data",
+              fromId: room.host.id,
+              data: { type: "position-correct", x: last.x, y: last.y, z: last.z },
+            });
+            return;
+          }
           peer.state = {
             x: gameMsg.x,
             y: gameMsg.y,
@@ -734,6 +767,7 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
           playerId: peer.id,
           username: peer.username,
           isAdmin: peer.isAdmin,
+          isVip: peer.isVip,
         };
         broadcastDedicated(room, peer.id, normalized);
       } else if (gameMsg.type === "player-attack") {
@@ -745,6 +779,7 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
           Number.isInteger(gameMsg.y) &&
           Number.isInteger(gameMsg.z) &&
           Number.isInteger(gameMsg.blockType) &&
+          isInsideBorder(gameMsg.x as number, gameMsg.z as number) &&
           (gameMsg.blockType as number) >= 0 &&
           (gameMsg.blockType as number) <= 0xffff
         ) {
@@ -788,8 +823,8 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
             if (oldestKey) room.blockMap.delete(oldestKey);
           }
           scheduleSaveDedicatedWorld(room);
+          broadcastDedicated(room, peer.id, gameMsg);
         }
-        broadcastDedicated(room, peer.id, gameMsg);
       } else if (gameMsg.type === "chat" && typeof gameMsg.text === "string") {
         const cleanText = gameMsg.text.trim().slice(0, 300);
 
@@ -851,6 +886,7 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
           await addServerBan(targetName, reason);
           const target = [...room.peers.values()].find((candidate) => candidate.username.toLocaleLowerCase("de") === targetName.toLocaleLowerCase("de"));
           if (target?.socket) {
+            sendBanned(target.socket, room.host.id, reason);
             sendJson(target.socket, {
               type: "game-data",
               fromId: room.host.id,
@@ -944,6 +980,7 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
             text: cleanText,
             sender: peer.username,
             isAdmin: peer.isAdmin,
+            isVip: peer.isVip,
             playerId: peer.id,
             timestamp: Date.now(),
           };
@@ -1094,6 +1131,7 @@ export function attachMultiplayerSignaling(server: Server): WebSocketServer {
             return;
           }
           if (account.isBanned) {
+            sendBanned(webSocket, "server-host", account.banReason);
             sendJson(webSocket, {
               type: "error",
               message: account.banReason?.trim()
@@ -1146,6 +1184,7 @@ export function attachMultiplayerSignaling(server: Server): WebSocketServer {
           if (code === DEDICATED_CODE) {
             const serverBan = await getServerBan(account.username);
             if (serverBan) {
+              sendBanned(webSocket, room.host.id, serverBan.reason);
               sendJson(webSocket, {
                 type: "error",
                 message: serverBan.reason?.trim()
@@ -1159,6 +1198,7 @@ export function attachMultiplayerSignaling(server: Server): WebSocketServer {
           }
           const worldBanReason = room.worldBans?.get(account.username.toLocaleLowerCase("de"));
           if (worldBanReason !== undefined) {
+            sendBanned(webSocket, room.host.id, worldBanReason);
             sendJson(webSocket, {
               type: "error",
               message: worldBanReason.trim()
@@ -1186,6 +1226,7 @@ export function attachMultiplayerSignaling(server: Server): WebSocketServer {
             accountId: account.id,
             username: account.username,
             isAdmin: account.isAdmin,
+            isVip: account.isVip,
             connectedAt: Date.now(),
           };
           if (!room.isDedicated) room.expiresAt = Date.now() + ROOM_TTL_MS;

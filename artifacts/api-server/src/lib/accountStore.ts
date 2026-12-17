@@ -7,6 +7,7 @@ export interface Account {
   id: string;
   username: string;
   isAdmin: boolean;
+  isVip: boolean;
   isBanned: boolean;
   banReason: string | null;
   createdAt: string;
@@ -75,6 +76,7 @@ function mapAccount(row: Record<string, unknown>): Account {
     id: String(row.id),
     username: String(row.username),
     isAdmin: Number(row.is_admin) === 1,
+    isVip: Number(row.is_vip) === 1,
     isBanned: Number(row.is_banned) === 1,
     banReason: row.ban_reason == null ? null : String(row.ban_reason),
     createdAt: String(row.created_at),
@@ -107,6 +109,9 @@ export async function initializeAccountStore(): Promise<void> {
   const columns = new Set(table.rows.map((row) => String(row.name)));
   if (!columns.has("is_banned")) {
     await db.execute("ALTER TABLE users ADD COLUMN is_banned INTEGER NOT NULL DEFAULT 0");
+  }
+  if (!columns.has("is_vip")) {
+    await db.execute("ALTER TABLE users ADD COLUMN is_vip INTEGER NOT NULL DEFAULT 0");
   }
   if (!columns.has("ban_reason")) {
     await db.execute("ALTER TABLE users ADD COLUMN ban_reason TEXT");
@@ -292,7 +297,7 @@ export async function deleteSupportTicket(id: number): Promise<boolean> {
 
 export async function findAccountByUsername(username: string): Promise<Account & { passwordHash: string } | null> {
   const result = await getDatabase().execute({
-    sql: `SELECT id, username, password_hash, is_admin, is_banned, ban_reason, created_at, last_online, total_playtime_seconds
+    sql: `SELECT id, username, password_hash, is_admin, is_vip, is_banned, ban_reason, created_at, last_online, total_playtime_seconds
           FROM users WHERE username = ? COLLATE NOCASE`,
     args: [username],
   });
@@ -306,7 +311,7 @@ export async function findAccountByUsername(username: string): Promise<Account &
 
 export async function findAccountById(id: string): Promise<Account | null> {
   const result = await getDatabase().execute({
-    sql: `SELECT id, username, is_admin, is_banned, ban_reason, created_at, last_online, total_playtime_seconds
+    sql: `SELECT id, username, is_admin, is_vip, is_banned, ban_reason, created_at, last_online, total_playtime_seconds
           FROM users WHERE id = ?`,
     args: [id],
   });
@@ -448,4 +453,12 @@ export async function verifySessionToken(token: string): Promise<Account | null>
   } catch {
     return null;
   }
+}
+
+export async function setVip(username: string, vip: boolean): Promise<boolean> {
+  const result = await getDatabase().execute({
+    sql: "UPDATE users SET is_vip = ? WHERE username = ? COLLATE NOCASE",
+    args: [vip ? 1 : 0, username],
+  });
+  return Number(result.rowsAffected) > 0;
 }
