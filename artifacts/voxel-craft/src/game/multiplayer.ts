@@ -110,7 +110,7 @@ export type ServerControlMessage =
   | { type: 'chest-denied'; reason: string }
   | { type: 'chest-open' | 'chest-close'; x: number; y: number; z: number }
   | { type: 'chest-update'; x: number; y: number; z: number; slots: Array<{ type: number; count: number } | null> }
-  | { type: 'banned'; reason: string }
+  | { type: 'banned'; reason: string; until?: number | null; bannedBy?: string }
   | { type: 'player-kill'; targetPlayerId: string }
   | { type: 'position-correct'; x: number; y: number; z: number };
 
