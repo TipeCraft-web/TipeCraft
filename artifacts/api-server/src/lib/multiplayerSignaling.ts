@@ -977,7 +977,8 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
             });
             return;
           }
-          await addServerBan(targetName, reason);
+                    await addServerBan(targetName, reason, until, peer.username);
+
           const target = [...room.peers.values()].find((candidate) => candidate.username.toLocaleLowerCase("de") === targetName.toLocaleLowerCase("de"));
           if (target?.socket) {
             sendBanned(target.socket, room.host.id, reason, until, peer.username);
@@ -1315,10 +1316,12 @@ export function attachMultiplayerSignaling(server: Server): WebSocketServer {
             webSocket.close(1008, "Room not found");
             return;
           }
-          if (code === DEDICATED_CODE) {
+                    if (code === DEDICATED_CODE) {
             const serverBan = await getServerBan(account.username);
             if (serverBan) {
-              sendBanned(webSocket, room.host.id, serverBan.reason);
+              sendBanned(webSocket, room.host.id, serverBan.reason, serverBan.until, serverBan.bannedBy);
+
+
               sendJson(webSocket, {
                 type: "error",
                 message: serverBan.reason?.trim()
