@@ -17,6 +17,8 @@ async function buildAll() {
   await esbuild({
     entryPoints: [path.resolve(artifactDir, "src/index.ts")],
     platform: "node",
+    // Weltgenerator wird mit dem Client geteilt
+    alias: { "#blocks": path.resolve(artifactDir, "../voxel-craft/src/game/blocks.ts"), "#worldgen": path.resolve(artifactDir, "../voxel-craft/src/game/worldGen.ts") },
     bundle: true,
     format: "esm",
     outdir: distDir,
