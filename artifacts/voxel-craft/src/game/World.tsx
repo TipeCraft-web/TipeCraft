@@ -302,6 +302,7 @@ export default function World({
   const opaqueMat = useRef(new THREE.MeshLambertMaterial({
     vertexColors: true,
     map: atlas,
+    alphaTest: 0.5, // Pflanzen und Fackeln
   }));
   const transparentMat = useRef(new THREE.MeshLambertMaterial({
     vertexColors: true,

@@ -1,3 +1,4 @@
+import { isShapedBlock } from './blocks';
 import { useEffect, useRef, type MutableRefObject } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
@@ -83,7 +84,7 @@ function getArmorStyle(type: BlockType) {
 }
 
 function AvatarHeldItem({ type }: { type: BlockType }) {
-  if (isPlaceableBlock(type)) {
+  if (isPlaceableBlock(type) && !isShapedBlock(type)) {
     const t = getBlockDropTextures(type);
     return (
       <mesh rotation={[0, 0.6, 0]}>

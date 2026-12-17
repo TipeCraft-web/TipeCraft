@@ -81,6 +81,8 @@ shaped('crafting_table', B.CRAFTING_TABLE, 1, 'building', ['PP', 'PP'], { P: PLA
 shaped('chest', B.CHEST, 1, 'building', ['PPP', 'P P', 'PPP'], { P: PLANKS });
 shaped('furnace', B.FURNACE, 1, 'building', ['CCC', 'C C', 'CCC'], { C: COBBLE });
 shaped('anvil', B.ANVIL, 1, 'building', ['BBB', ' I ', 'III'], { B: one(B.IRON_BLOCK), I: IRON });
+shaped('torch', B.TORCH, 4, 'building', ['C', 'S'], { C: one(B.COAL), S: one(B.STICK) });
+shaped('stone_slab', B.STONE_SLAB, 6, 'building', ['SSS'], { S: one(B.STONE) });
 shaped('lantern', B.LANTERN, 1, 'building', ['III', 'ICI', 'III'], { I: IRON, C: one(B.COAL) });
 
 // ───────────── Werkzeuge (Holz / Stein / Eisen / Diamant) ─────────────

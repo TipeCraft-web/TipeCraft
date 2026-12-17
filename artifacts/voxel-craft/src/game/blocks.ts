@@ -152,6 +152,11 @@ export enum BlockType {
   WOODEN_AXE=270, STONE_AXE=271, IRON_AXE=272, DIAMOND_AXE=273,
   WOODEN_SHOVEL=274, STONE_SHOVEL=275, IRON_SHOVEL=276, DIAMOND_SHOVEL=277,
   BOW=278, ARROW=279, BONE=280, ROTTEN_FLESH=281, STRING=282,
+
+  // Blöcke mit eigener Form (siehe blockShapes.ts)
+  TALL_GRASS=283, POPPY=284, DANDELION=285,
+  TORCH=286, TORCH_N=287, TORCH_E=288, TORCH_S=289, TORCH_W=290,
+  STONE_SLAB=291,
 }
 
 const h = (hex: number): [number,number,number] => [(hex>>16&255)/255, (hex>>8&255)/255, (hex&255)/255];
@@ -790,6 +795,7 @@ const PICKAXE_EFFECTIVE_BLOCKS = new Set<BlockType>([
 ]);
 
 export function getBlockHardness(block: BlockType): number {
+  if (isPlant(block) || isTorch(block)) return 0;
   if (block === BlockType.AIR || isWaterBlock(block) || isLavaBlock(block)) return 0;
   return HARDNESS_OVERRIDES[block]
     ?? (LEAF_BLOCKS.has(block) ? 1 : PICKAXE_BLOCKS.has(block) ? 10 : 4);
@@ -834,6 +840,7 @@ export function canHarvestBlockWithTool(block: BlockType, heldItem: BlockType): 
 }
 
 export function getBlockDrop(block: BlockType): BlockType {
+  if (isTorch(block)) return BlockType.TORCH;
   if (block === BlockType.GRASS) return BlockType.DIRT;
   if (block === BlockType.STONE) return BlockType.COBBLESTONE;
   if (block === BlockType.DEEPSLATE) return BlockType.COBBLED_DEEPSLATE;
@@ -857,13 +864,24 @@ export function getSwordDamage(heldItem: BlockType): number {
   }
 }
 
+export function isPlant(type: BlockType): boolean {
+  return type >= BlockType.TALL_GRASS && type <= BlockType.DANDELION;
+}
+export function isTorch(type: BlockType): boolean {
+  return type >= BlockType.TORCH && type <= BlockType.TORCH_W;
+}
+/** Kein voller Würfel */
+export function isShapedBlock(type: BlockType): boolean {
+  return type >= BlockType.TALL_GRASS && type <= BlockType.STONE_SLAB;
+}
+
 export function isSolid(type: BlockType): boolean {
-  return type !== BlockType.AIR && !isWaterBlock(type) && !isLavaBlock(type);
+  return !isPlant(type) && !isTorch(type) && type !== BlockType.AIR && !isWaterBlock(type) && !isLavaBlock(type);
 }
 
 export function isTransparent(type: BlockType): boolean {
   return (
-    type === BlockType.AIR || isWaterBlock(type) || isLavaBlock(type) ||
+    type === BlockType.AIR || isWaterBlock(type) || isLavaBlock(type) || isShapedBlock(type) ||
     type === BlockType.LEAF || type === BlockType.GLASS || type === BlockType.CACTUS ||
     type === BlockType.BIRCH_LEAF || type === BlockType.SPRUCE_LEAF ||
     type === BlockType.DARK_OAK_LEAF || type === BlockType.JUNGLE_LEAF ||
@@ -878,13 +896,14 @@ export function isTransparent(type: BlockType): boolean {
 }
 
 export function isLightEmitting(type: BlockType): boolean {
-  return type === BlockType.GLOWSTONE || type === BlockType.SEA_LANTERN ||
+  return isTorch(type) || type === BlockType.GLOWSTONE || type === BlockType.SEA_LANTERN ||
     type === BlockType.LANTERN || type === BlockType.SHROOMLIGHT ||
     type === BlockType.JACK_O_LANTERN || type === BlockType.BEACON ||
     isLavaBlock(type) || type === BlockType.MAGMA || type === BlockType.SOUL_FIRE;
 }
 
 export function getBlockLightEmission(type: BlockType): number {
+  if (isTorch(type)) return 14;
   switch (type) {
     case BlockType.GLOWSTONE:
     case BlockType.SEA_LANTERN:
@@ -924,3 +943,16 @@ export const HOTBAR_SURVIVAL: BlockType[] = [
   BlockType.AIR, BlockType.AIR, BlockType.AIR, BlockType.AIR, BlockType.AIR,
 ];
 
+
+Object.assign(BLOCK_COLORS, {
+  [BlockType.TALL_GRASS]: [0.36, 0.62, 0.22], [BlockType.POPPY]: [0.82, 0.16, 0.14],
+  [BlockType.DANDELION]: [0.95, 0.82, 0.18], [BlockType.TORCH]: [1.0, 0.72, 0.2],
+  [BlockType.TORCH_N]: [1.0, 0.72, 0.2], [BlockType.TORCH_E]: [1.0, 0.72, 0.2],
+  [BlockType.TORCH_S]: [1.0, 0.72, 0.2], [BlockType.TORCH_W]: [1.0, 0.72, 0.2],
+  [BlockType.STONE_SLAB]: [0.55, 0.55, 0.55],
+});
+Object.assign(BLOCK_NAMES, {
+  [BlockType.TALL_GRASS]: 'Hohes Gras', [BlockType.POPPY]: 'Mohnblume',
+  [BlockType.DANDELION]: 'Löwenzahn', [BlockType.TORCH]: 'Fackel',
+  [BlockType.STONE_SLAB]: 'Steinstufe',
+});

@@ -1,5 +1,6 @@
 import type { CSSProperties } from 'react';
-import { BlockType, isItemOnly } from './blocks';
+import { BlockType, isItemOnly, isShapedBlock } from './blocks';
+import { SHAPE_ART_TYPES, shapeIconSvg } from './blockShapes';
 import { blockTextureUrl } from './textures';
 import { getItemArt, getBlockCubeIcon, PREFER_GENERATED_ITEM_ART, subscribeIcons, getIconVersion, bumpIcons } from './itemArt';
 import { useSyncExternalStore } from 'react';
@@ -11,7 +12,7 @@ export function useIconVersion(): number {
 
 /** true, sobald für diesen Block ein Würfel-Icon bereitsteht */
 export function itemIconIsCube(type: BlockType): boolean {
-  return !isItemOnly(type) && getBlockCubeIcon(type) !== null;
+  return !isItemOnly(type) && !isShapedBlock(type) && getBlockCubeIcon(type) !== null;
 }
 
 /** Generiertes Pixel-Art-Icon als CSS-url() (oder null) */
@@ -201,6 +202,8 @@ export const FALLBACK_ITEM_ICONS = new Map<BlockType, string>([
   [BlockType.DIAMOND_SHOVEL, svgDataUrl(pickaxeSvg(TOOL_PALETTES[BlockType.DIAMOND_PICKAXE]!))],
 ]);
 
+for (const type of SHAPE_ART_TYPES) FALLBACK_ITEM_ICONS.set(type, svgDataUrl(shapeIconSvg(type)));
+
 /**
  * Liefert den Dateinamen im Ordner /textures/items/<name>.png für jeden Block/Item-Typ.
  * Beispiel: BlockType.DIAMOND_SWORD -> "diamond_sword"
@@ -244,7 +247,7 @@ export function getToolIconStyle(type: BlockType): CSSProperties {
   const custom = customIcon(type);
   let image = custom ? `url("${custom}")` : null;
   if (!image) {
-    if (isItemOnly(type)) {
+    if (isItemOnly(type) || isShapedBlock(type)) {
       const art = generatedItemArtUrl(type);
       image = art ? `url("${art}")` : FALLBACK_ITEM_ICONS.get(type) ?? null;
     } else {

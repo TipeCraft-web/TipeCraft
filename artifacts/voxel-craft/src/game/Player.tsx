@@ -1,3 +1,4 @@
+import { dependentsOf, hitBox, rayBox, resolvePlacement } from './blockShapes';
 import { useRef, useEffect } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { useKeyboardControls } from '@react-three/drei';
@@ -5,7 +6,7 @@ import * as THREE from 'three';
 import { Controls } from './Game';
 import { worldManager, CHUNK_SIZE, WORLD_MIN_Y, WORLD_BORDER_LIMIT } from './worldGen';
 import {
-  BlockType, BLOCK_COLORS, isSolid, isWaterBlock, isLavaBlock, canHarvestBlockWithTool, getBlockDrop,
+  BlockType, BLOCK_COLORS, isSolid, isShapedBlock, isWaterBlock, isLavaBlock, canHarvestBlockWithTool, getBlockDrop,
   getBlockHardness, getMiningSpeedMultiplier,
   getSwordDamage, isPlaceableBlock,
 } from './blocks';
@@ -105,7 +106,12 @@ function collidesAt(pos: THREE.Vector3): boolean {
   for (let bx = x0; bx <= x1; bx++)
     for (let by = y0; by <= y1; by++)
       for (let bz = z0; bz <= z1; bz++)
-        if (isSolid(worldManager.getBlock(bx, by, bz))) return true;
+      {
+          const block = worldManager.getBlock(bx, by, bz);
+          if (!isSolid(block)) continue;
+          if (block === BlockType.STONE_SLAB && pos.y >= by + 0.5) continue;
+          return true;
+        }
   return false;
 }
 
@@ -133,6 +139,14 @@ function isBodyInWater(pos: THREE.Vector3): boolean {
   return false;
 }
 
+// lose Pflanzen/Fackeln entfernen
+function removeDependents(x: number, y: number, z: number, sync?: (x: number, y: number, z: number, t: BlockType) => void) {
+  for (const [dx, dy, dz] of dependentsOf(x, y, z, (a, b, c) => worldManager.getBlock(a, b, c))) {
+    worldManager.setBlock(dx, dy, dz, BlockType.AIR);
+    sync?.(dx, dy, dz, BlockType.AIR);
+  }
+}
+
 function castRay(origin: THREE.Vector3, dir: THREE.Vector3, maxD: number) {
   const d = dir.clone().normalize();
   let bx = Math.floor(origin.x), by = Math.floor(origin.y), bz = Math.floor(origin.z);
@@ -146,7 +160,16 @@ function castRay(origin: THREE.Vector3, dir: THREE.Vector3, maxD: number) {
   if (tmx === 0) tmx = dtx; if (tmy === 0) tmy = dty; if (tmz === 0) tmz = dtz;
   let pbx = bx, pby = by, pbz = bz, nx = 0, ny = 0, nz = 0, t = 0;
   while (t < maxD) {
-    if (isSolid(worldManager.getBlock(bx, by, bz)))
+    const block = worldManager.getBlock(bx, by, bz);
+    const box = hitBox(block);
+    if (box) {
+      const hit = rayBox(origin, d, bx, by, bz, box);
+      if (hit && hit.t < maxD) {
+        const normal = new THREE.Vector3(...hit.normal);
+        const hitPos = new THREE.Vector3(bx, by, bz);
+        return { hit: true, hitPos, prevPos: hitPos.clone().add(normal), normal, dist: hit.t };
+      }
+    } else if (isSolid(block))
       return { hit:true, hitPos:new THREE.Vector3(bx,by,bz), prevPos:new THREE.Vector3(pbx,pby,pbz), normal:new THREE.Vector3(nx,ny,nz), dist:t };
     pbx=bx; pby=by; pbz=bz;
     if (tmx<tmy && tmx<tmz) { t=tmx; bx+=sx; tmx+=dtx; nx=-sx; ny=0;  nz=0; }
@@ -201,7 +224,7 @@ function getWaterPatternDataUrl(): string {
 }
 
 function HeldItemModel({ type }: { type: BlockType }) {
-  if (isPlaceableBlock(type)) {
+  if (isPlaceableBlock(type) && !isShapedBlock(type)) {
     const t = getBlockDropTextures(type);
     return (
       <mesh rotation={[0.15, -0.65, 0]}>
@@ -994,6 +1017,7 @@ if (foodUsed) {
                 playBlockBreakSound(blockType);
                 worldManager.setBlock(hp.x, hp.y, hp.z, BlockType.AIR);
                 onWorldBlockChange?.(hp.x, hp.y, hp.z, BlockType.AIR);
+                removeDependents(hp.x, hp.y, hp.z, onWorldBlockChange);
               }
               breakStart.current = now;
             }
@@ -1031,6 +1055,7 @@ if (foodUsed) {
                 playBlockBreakSound(blockType);
                 worldManager.setBlock(target.x, target.y, target.z, BlockType.AIR);
                 onWorldBlockChange?.(target.x, target.y, target.z, BlockType.AIR);
+                removeDependents(target.x, target.y, target.z, onWorldBlockChange);
                 if (canHarvestBlockWithTool(blockType, heldItem)) {
                   onBlockBreak(getBlockDrop(blockType), new THREE.Vector3(target.x + 0.5, target.y + 0.5, target.z + 0.5));
                 }
@@ -1067,15 +1092,20 @@ if (foodUsed) {
             const pp  = ray.prevPos;
             const blk = hotbar.current[slot.current];
             if (isPlaceableBlock(blk)) {
-              const canPl = curMode !== 'SURVIVAL' || canPlace(blk);
+              const placed = ray.normal
+                ? resolvePlacement(blk, pp.x, pp.y, pp.z, ray.normal, (a, b, c) => worldManager.getBlock(a, b, c))
+                : null;
+              const current = worldManager.getBlock(pp.x, pp.y, pp.z);
+              const free = current === BlockType.AIR || isWaterBlock(current) || isLavaBlock(current);
+              const canPl = placed !== null && free && (curMode !== 'SURVIVAL' || canPlace(blk));
               if (canPl) {
                 const hw = PLAYER_W / 2;
                 const inside = pp.x >= Math.floor(p.x-hw) && pp.x <= Math.floor(p.x+hw-0.001)
                             && pp.y >= Math.floor(p.y)      && pp.y <= Math.floor(p.y+PLAYER_H-0.001)
                             && pp.z >= Math.floor(p.z-hw)   && pp.z <= Math.floor(p.z+hw-0.001);
-                if (!inside) {
-                  worldManager.setBlock(pp.x, pp.y, pp.z, blk);
-                  onWorldBlockChange?.(pp.x, pp.y, pp.z, blk);
+                if (!inside || !isSolid(placed)) {
+                  worldManager.setBlock(pp.x, pp.y, pp.z, placed);
+                  onWorldBlockChange?.(pp.x, pp.y, pp.z, placed);
                   lastPlace.current = now;
                   { swingStartRef.current = performance.now(); swingCountRef.current++; }
                   lastSwingAtRef.current = swingStartRef.current;

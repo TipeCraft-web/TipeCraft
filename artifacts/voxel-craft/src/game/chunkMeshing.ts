@@ -1,3 +1,6 @@
+import { ROWS } from './textures';
+import { emitShape } from './shapedMeshing';
+
 import {
   BlockType,
   getBlockLightEmission,
@@ -7,6 +10,8 @@ import {
   getWaterLevel,
   isLavaBlock,
   getLavaLevel,
+  isShapedBlock,
+  isTorch,
 } from './blocks';
 import {
   CHUNK_SIZE,
@@ -99,6 +104,7 @@ export const TRANSPARENT_LUT = new Uint8Array(MAX_BLOCK_TYPES);
 export const WATER_LUT = new Uint8Array(MAX_BLOCK_TYPES);
 const WATER_HEIGHT_LUT = new Float32Array(MAX_BLOCK_TYPES);
 const EMISSION_LUT = new Uint8Array(MAX_BLOCK_TYPES);
+const SHAPED_LUT = new Uint8Array(MAX_BLOCK_TYPES);
 export const UV_LUT = new Float32Array(MAX_BLOCK_TYPES * 6 * 8);
 let lutsInitialized = false;
 
@@ -109,6 +115,7 @@ export function initLookupTables() {
     SOLID_LUT[b] = isSolid(block) ? 1 : 0;
     TRANSPARENT_LUT[b] = isTransparent(block) ? 1 : 0;
     EMISSION_LUT[b] = getBlockLightEmission(block);
+    SHAPED_LUT[b] = isShapedBlock(block) ? 1 : 0;
     const isWater = isWaterBlock(block);
     const isLava = isLavaBlock(block);
     WATER_LUT[b] = isWater || isLava ? 1 : 0; // "Flüssigkeit": Höhenstufen + Flächen-Culling
@@ -129,9 +136,9 @@ export function initLookupTables() {
       const col = (texBlock % 16) * 3 + variant;
       const row = Math.floor(texBlock / 16);
       const u = col / 48;
-      const v = 1 - (row + 1) / 16;
+      const v = 1 - (row + 1) / ROWS;
       const w = 1 / 48;
-      const h = 1 / 16;
+      const h = 1 / ROWS;
 
       const base = (b * 6 + faceIndex) * 8;
       if (faceIndex === 4 || faceIndex === 5) {
@@ -441,6 +448,29 @@ export function buildChunkGeometryData(
         const isWater = WATER_LUT[block] === 1;
         const isTrans = TRANSPARENT_LUT[block] === 1;
         const selfEmit = EMISSION_LUT[block];
+        if (SHAPED_LUT[block] === 1) {
+          // Eigene Form: Licht der eigenen Zelle, immer im opaken Mesh (alphaTest)
+          const cell = (gz * lStrideZ) + ly * lStrideY + gx;
+          const light = selfEmit > 0 ? 1.4
+            : Math.max(SKY_BRIGHTNESS[y > lightMaxY ? 15 : skyLightBuf[cell]], BLOCK_BRIGHTNESS[blockLightBuf[cell]]);
+          const tile = isTorch(block as BlockType) ? BlockType.TORCH : block;
+          const tileU = ((tile % 16) * 3 + 1) / 48;
+          const tileV = 1 - (Math.floor(tile / 16) + 1) / ROWS;
+          emitShape(block as BlockType, (corners, uv, normal) => {
+            const start = opaquePool.vertexCount;
+            if (start + 4 >= opaquePool.maxVertices) return;
+            for (let c = 0; c < 4; c++) {
+              const i = (start + c) * 3;
+              opaquePool.positions.set([wx + corners[c][0], y + corners[c][1], wz + corners[c][2]], i);
+              opaquePool.normals.set(normal, i);
+              opaquePool.colors.set([light, light, light], i);
+              opaquePool.uvs.set([tileU + uv[c][0] / 48, tileV + uv[c][1] / ROWS], (start + c) * 2);
+            }
+            opaquePool.indices.set([start, start + 1, start + 2, start, start + 2, start + 3], (start / 4) * 6);
+            opaquePool.vertexCount += 4;
+          });
+          continue;
+        }
         const pool = isTrans ? transparentPool : opaquePool;
         const pos = pool.positions;
         const norm = pool.normals;
@@ -503,7 +533,7 @@ export function buildChunkGeometryData(
               }
             }
           } else if (isTrans) {
-            showFace = neighbor === BlockType.AIR || (SOLID_LUT[neighbor] === 1 && neighbor !== block);
+            showFace = neighbor === BlockType.AIR || ((SOLID_LUT[neighbor] === 1 || SHAPED_LUT[neighbor] === 1) && neighbor !== block);
           } else {
             showFace = TRANSPARENT_LUT[neighbor] === 1;
           }
@@ -601,42 +631,52 @@ export function buildChunkGeometryData(
     transparent: transparentPool.toBuffers(),
   };
 }
-export function mergeChunkBuffers(
-  buffersList: ChunkGeometryBuffers[],
-): ChunkGeometryBuffers | null {
-  if (buffersList.length === 0) return null;
 
-  let totalVerts = 0;
+/**
+ * Fügt mehrere ChunkGeometryBuffers (z. B. ein 8x8-Raster aus Far-LOD-Chunks)
+ * zu einem einzigen Buffer zusammen, um Draw-Calls massiv zu reduzieren.
+ */
+export function mergeChunkBuffers(
+  buffers: readonly (ChunkGeometryBuffers | null | undefined)[],
+): ChunkGeometryBuffers | null {
+  let totalVertices = 0;
   let totalIndices = 0;
-  for (const buf of buffersList) {
-    totalVerts += buf.positions.length / 3;
-    totalIndices += buf.indices.length;
+
+  for (let i = 0; i < buffers.length; i++) {
+    const b = buffers[i];
+    if (!b) continue;
+    totalVertices += b.positions.length / 3;
+    totalIndices += b.indices.length;
   }
 
-  if (totalVerts === 0) return null;
+  if (totalVertices === 0) return null;
 
-  const positions = new Float32Array(totalVerts * 3);
-  const normals = new Float32Array(totalVerts * 3);
-  const colors = new Float32Array(totalVerts * 3);
-  const uvs = new Float32Array(totalVerts * 2);
+  const positions = new Float32Array(totalVertices * 3);
+  const normals = new Float32Array(totalVertices * 3);
+  const colors = new Float32Array(totalVertices * 3);
+  const uvs = new Float32Array(totalVertices * 2);
   const indices = new Uint32Array(totalIndices);
 
   let vOffset = 0;
   let iOffset = 0;
 
-  for (const buf of buffersList) {
-    const vCount = buf.positions.length / 3;
-    positions.set(buf.positions, vOffset * 3);
-    normals.set(buf.normals, vOffset * 3);
-    colors.set(buf.colors, vOffset * 3);
-    uvs.set(buf.uvs, vOffset * 2);
+  for (let i = 0; i < buffers.length; i++) {
+    const b = buffers[i];
+    if (!b) continue;
 
-    for (let i = 0; i < buf.indices.length; i++) {
-      indices[iOffset + i] = buf.indices[i] + vOffset;
+    const vCount = b.positions.length / 3;
+    positions.set(b.positions, vOffset * 3);
+    normals.set(b.normals, vOffset * 3);
+    colors.set(b.colors, vOffset * 3);
+    uvs.set(b.uvs, vOffset * 2);
+
+    const srcIndices = b.indices;
+    for (let j = 0; j < srcIndices.length; j++) {
+      indices[iOffset + j] = srcIndices[j] + vOffset;
     }
 
     vOffset += vCount;
-    iOffset += buf.indices.length;
+    iOffset += srcIndices.length;
   }
 
   return { positions, normals, colors, uvs, indices };

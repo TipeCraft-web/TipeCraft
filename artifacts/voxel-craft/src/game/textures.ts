@@ -1,11 +1,13 @@
 import * as THREE from 'three';
-import { BlockType, BLOCK_COLORS } from './blocks';
+import { BlockType, BLOCK_COLORS, isShapedBlock } from './blocks';
+import { SHAPE_ART_TYPES, paintShapeArt } from './blockShapes';
 
 const TILE = 16;
 const BLOCK_COLS = 16;
 const VARIANTS = 3;
 const ATLAS_COLS = BLOCK_COLS * VARIANTS;
-const ROWS = 16;
+export const ROWS = 32; // Platz für Block-IDs bis 511
+const LAST_BLOCK_ID = BlockType.STONE_SLAB;
 const ATW  = TILE * ATLAS_COLS;
 const ATH  = TILE * ROWS;
 
@@ -286,7 +288,8 @@ function loadBlockImages(canvas: HTMLCanvasElement, texture: THREE.CanvasTexture
   if (!ctx) return Promise.resolve();
 
   const imageLoads: Promise<void>[] = [];
-  for (let bt = 1; bt < BLOCK_COLS * ROWS; bt++) {
+  for (let bt = 1; bt <= LAST_BLOCK_ID; bt++) {
+    if (!BLOCK_COLORS[bt]) continue;
     for (const [variant, name] of [[0, 'top'], [1, 'side'], [2, 'down']] as const) {
       const image = new Image();
       imageLoads.push(new Promise<void>(resolve => {
@@ -299,6 +302,7 @@ function loadBlockImages(canvas: HTMLCanvasElement, texture: THREE.CanvasTexture
         image.onload = () => {
           const col = (bt % BLOCK_COLS) * VARIANTS + variant;
           const row = Math.floor(bt / BLOCK_COLS);
+          if (isShapedBlock(bt)) ctx.clearRect(col * TILE, row * TILE, TILE, TILE);
           ctx.drawImage(image, col * TILE, row * TILE, TILE, TILE);
           texture.needsUpdate = true;
           finish();
@@ -326,6 +330,16 @@ export function getAtlas(): THREE.CanvasTexture {
       drawFallback(ctx, bt, 0);
       drawFallback(ctx, bt, 1);
       drawFallback(ctx, bt, 2);
+    }
+  }
+
+  // Formblöcke: transparente Pixel-Art statt Vollfarbe
+  for (const bt of SHAPE_ART_TYPES) {
+    for (let variant = 0; variant < VARIANTS; variant++) {
+      const x = ((bt % BLOCK_COLS) * VARIANTS + variant) * TILE;
+      const y = Math.floor(bt / BLOCK_COLS) * TILE;
+      ctx.clearRect(x, y, TILE, TILE);
+      paintShapeArt(ctx, bt, x, y);
     }
   }
 

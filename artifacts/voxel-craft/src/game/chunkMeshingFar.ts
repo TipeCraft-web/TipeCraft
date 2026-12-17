@@ -1,3 +1,5 @@
+import { isShapedBlock } from './blocks';
+
 import { BlockType, BLOCK_COLORS } from './blocks';
 import { CHUNK_SIZE, WORLD_HEIGHT, WORLD_MAX_Y, WORLD_MIN_Y, type ChunkData } from './worldGen';
 import {
@@ -13,11 +15,11 @@ import {
 } from './chunkMeshing';
 
 /** Zellgröße in Blöcken pro LOD-Stufe (Index = lod, 0 = volle Qualität). */
-export const LOD_STEPS = [0, 1, 2, 4] as const;
+export const LOD_STEPS = [0, 1, 2, 4, 8] as const;
 
 const opaquePool = new GeometryBuilderPool(32768);
 const waterPool = new GeometryBuilderPool(4096);
-const EDGE_DROP = 8;      // Seitenwand am Chunk-Rand (Nachbarhöhe unbekannt)
+const EDGE_DROP = 14;     // Schließt Seitenwände an Klippen & LOD-Übergängen
 const WATER_TOP = 0.88;
 const NONE = -32768;
 const COLS = CHUNK_SIZE * CHUNK_SIZE;
@@ -47,7 +49,7 @@ function leafTint(block: number) {
   tintReady[block] = 1;
 }
 
-// Spalten-Daten (pro Aufruf überschrieben)
+// Spalten-Daten (pro Aufruf überschrieben, Zero-Allocation)
 const cG = new Int16Array(COLS);    // Bodenhöhe
 const cGB = new Uint16Array(COLS);   // Bodenblock (0 = keiner)
 const cWT = new Int16Array(COLS);   // Wasseroberkante
@@ -57,6 +59,17 @@ const cLB = new Int16Array(COLS);   // unterstes Laub
 const cLBlk = new Uint16Array(COLS); // Laubtyp
 const cTT = new Int16Array(COLS);   // Stammoberkante
 const cTB = new Uint16Array(COLS);   // Stammtyp
+
+// Zellen-Arrays (einmalig allokiert, max. 16x16 = 256 Zellen)
+const H = new Int16Array(COLS);
+const B = new Uint16Array(COLS);
+const WT = new Int16Array(COLS);
+const WB = new Uint16Array(COLS);
+const CT = new Int16Array(COLS);
+const CB = new Int16Array(COLS);
+const CBlk = new Uint16Array(COLS);
+const TT = new Int16Array(COLS);
+const TB = new Uint16Array(COLS);
 
 // Seiten: Fläche, dgx, dgz
 const SIDE_FACE = new Uint8Array([2, 3, 4, 5]);
@@ -91,7 +104,7 @@ export function buildChunkGeometryFar(
       let y = WORLD_MAX_Y;
       for (; y >= WORLD_MIN_Y; y--) {
         const blk = data[colBase + (y - WORLD_MIN_Y) * strideY];
-        if (blk === BlockType.AIR) continue;
+        if (blk === BlockType.AIR || isShapedBlock(blk)) continue;
         if (LEAF_LUT[blk] === 1) {
           if (lt === NONE) { lt = y; lblk = blk; }
           lbv = y;
@@ -116,15 +129,6 @@ export function buildChunkGeometryFar(
   // 2. Zellen bilden (Boden/Wasser aus der Mittelspalte, Laub aus allen Spalten der Zelle)
   const n = CHUNK_SIZE / step;
   const half = step >> 1;
-  const H = new Int16Array(n * n);
-  const B = new Uint16Array(n * n);
-  const WT = new Int16Array(n * n);
-  const WB = new Uint16Array(n * n);
-  const CT = new Int16Array(n * n);
-  const CB = new Int16Array(n * n);
-  const CBlk = new Uint16Array(n * n);
-  const TT = new Int16Array(n * n);
-  const TB = new Uint16Array(n * n);
   const cellCols = step * step;
 
   for (let gz = 0; gz < n; gz++) {
@@ -252,3 +256,4 @@ export function buildChunkGeometryFar(
 
   return { opaque: opaquePool.toBuffers(), transparent: waterPool.toBuffers() };
 }
+

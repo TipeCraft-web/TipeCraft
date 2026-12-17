@@ -35,6 +35,8 @@ const CATS: { key: Cat; label: string }[] = [
 ];
 
 function getBlockCat(t: BlockType): Cat {
+  if (t >= BlockType.TALL_GRASS && t <= BlockType.DANDELION) return 'natural';
+  if (t === BlockType.TORCH || t === BlockType.STONE_SLAB) return 'building';
   if ((t >= BlockType.RAW_BEEF && t <= BlockType.BAKED_POTATO) || t === BlockType.ROTTEN_FLESH) return 'food';
   if (t >= BlockType.STICK && t <= BlockType.STRING) return 'tools';
   if (t >= 1 && t <= 14) return 'natural';
@@ -51,7 +53,8 @@ const isWaterType = (t: number) =>
   t === BlockType.WATER || (t >= BlockType.WATER_FLOW_7 && t <= BlockType.WATER_FLOW_1) ||
   (t >= BlockType.LAVA_FLOW_3 && t <= BlockType.LAVA_FLOW_1);
 const PALETTE: BlockType[] = Array.from({ length: BlockType.STRING }, (_, i) => i + 1)
-  .filter(t => !isWaterType(t)) as BlockType[];
+  .filter(t => !isWaterType(t))
+  .concat(BlockType.TALL_GRASS, BlockType.POPPY, BlockType.DANDELION, BlockType.TORCH, BlockType.STONE_SLAB) as BlockType[];
 
 const armorTarget = (stack: NonNullable<InventorySlot>, groups: Groups): MoveTarget[] | null => {
   const slot = getArmorSlot(stack.type);
