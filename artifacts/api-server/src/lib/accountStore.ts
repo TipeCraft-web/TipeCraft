@@ -117,15 +117,27 @@ export async function initializeAccountStore(): Promise<void> {
     await db.execute("ALTER TABLE users ADD COLUMN ban_reason TEXT");
   }
 
-  await db.execute(`
+    await db.execute(`
     CREATE TABLE IF NOT EXISTS server_bans (
       server_code TEXT NOT NULL,
       username TEXT NOT NULL COLLATE NOCASE,
       reason TEXT,
       banned_at TEXT NOT NULL,
+      until_ms INTEGER,
+      banned_by TEXT,
       PRIMARY KEY (server_code, username)
     )
   `);
+  const banCols = await db.execute("PRAGMA table_info(server_bans)");
+  const banColNames = new Set(banCols.rows.map((r) => String(r.name)));
+  if (!banColNames.has("until_ms")) {
+    await db.execute("ALTER TABLE server_bans ADD COLUMN until_ms INTEGER");
+  }
+  if (!banColNames.has("banned_by")) {
+    await db.execute("ALTER TABLE server_bans ADD COLUMN banned_by TEXT");
+  }
+
+
 
   await db.execute(`
     CREATE TABLE IF NOT EXISTS support_tickets (
@@ -379,6 +391,24 @@ export async function addServerBan(username: string, reason: string): Promise<vo
   });
 }
 
+export async function addServerBan(
+  username: string,
+  reason: string,
+  until: number | null = null,
+  bannedBy?: string,
+): Promise<void> {
+  await getDatabase().execute({
+    sql: `INSERT INTO server_bans (server_code, username, reason, banned_at, until_ms, banned_by)
+          VALUES ('999999', ?, ?, ?, ?, ?)
+          ON CONFLICT(server_code, username) DO UPDATE SET
+            reason = excluded.reason,
+            banned_at = excluded.banned_at,
+            until_ms = excluded.until_ms,
+            banned_by = excluded.banned_by`,
+    args: [username, reason, new Date().toISOString(), until, bannedBy ?? null],
+  });
+}
+
 export async function removeServerBan(username: string): Promise<void> {
   await getDatabase().execute({
     sql: "DELETE FROM server_bans WHERE server_code = '999999' AND username = ? COLLATE NOCASE",
@@ -386,14 +416,30 @@ export async function removeServerBan(username: string): Promise<void> {
   });
 }
 
-export async function getServerBan(username: string): Promise<{ reason: string | null } | null> {
+export async function getServerBan(
+  username: string,
+): Promise<{ reason: string | null; until: number | null; bannedBy?: string } | null> {
   const result = await getDatabase().execute({
-    sql: "SELECT reason FROM server_bans WHERE server_code = '999999' AND username = ? COLLATE NOCASE",
+    sql: "SELECT reason, until_ms, banned_by FROM server_bans WHERE server_code = '999999' AND username = ? COLLATE NOCASE",
     args: [username],
   });
   const row = result.rows[0];
-  return row ? { reason: row.reason == null ? null : String(row.reason) } : null;
+  if (!row) return null;
+
+  const until = row.until_ms == null ? null : Number(row.until_ms);
+  if (until !== null && Date.now() >= until) {
+    await removeServerBan(username);
+    return null;
+  }
+
+  return {
+    reason: row.reason == null ? null : String(row.reason),
+    until,
+    bannedBy: row.banned_by == null ? undefined : String(row.banned_by),
+  };
 }
+
+
 
 export async function listAccounts(): Promise<Array<Pick<Account, "id" | "username" | "isAdmin" | "isBanned" | "banReason" | "lastOnline" | "totalPlaytimeSeconds">>> {
   const result = await getDatabase().execute(`
