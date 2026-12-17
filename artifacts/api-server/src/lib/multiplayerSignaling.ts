@@ -20,6 +20,7 @@ import {
 import { handleModerationCommand, isInsideBorder } from "./moderation";
 import { handleChestMessage, onChestBlockChange, releaseChests, type ChestWorld } from "./chests";
 import type { Slots } from "./loot";
+import { igniteTnt, type TntWorld } from "./tntServer";
 import { worldManager } from "#worldgen";
 
 type PeerRole = "host" | "guest";
@@ -81,6 +82,7 @@ interface Room {
   weatherTimer?: number;
   worldBans?: Map<string, string>;
   chestWorld?: ChestWorld;
+  tntWorld?: TntWorld;
   /** Letzte Position pro Account-ID */
   positions?: Map<string, { x: number; y: number; z: number }>;
 }
@@ -344,6 +346,21 @@ function ensureDedicatedRoom(): Room {
     chests: new Map(),
     locks: new Map(),
     blockTypeAt: (key) => dedicatedRoom.blockMap?.get(key)?.blockType,
+  };
+  dedicatedRoom.tntWorld = {
+    active: 0,
+    blockOverride: (x, y, z) => dedicatedRoom.blockMap?.get(`${x},${y},${z}`)?.blockType,
+    setBlock: (x, y, z, blockType) => {
+      const key = `${x},${y},${z}`;
+      if (dedicatedRoom.chestWorld) onChestBlockChange(dedicatedRoom.chestWorld, key, blockType);
+      dedicatedRoom.blockMap?.set(key, { type: "block-change", x, y, z, blockType });
+      scheduleSaveDedicatedWorld(dedicatedRoom);
+    },
+    broadcast: (data) => {
+      for (const other of dedicatedRoom.peers.values()) {
+        sendJson(other.socket, { type: "game-data", fromId: dedicatedRoom.host.id, data });
+      }
+    },
   };
   rooms.set(DEDICATED_CODE, dedicatedRoom);
   logger.info({ code: DEDICATED_CODE }, "24/7 Dedicated Multiplayer Room ready");
@@ -805,6 +822,15 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
         const { reply, changed } = handleChestMessage(room.chestWorld, peer, gameMsg);
         if (reply) sendJson(socket, { type: "game-data", fromId: room.host.id, data: reply });
         if (changed) scheduleSaveDedicatedWorld(room);
+      } else if (gameMsg.type === "tnt-primed" || gameMsg.type === "explosion") {
+        return; // darf nur der Server erzeugen
+      } else if (gameMsg.type === "tnt-ignite") {
+        const { x, y, z } = gameMsg as { x: number; y: number; z: number };
+        const p = peer.state;
+        if (
+          room.tntWorld && p && [x, y, z].every(Number.isInteger) &&
+          Math.hypot(p.x - x - 0.5, p.y - y, p.z - z - 0.5) <= 8
+        ) igniteTnt(room.tntWorld, x, y, z);
       } else if (gameMsg.type === "block-change") {
         if (
           room.blockMap &&
