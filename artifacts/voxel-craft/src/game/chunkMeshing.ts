@@ -601,3 +601,44 @@ export function buildChunkGeometryData(
     transparent: transparentPool.toBuffers(),
   };
 }
+export function mergeChunkBuffers(
+  buffersList: ChunkGeometryBuffers[],
+): ChunkGeometryBuffers | null {
+  if (buffersList.length === 0) return null;
+
+  let totalVerts = 0;
+  let totalIndices = 0;
+  for (const buf of buffersList) {
+    totalVerts += buf.positions.length / 3;
+    totalIndices += buf.indices.length;
+  }
+
+  if (totalVerts === 0) return null;
+
+  const positions = new Float32Array(totalVerts * 3);
+  const normals = new Float32Array(totalVerts * 3);
+  const colors = new Float32Array(totalVerts * 3);
+  const uvs = new Float32Array(totalVerts * 2);
+  const indices = new Uint32Array(totalIndices);
+
+  let vOffset = 0;
+  let iOffset = 0;
+
+  for (const buf of buffersList) {
+    const vCount = buf.positions.length / 3;
+    positions.set(buf.positions, vOffset * 3);
+    normals.set(buf.normals, vOffset * 3);
+    colors.set(buf.colors, vOffset * 3);
+    uvs.set(buf.uvs, vOffset * 2);
+
+    for (let i = 0; i < buf.indices.length; i++) {
+      indices[iOffset + i] = buf.indices[i] + vOffset;
+    }
+
+    vOffset += vCount;
+    iOffset += buf.indices.length;
+  }
+
+  return { positions, normals, colors, uvs, indices };
+}
+
