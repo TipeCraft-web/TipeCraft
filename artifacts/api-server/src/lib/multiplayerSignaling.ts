@@ -315,7 +315,6 @@ function sendBanned(
   });
 }
 
-
 function savedSpawn(room: Room, accountId: string): unknown {
   const pos = room.positions?.get(accountId);
   if (!pos || !room.worldInit) return room.worldInit;
@@ -723,12 +722,12 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
           }
           const parts = cleanText.split(/\s+/);
           const targetName = parts[1]?.trim() ?? "";
-          const reason = parts.slice(2).join(" ").trim();
+          const { until, reason } = parseBanArgs(parts.slice(2));
           if (!targetName) {
             sendJson(socket, {
               type: "game-data",
               fromId: room.host.id,
-              data: { type: "chat", text: "Nutzung: /ban <Spielername> [Begründung]", sender: "Server", timestamp: Date.now() },
+              data: { type: "chat", text: "Nutzung: /ban <Spielername> [Dauer z.B. 10m, 2h, 1d] [Begründung]", sender: "Server", timestamp: Date.now() },
             });
             return;
           }
@@ -752,7 +751,7 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
             return;
           }
           room.worldBans?.set(target.username.toLocaleLowerCase("de"), reason);
-          sendBanned(target.socket, room.host.id, reason);
+          sendBanned(target.socket, room.host.id, reason, until, peer.username);
           sendJson(target.socket, {
             type: "game-data",
             fromId: room.host.id,
@@ -764,10 +763,11 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
             },
           });
           target.socket?.close(1008, reason || "Aus der Web-Welt gebannt");
+          const durationLabel = until ? `für ${parts[2]}` : "dauerhaft";
           sendJson(socket, {
             type: "game-data",
             fromId: room.host.id,
-            data: { type: "chat", text: `✓ ${target.username} wurde aus dieser Web-Welt gebannt.`, sender: "Server", timestamp: Date.now() },
+            data: { type: "chat", text: `✓ ${target.username} wurde ${durationLabel} aus dieser Web-Welt gebannt.`, sender: "Server", timestamp: Date.now() },
           });
         } else if (/^\/unban(?:\s|$)/i.test(cleanText)) {
           if (peer.id !== room.host.id && !peer.isAdmin) {
@@ -949,7 +949,8 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
           });
           return;
         }
-                if (/^\/ban(?:\s|$)/i.test(cleanText)) {
+
+        if (/^\/ban(?:\s|$)/i.test(cleanText)) {
           if (!peer.isAdmin) {
             sendJson(socket, {
               type: "game-data",
@@ -977,8 +978,7 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
             });
             return;
           }
-                    await addServerBan(targetName, reason, until, peer.username);
-
+          await addServerBan(targetName, reason, until, peer.username);
           const target = [...room.peers.values()].find((candidate) => candidate.username.toLocaleLowerCase("de") === targetName.toLocaleLowerCase("de"));
           if (target?.socket) {
             sendBanned(target.socket, room.host.id, reason, until, peer.username);
@@ -999,40 +999,6 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
             type: "game-data",
             fromId: room.host.id,
             data: { type: "chat", text: `✓ ${targetName} wurde ${durationLabel} vom 24/7-Server gebannt.`, sender: "Server", timestamp: Date.now() },
-          });
-          return;
-        }
-
-
-        
-          if (targetName.toLocaleLowerCase("de") === "tipecraft") {
-            sendJson(socket, {
-              type: "game-data",
-              fromId: room.host.id,
-              data: { type: "chat", text: "Der Administrator-Account TipeCraft kann nicht gebannt werden.", sender: "Server", timestamp: Date.now() },
-            });
-            return;
-          }
-          await addServerBan(targetName, reason);
-          const target = [...room.peers.values()].find((candidate) => candidate.username.toLocaleLowerCase("de") === targetName.toLocaleLowerCase("de"));
-          if (target?.socket) {
-            sendBanned(target.socket, room.host.id, reason);
-            sendJson(target.socket, {
-              type: "game-data",
-              fromId: room.host.id,
-              data: {
-                type: "chat",
-                text: reason ? `Du wurdest vom 24/7-Server gebannt: ${reason}` : "Du wurdest vom 24/7-Server gebannt.",
-                sender: "Server",
-                timestamp: Date.now(),
-              },
-            });
-            target.socket.close(1008, reason || "Vom 24/7-Server gebannt");
-          }
-          sendJson(socket, {
-            type: "game-data",
-            fromId: room.host.id,
-            data: { type: "chat", text: `✓ ${targetName} wurde dauerhaft vom 24/7-Server gebannt.`, sender: "Server", timestamp: Date.now() },
           });
           return;
         }
@@ -1316,12 +1282,10 @@ export function attachMultiplayerSignaling(server: Server): WebSocketServer {
             webSocket.close(1008, "Room not found");
             return;
           }
-                    if (code === DEDICATED_CODE) {
+          if (code === DEDICATED_CODE) {
             const serverBan = await getServerBan(account.username);
             if (serverBan) {
               sendBanned(webSocket, room.host.id, serverBan.reason, serverBan.until, serverBan.bannedBy);
-
-
               sendJson(webSocket, {
                 type: "error",
                 message: serverBan.reason?.trim()
