@@ -4,7 +4,7 @@ import { Canvas, useThree } from '@react-three/fiber';
 import { KeyboardControls } from '@react-three/drei';
 import * as THREE from 'three';
 import { BlockType, HOTBAR_CREATIVE, isPlaceableBlock } from './blocks';
-import { worldManager, CHUNK_SIZE, WORLD_MIN_Y, WORLD_MAX_Y, type WorldChunkSnapshot, type WorldType } from './worldGen';
+import { getStructureChestAt, worldManager, CHUNK_SIZE, WORLD_MIN_Y, WORLD_MAX_Y, type WorldChunkSnapshot, type WorldType } from './worldGen';
 import World, { type BreakingState } from './World';
 import WorldBorderVisual from './WorldBorder';
 import Player from './Player';
@@ -51,6 +51,7 @@ import {
 import { HUD_PILL_STYLE } from './hudStyle';
 import DeathScreen from './DeathScreen';
 import PrimedTntLayer from './PrimedTnt';
+import { rollLoot } from './lootTables';
 import { playBlockBreakSound } from './blockSounds';
 import { igniteLocal, resetTnt, showPrimed } from './tnt';
 import { explosionDamage } from './explosion';
@@ -573,6 +574,7 @@ export default function Game() {
     igniteLocal(x, y, z, {
       setBlock: (bx, by, bz, type) => {
         worldManager.setBlock(bx, by, bz, type);
+        chestsRef.current.delete(`${bx},${by},${bz}`);
         if (!multiplayerRoleRef.current) return;
         const change: BlockChangeMessage = { type: 'block-change', x: bx, y: by, z: bz, blockType: type };
         blockHistoryRef.current.set(`${bx},${by},${bz}`, change);
@@ -1136,6 +1138,10 @@ export default function Game() {
   }, [applyPendingBlockHistory]);
 
   const handleWorldBlockChange = useCallback((x: number, y: number, z: number, blockType: BlockType) => {
+    // Selbst platzierte Truhen sind leer, abgebaute verlieren ihren Eintrag
+    const chestKey = `${x},${y},${z}`;
+    if (blockType === BlockType.CHEST) chestsRef.current.set(chestKey, Array<InventorySlot>(CHEST_SLOTS).fill(null));
+    else chestsRef.current.delete(chestKey);
     if (!multiplayerRoleRef.current) return;
     const change: BlockChangeMessage = { type: 'block-change', x, y, z, blockType };
     blockHistoryRef.current.set(`${x},${y},${z}`, change);
@@ -1743,7 +1749,13 @@ export default function Game() {
       session.sendToAll({ type: 'chest-open', x, y, z });
     } else {
       const key = `${x},${y},${z}`;
-      if (!chestsRef.current.has(key)) chestsRef.current.set(key, Array<InventorySlot>(CHEST_SLOTS).fill(null));
+      if (!chestsRef.current.has(key)) {
+        // Loot nur im Einzelspieler bzw. beim Host; Gäste sehen eine leere Truhe
+        const structure = multiplayerRoleRef.current === 'guest' ? null : getStructureChestAt(x, y, z);
+        chestsRef.current.set(key, structure
+          ? (rollLoot(structure) as InventorySlot[])
+          : Array<InventorySlot>(CHEST_SLOTS).fill(null));
+      }
       setOpenChest({ x, y, z });
     }
     setInventoryOpen(false);
