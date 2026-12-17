@@ -117,7 +117,7 @@ export async function initializeAccountStore(): Promise<void> {
     await db.execute("ALTER TABLE users ADD COLUMN ban_reason TEXT");
   }
 
-    await db.execute(`
+  await db.execute(`
     CREATE TABLE IF NOT EXISTS server_bans (
       server_code TEXT NOT NULL,
       username TEXT NOT NULL COLLATE NOCASE,
@@ -136,8 +136,6 @@ export async function initializeAccountStore(): Promise<void> {
   if (!banColNames.has("banned_by")) {
     await db.execute("ALTER TABLE server_bans ADD COLUMN banned_by TEXT");
   }
-
-
 
   await db.execute(`
     CREATE TABLE IF NOT EXISTS support_tickets (
@@ -382,15 +380,6 @@ export async function deleteAccount(id: string): Promise<boolean> {
   return true;
 }
 
-export async function addServerBan(username: string, reason: string): Promise<void> {
-  await getDatabase().execute({
-    sql: `INSERT INTO server_bans (server_code, username, reason, banned_at)
-          VALUES ('999999', ?, ?, ?)
-          ON CONFLICT(server_code, username) DO UPDATE SET reason = excluded.reason, banned_at = excluded.banned_at`,
-    args: [username, reason, new Date().toISOString()],
-  });
-}
-
 export async function addServerBan(
   username: string,
   reason: string,
@@ -438,8 +427,6 @@ export async function getServerBan(
     bannedBy: row.banned_by == null ? undefined : String(row.banned_by),
   };
 }
-
-
 
 export async function listAccounts(): Promise<Array<Pick<Account, "id" | "username" | "isAdmin" | "isBanned" | "banReason" | "lastOnline" | "totalPlaytimeSeconds">>> {
   const result = await getDatabase().execute(`
