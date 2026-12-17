@@ -18,7 +18,7 @@ async function buildAll() {
     entryPoints: [path.resolve(artifactDir, "src/index.ts")],
     platform: "node",
     // Weltgenerator wird mit dem Client geteilt
-    alias: { "#explosion": path.resolve(artifactDir, "../voxel-craft/src/game/explosion.ts"), "#blocks": path.resolve(artifactDir, "../voxel-craft/src/game/blocks.ts"), "#worldgen": path.resolve(artifactDir, "../voxel-craft/src/game/worldGen.ts") },
+    alias: { "#loot": path.resolve(artifactDir, "../voxel-craft/src/game/lootTables.ts"), "#explosion": path.resolve(artifactDir, "../voxel-craft/src/game/explosion.ts"), "#blocks": path.resolve(artifactDir, "../voxel-craft/src/game/blocks.ts"), "#worldgen": path.resolve(artifactDir, "../voxel-craft/src/game/worldGen.ts") },
     bundle: true,
     format: "esm",
     outdir: distDir,
