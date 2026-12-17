@@ -277,9 +277,44 @@ function sendJson(socket: WebSocket | null, value: unknown): void {
   }
 }
 
-function sendBanned(socket: WebSocket | null, fromId: string, reason: string | null | undefined): void {
-  sendJson(socket, { type: "game-data", fromId, data: { type: "banned", reason: reason?.trim() ?? "" } });
+function parseBanArgs(args: string[]): { until: number | null; reason: string } {
+  const first = args[0]?.trim() ?? "";
+  const match = first.match(/^(\d+)([smhdw])$/i);
+  if (!match) {
+    return { until: null, reason: args.join(" ").trim() };
+  }
+  const amount = Number(match[1]);
+  const unit = match[2].toLowerCase();
+  const multipliers: Record<string, number> = {
+    s: 1_000,
+    m: 60_000,
+    h: 3_600_000,
+    d: 86_400_000,
+    w: 604_800_000,
+  };
+  const until = amount > 0 ? Date.now() + amount * multipliers[unit] : null;
+  return { until, reason: args.slice(1).join(" ").trim() };
 }
+
+function sendBanned(
+  socket: WebSocket | null,
+  fromId: string,
+  reason: string | null | undefined,
+  until: number | null = null,
+  bannedBy?: string,
+): void {
+  sendJson(socket, {
+    type: "game-data",
+    fromId,
+    data: {
+      type: "banned",
+      reason: reason?.trim() ?? "",
+      until,
+      bannedBy,
+    },
+  });
+}
+
 
 function savedSpawn(room: Room, accountId: string): unknown {
   const pos = room.positions?.get(accountId);
@@ -914,8 +949,7 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
           });
           return;
         }
-
-        if (/^\/ban(?:\s|$)/i.test(cleanText)) {
+                if (/^\/ban(?:\s|$)/i.test(cleanText)) {
           if (!peer.isAdmin) {
             sendJson(socket, {
               type: "game-data",
@@ -926,15 +960,50 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
           }
           const parts = cleanText.split(/\s+/);
           const targetName = parts[1]?.trim() ?? "";
-          const reason = parts.slice(2).join(" ").trim();
+          const { until, reason } = parseBanArgs(parts.slice(2));
           if (!targetName) {
             sendJson(socket, {
               type: "game-data",
               fromId: room.host.id,
-              data: { type: "chat", text: "Nutzung: /ban <Spielername> [Begründung]", sender: "Server", timestamp: Date.now() },
+              data: { type: "chat", text: "Nutzung: /ban <Spielername> [Dauer z.B. 10m, 2h, 1d] [Begründung]", sender: "Server", timestamp: Date.now() },
             });
             return;
           }
+          if (targetName.toLocaleLowerCase("de") === "tipecraft") {
+            sendJson(socket, {
+              type: "game-data",
+              fromId: room.host.id,
+              data: { type: "chat", text: "Der Administrator-Account TipeCraft kann nicht gebannt werden.", sender: "Server", timestamp: Date.now() },
+            });
+            return;
+          }
+          await addServerBan(targetName, reason);
+          const target = [...room.peers.values()].find((candidate) => candidate.username.toLocaleLowerCase("de") === targetName.toLocaleLowerCase("de"));
+          if (target?.socket) {
+            sendBanned(target.socket, room.host.id, reason, until, peer.username);
+            sendJson(target.socket, {
+              type: "game-data",
+              fromId: room.host.id,
+              data: {
+                type: "chat",
+                text: reason ? `Du wurdest vom 24/7-Server gebannt: ${reason}` : "Du wurdest vom 24/7-Server gebannt.",
+                sender: "Server",
+                timestamp: Date.now(),
+              },
+            });
+            target.socket.close(1008, reason || "Vom 24/7-Server gebannt");
+          }
+          const durationLabel = until ? `für ${parts[2]}` : "dauerhaft";
+          sendJson(socket, {
+            type: "game-data",
+            fromId: room.host.id,
+            data: { type: "chat", text: `✓ ${targetName} wurde ${durationLabel} vom 24/7-Server gebannt.`, sender: "Server", timestamp: Date.now() },
+          });
+          return;
+        }
+
+
+        
           if (targetName.toLocaleLowerCase("de") === "tipecraft") {
             sendJson(socket, {
               type: "game-data",
