@@ -2,10 +2,12 @@ import { useEffect, useState } from 'react';
 import { Btn, MENU_FONT, MenuStyles, Panel } from './MenuUI';
 
 export interface ActiveBanInfo {
+  username?: string;
   reason: string;
   until: number | null; // Unix-Timestamp in ms oder null für permanent
   bannedBy?: string;
 }
+
 
 export const BAN_STORAGE_KEY = 'tipecraft_active_ban';
 
