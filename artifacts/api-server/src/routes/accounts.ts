@@ -106,7 +106,7 @@ function isValidInventoryStack(value: unknown): boolean {
   if (value === null) return true;
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const stack = value as Record<string, unknown>;
-  return Number.isInteger(stack.type) && Number(stack.type) > 0 && Number(stack.type) <= 277 &&
+  return Number.isInteger(stack.type) && Number(stack.type) > 0 && Number(stack.type) <= 291 &&
     Number.isInteger(stack.count) && Number(stack.count) > 0 && Number(stack.count) <= 64;
 }
 
