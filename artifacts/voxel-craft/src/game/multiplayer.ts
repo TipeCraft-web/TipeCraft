@@ -204,7 +204,11 @@ function isGameMessage(value: unknown): value is MultiplayerGameMessage {
     return [value.x, value.y, value.z].every(Number.isInteger) && Array.isArray(value.slots) && value.slots.length === 27;
   }
   if (value.type === 'chest-denied') return typeof value.reason === 'string';
-  if (value.type === 'banned') return typeof value.reason === 'string';
+    if (value.type === 'banned') {
+    return typeof value.reason === 'string' &&
+      (value.until === undefined || value.until === null || typeof value.until === 'number') &&
+      (value.bannedBy === undefined || typeof value.bannedBy === 'string');
+  }
   if (value.type === 'player-kill') return typeof value.targetPlayerId === 'string';
   if (value.type === 'position-correct') return [value.x, value.y, value.z].every(Number.isFinite);
   if (value.type === 'block-change') return isBlockChange(value);
