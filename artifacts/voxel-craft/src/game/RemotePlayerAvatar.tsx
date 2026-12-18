@@ -9,6 +9,7 @@ export interface RemotePlayerSnapshot {
   playerId: string;
   username: string;
   isAdmin: boolean;
+  isVip?: boolean;
   x: number;
   y: number;
   z: number;
@@ -46,7 +47,8 @@ export default function RemotePlayerAvatar({ player }: { player: RemotePlayerSna
   const lowerName = player.username.toLocaleLowerCase('en');
   const isAdmin = player.isAdmin || lowerName === 'tipecraft';
   const isTonizeit = lowerName === 'tonizeit';
-  const isSpecial = isAdmin || isTonizeit;
+  const isVip = Boolean(player.isVip);
+  const isSpecial = isAdmin || isTonizeit || isVip;
 
   target.current.set(player.x, player.y, player.z);
   targetYaw.current = player.yaw;
@@ -103,6 +105,13 @@ export default function RemotePlayerAvatar({ player }: { player: RemotePlayerSna
               <span style={{ color: '#3399FF' }}>♚ </span>
               <span style={{ color: '#3399FF' }}>{player.username}</span>
               <span style={{ color: '#3399FF' }}> ♚ </span>
+              <span style={{ color: '#FFD700' }}>VIP</span>
+            </>
+          ) : isVip ? (
+            <>
+              <span style={{ color: '#FFD700' }}>♚ </span>
+              <span style={{ color: '#00AA00' }}>{player.username}</span>
+              <span style={{ color: '#FFD700' }}> ♚ </span>
               <span style={{ color: '#FFD700' }}>VIP</span>
             </>
           ) : (
