@@ -16,6 +16,7 @@ interface Message {
   isAdmin?: boolean;
   isVip?: boolean;
   isWhisper?: boolean;
+  isSystemNotice?: boolean;
 }
 
 interface Props {
@@ -70,6 +71,19 @@ export default function Chat({
   const [input,    setInput]    = useState('');
   const [playersOpen, setPlayersOpen] = useState(false);
 
+  const playersRef = useRef(players);
+  playersRef.current = players;
+
+  const knownRolesRef = useRef<Map<string, { isAdmin: boolean; isVip: boolean }>>(new Map());
+  useEffect(() => {
+    for (const p of players) {
+      knownRolesRef.current.set(p.username.toLocaleLowerCase('en'), {
+        isAdmin: Boolean(p.isAdmin),
+        isVip: Boolean(p.isVip),
+      });
+    }
+  }, [players]);
+
   // Gemutete Spieler (kleingeschrieben im Set gespeichert)
   const [mutedPlayers, setMutedPlayers] = useState<Set<string>>(() => {
     try {
@@ -116,6 +130,7 @@ export default function Chat({
     color: string,
     isWhisper = false,
     vip = false,
+    isSystemNotice = false,
   ) => {
     setMessages(prev => [...prev.slice(-49), {
       text: '',
@@ -127,6 +142,7 @@ export default function Chat({
       isAdmin: admin || sender.toLocaleLowerCase('en') === 'tipecraft',
       isWhisper,
       isVip: vip,
+      isSystemNotice,
     }]);
   }, []);
 
@@ -135,6 +151,33 @@ export default function Chat({
       const msg = (e as CustomEvent<MultiplayerGameMessage>).detail;
       if (msg.type === 'chat') {
         if (msg.systemMessage) {
+          const rawText = msg.text.trim();
+          const joinLeaveMatch = rawText.match(/^(.+?)\s+(hat das Spiel betreten|hat das Spiel verlassen|ist dem Spiel beigetreten|hat die Welt betreten|hat die Welt verlassen|joined the game|left the game)[.!]?$/i);
+          if (joinLeaveMatch) {
+            const targetName = joinLeaveMatch[1].trim();
+            const restText = rawText.slice(joinLeaveMatch[1].length);
+            const lowerTarget = targetName.toLocaleLowerCase('en');
+            const onlineMatch = playersRef.current.find(p => p.username.toLocaleLowerCase('en') === lowerTarget);
+            const cachedRole = knownRolesRef.current.get(lowerTarget);
+
+            const resolvedAdmin = Boolean(
+              msg.isAdmin ||
+              onlineMatch?.isAdmin ||
+              cachedRole?.isAdmin ||
+              lowerTarget === 'tipecraft'
+            );
+            const resolvedVip = Boolean(
+              msg.isVip ||
+              onlineMatch?.isVip ||
+              cachedRole?.isVip
+            );
+
+            if (resolvedAdmin || resolvedVip || lowerTarget === 'tonizeit') {
+              knownRolesRef.current.set(lowerTarget, { isAdmin: resolvedAdmin, isVip: resolvedVip });
+              addPlayerMessage(targetName, restText, resolvedAdmin, '#FFFF55', false, resolvedVip, true);
+              return;
+            }
+          }
           addMsg(msg.text, '#FFFF55');
           return;
         }
@@ -510,20 +553,34 @@ export default function Chat({
                       <span style={{ color: '#FFAA00' }}>♚ </span>
                       <span style={{ color: '#00AA00' }}>{m.chatSender}</span>
                       <span style={{ color: '#FFAA00' }}> ♚ ADMIN</span>
-                      <span style={{ color: '#fff' }}>{m.isWhisper ? ' flüstert dir zu: ' : ': '}</span>
+                      {!m.isSystemNotice && (
+                        <span style={{ color: '#fff' }}>{m.isWhisper ? ' flüstert dir zu: ' : ': '}</span>
+                      )}
                     </>
-                  ) : m.isVip || isTonizeit ? (
+                  ) : isTonizeit ? (
                     <>
                       <span style={{ color: '#3399FF' }}>♚ </span>
                       <span style={{ color: '#3399FF', fontWeight: 'bold' }}>{m.chatSender}</span>
                       <span style={{ color: '#3399FF' }}> ♚ </span>
                       <span style={{ color: '#FFD700', fontWeight: 'bold' }}>VIP</span>
-                      <span style={{ color: '#fff' }}>{m.isWhisper ? ' flüstert dir zu: ' : ': '}</span>
+                      {!m.isSystemNotice && (
+                        <span style={{ color: '#fff' }}>{m.isWhisper ? ' flüstert dir zu: ' : ': '}</span>
+                      )}
+                    </>
+                  ) : m.isVip ? (
+                    <>
+                      <span style={{ color: '#FFD700' }}>♚ </span>
+                      <span style={{ color: '#00AA00', fontWeight: 'bold' }}>{m.chatSender}</span>
+                      <span style={{ color: '#FFD700' }}> ♚ </span>
+                      <span style={{ color: '#FFD700', fontWeight: 'bold' }}>VIP</span>
+                      {!m.isSystemNotice && (
+                        <span style={{ color: '#fff' }}>{m.isWhisper ? ' flüstert dir zu: ' : ': '}</span>
+                      )}
                     </>
                   ) : (
                     <span>{m.isWhisper ? `[${m.chatSender} flüstert dir zu]: ` : `[${m.chatSender}] `}</span>
                   )}
-                  <span style={{ color: isSpecialSender ? '#fff' : m.color }}>{m.chatText}</span>
+                  <span style={{ color: m.isSystemNotice ? m.color : (isSpecialSender ? '#fff' : m.color) }}>{m.chatText}</span>
                 </>
               ) : m.text}
             </div>
@@ -596,6 +653,7 @@ export default function Chat({
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 {players.map(player => {
                   const isPlayerTonizeit = player.username.toLocaleLowerCase('en') === 'tonizeit';
+                  const isPlayerVip = Boolean(player.isVip);
                   return (
                     <div
                       key={player.peerId}
@@ -606,16 +664,21 @@ export default function Chat({
                       }}
                     >
                       <div style={{ overflowWrap: 'anywhere', fontSize: 14 }}>
-                        <span style={{ color: isPlayerTonizeit ? '#3399FF' : undefined }}>
+                        <span style={{ color: isPlayerTonizeit ? '#3399FF' : isPlayerVip ? '#00AA00' : undefined }}>
                           {player.username}
                         </span>
                         {player.isAdmin && <span style={{ color: '#ffd166', marginLeft: 8 }}>[Admin]</span>}
-                        {(isPlayerTonizeit || player.isVip) && (
+                        {isPlayerTonizeit ? (
                           <span style={{ marginLeft: 8 }}>
                             <span style={{ color: '#3399FF' }}>♚ </span>
                             <span style={{ color: '#FFD700' }}>VIP</span>
                           </span>
-                        )}
+                        ) : isPlayerVip ? (
+                          <span style={{ marginLeft: 8 }}>
+                            <span style={{ color: '#FFD700' }}>♚ </span>
+                            <span style={{ color: '#FFD700' }}>VIP</span>
+                          </span>
+                        ) : null}
                         {player.isHost && <span style={{ color: '#86d86d', marginLeft: 8 }}>[Host]</span>}
                         {mutedPlayers.has(player.username.toLowerCase()) && (
                           <span style={{ color: '#ff6666', marginLeft: 8 }}>[Gemutet]</span>
