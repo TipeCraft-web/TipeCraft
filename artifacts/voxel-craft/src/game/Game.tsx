@@ -1,5 +1,5 @@
 
-import { useState, useRef, useEffect, useCallback } from 'react';
+import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { Canvas, useThree } from '@react-three/fiber';
 import { KeyboardControls } from '@react-three/drei';
 import * as THREE from 'three';
@@ -7,7 +7,7 @@ import { BlockType, HOTBAR_CREATIVE, isPlaceableBlock } from './blocks';
 import { getStructureChestAt, worldManager, CHUNK_SIZE, WORLD_MIN_Y, WORLD_MAX_Y, type WorldChunkSnapshot, type WorldType } from './worldGen';
 import World, { type BreakingState } from './World';
 import WorldBorderVisual from './WorldBorder';
-import Player from './Player';
+import Player, { type ServerBlockApi } from './Player';
 import MobEngine, { applyMobSnapshot, createMobSnapshot } from './MobEngine';
 import ArrowProjectile, { type ArrowShot } from './ArrowProjectiles';
 import HUD, { Coordinates } from './HUD';
@@ -52,6 +52,9 @@ import { HUD_PILL_STYLE } from './hudStyle';
 import DeathScreen from './DeathScreen';
 import PrimedTntLayer from './PrimedTnt';
 import { rollLoot } from './lootTables';
+import { createLocalSession, type LocalSession } from './server/localSession';
+import type { PlayerSnapshot, WorldStateSnapshot } from './server/GameServer';
+import type { RemoteWindow, ServerMessage } from './core/protocol';
 import { playBlockBreakSound } from './blockSounds';
 import { igniteLocal, resetTnt, showPrimed } from './tnt';
 import { explosionDamage } from './explosion';
@@ -246,20 +249,20 @@ export default function Game() {
 
   useEffect(() => {
     const onDebugToggle = (event: KeyboardEvent) => {
-      if ((event.code !== 'F3' && event.code !== 'Keyz') || event.repeat || !started || dead) return;
+      if (event.code !== 'F3' || event.repeat || !started || dead) return;
       const activeElement = document.activeElement;
       const isTyping = activeElement instanceof HTMLElement && (
         activeElement.isContentEditable ||
         ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeElement.tagName)
       );
-      if (isTyping || (event.code === 'KeyD' && chatOpen)) return;
+      if (isTyping) return;
       event.preventDefault();
       event.stopPropagation();
       updateSettings({ showStats: !getSettings().showStats });
     };
     window.addEventListener('keydown', onDebugToggle, true);
     return () => window.removeEventListener('keydown', onDebugToggle, true);
-  }, [started, dead, chatOpen]);
+  }, [started, dead]);
 
   useEffect(() => {
     const storedToken = window.localStorage.getItem(ACCOUNT_TOKEN_STORAGE_KEY);
@@ -345,6 +348,121 @@ export default function Game() {
   multiplayerRoleRef.current = multiplayerRole;
   remotePlayersRef.current = remotePlayers;
   uiStateRef.current = uiState;
+
+  // ── Lokaler GameServer (Einzelspieler) ─────────────────────────────────
+  // Der Server entscheidet über Blöcke, Inventar, Crafting, Ofen, Truhen und Drops.
+  // Dieser Client sendet nur Absichten und zeigt den Zustand an, den der Server meldet.
+  const localSessionRef = useRef<LocalSession | null>(null);
+  const [serverReady, setServerReady] = useState(false);
+  const [serverWindow, setServerWindow] = useState<RemoteWindow | null>(null);
+  const serverSelectedRef = useRef(-1);
+  const pendingPickupRef = useRef(new Map<number, number>());
+  /** Ist der lokale Server für diese Sitzung zuständig? (Mehrspieler läuft bis Schritt 4 noch über den alten Weg) */
+  const serverActive = useCallback(() => localSessionRef.current !== null && !multiplayerRoleRef.current, []);
+
+  const pushServerState = useCallback((
+    mode: 'CREATIVE' | 'SURVIVAL', slots: InventorySlot[], armor: readonly InventorySlot[],
+    offhand: InventorySlot, selected: number, world?: WorldStateSnapshot,
+  ) => {
+    const session = localSessionRef.current;
+    if (!session) return;
+    const snapshot: PlayerSnapshot = { mode, inventory: slots, armor: [...armor], offhand, selected };
+    session.server.resetPlayer(session.playerId, snapshot, world);
+  }, []);
+
+  useEffect(() => {
+    const session = createLocalSession(uiStateRef.current.mode);
+    localSessionRef.current = session;
+    const off = session.client.subscribe((message: ServerMessage) => {
+      switch (message.t) {
+        case 'inventory': {
+          countsRef.current = countInventory(message.slots);
+          const next: UIState = {
+            ...uiStateRef.current,
+            inventorySlots: message.slots,
+            armorSlots: message.armor as unknown as ArmorSlots,
+            offhandSlot: message.offhand,
+            counts: { ...countsRef.current },
+            hotbar: message.slots.slice(0, 9).map(stack => stack?.type ?? BlockType.AIR),
+          };
+          uiStateRef.current = next;
+          setUiState(next);
+          break;
+        }
+        case 'block':
+          worldManager.setBlock(message.x, message.y, message.z, message.blockType as BlockType);
+          break;
+        case 'drop-spawn':
+          setDrops(prev => prev.some(item => item.id === message.drop.id) ? prev : [...prev, {
+            id: message.drop.id,
+            type: message.drop.type as BlockType,
+            count: message.drop.count,
+            position: { x: message.drop.x, y: message.drop.y, z: message.drop.z },
+            velocity: message.drop.vx === undefined ? undefined : [message.drop.vx, message.drop.vy ?? 0, message.drop.vz ?? 0],
+            pickupDelay: message.drop.delay,
+          }]);
+          break;
+        case 'drop-remove':
+          pendingPickupRef.current.delete(message.id);
+          setDrops(prev => prev.filter(item => item.id !== message.id));
+          break;
+        case 'drop-count':
+          setDrops(prev => prev.map(item => item.id === message.id ? { ...item, count: message.count } : item));
+          break;
+        case 'window-open': {
+          const win = session.client.window;
+          if (!win) break;
+          document.exitPointerLock?.();
+          setServerWindow(win);
+          const pos = win.pos ? { x: win.pos.x, y: win.pos.y, z: win.pos.z } : null;
+          setInventoryOpen(win.kind === 'inventory');
+          setOpenChest(win.kind === 'chest' ? pos : null);
+          setOpenCraftingTable(win.kind === 'crafting' ? pos : null);
+          setOpenFurnace(win.kind === 'furnace' ? pos : null);
+          break;
+        }
+        case 'window-close':
+          setServerWindow(null);
+          setInventoryOpen(false);
+          setOpenChest(null);
+          setOpenCraftingTable(null);
+          setOpenFurnace(null);
+          break;
+        case 'notice':
+          window.dispatchEvent(new CustomEvent('tipecraft-chat', { detail: { type: 'chat', text: message.text, systemMessage: true } }));
+          break;
+        default: break;
+      }
+    });
+    const ui = uiStateRef.current;
+    pushServerState(ui.mode, ui.inventorySlots, ui.armorSlots, ui.offhandSlot, ui.selectedSlot);
+    setServerReady(true);
+    return () => {
+      off();
+      session.dispose();
+      localSessionRef.current = null;
+      setServerReady(false);
+    };
+  }, [pushServerState]);
+
+  // Alle Fenster zu → Server-Fenster schließen (Cursor und Crafting-Gitter gehen zurück ins Inventar)
+  useEffect(() => {
+    if (inventoryOpen || openChest || openCraftingTable || openFurnace) return;
+    const client = localSessionRef.current?.client;
+    if (client?.window) client.closeWindow();
+    setServerWindow(null);
+  }, [inventoryOpen, openChest, openCraftingTable, openFurnace]);
+
+  const serverApi = useMemo<ServerBlockApi | null>(() => {
+    const client = localSessionRef.current?.client;
+    if (!serverReady || multiplayerRole || !client) return null;
+    return {
+      breakStart: p => client.breakStart(p),
+      breakFinish: p => client.breakFinish(p),
+      breakInstant: p => client.breakInstant(p),
+      place: (hit, normal) => client.place(hit, normal),
+    };
+  }, [serverReady, multiplayerRole]);
   sessionSettingsRef.current = {
     mode: uiState.mode,
     modeLocked: survivalRulesLocked,
@@ -905,6 +1023,7 @@ export default function Game() {
   const buildGameState = useCallback((): WorldArchiveGameState => {
     const ui = uiStateRef.current;
     const session = sessionSettingsRef.current;
+    const serverWorld = multiplayerRoleRef.current ? null : localSessionRef.current?.server.exportWorldState() ?? null;
     return {
       mode: ui.mode,
       modeLocked: session.modeLocked,
@@ -921,8 +1040,8 @@ export default function Game() {
       viewDistance: session.viewDistance,
       fogEnabled: session.fogEnabled,
       worldBorderEnabled: session.worldBorderEnabled,
-      chests: [...chestsRef.current.entries()].map(([key, contents]) => [key, contents.map(s => (s ? { type: s.type, count: s.count } : null))]),
-      furnaces: [...furnacesRef.current.entries()].map(([key, contents]) => [key, { ...contents }]),
+      chests: (serverWorld?.chests ?? [...chestsRef.current.entries()]).map(([key, contents]) => [key, contents.map(s => (s ? { type: s.type, count: s.count } : null))]),
+      furnaces: (serverWorld?.furnaces ?? [...furnacesRef.current.entries()]).map(([key, contents]) => [key, { ...contents }]),
     };
   }, []);
 
@@ -1006,12 +1125,18 @@ export default function Game() {
 
   const handleInventoryToggle = useCallback(() => {
     const opening = !inventoryOpen;
+    if (opening && serverActive()) {
+      // Der Server öffnet das Fenster und meldet es mit 'window-open'
+      document.exitPointerLock?.();
+      localSessionRef.current?.client.openInventory();
+      return;
+    }
     if (opening) document.exitPointerLock?.();
     else if (!supportsTouchControls && started && !gamePaused) {
       document.querySelector<HTMLCanvasElement>('.game-shell canvas')?.requestPointerLock?.();
     }
     setInventoryOpen(opening);
-  }, [inventoryOpen, supportsTouchControls, started, gamePaused]);
+  }, [inventoryOpen, supportsTouchControls, started, gamePaused, serverActive]);
 
   const handleInventoryClose = useCallback(() => {
     if (!inventoryOpen) return;
@@ -1119,6 +1244,14 @@ export default function Game() {
     held: number;
   }) => {
     playerPosRef.current.copy(s.pos);
+    const serverClient = serverActive() ? localSessionRef.current!.client : null;
+    if (serverClient) {
+      serverClient.sendPose(s.pos.x, s.pos.y, s.pos.z, s.yaw, s.pitch);
+      if (serverSelectedRef.current !== s.selectedSlot) {
+        serverSelectedRef.current = s.selectedSlot;
+        serverClient.selectSlot(s.selectedSlot);
+      }
+    }
     // Block-Änderungen auch auf neu nachgeladene Chunks beim Herumlaufen anwenden
     applyPendingBlockHistory();
     const session = multiplayerSessionRef.current;
@@ -1156,7 +1289,7 @@ export default function Game() {
           : prev.inventorySlots,
       };
     });
-  }, [applyPendingBlockHistory]);
+  }, [applyPendingBlockHistory, serverActive]);
 
   const handleWorldBlockChange = useCallback((x: number, y: number, z: number, blockType: BlockType) => {
     // Selbst platzierte Truhen sind leer, abgebaute verlieren ihren Eintrag
@@ -1181,6 +1314,11 @@ export default function Game() {
   const handleConsumeFood = useCallback((type: BlockType): boolean => {
     const remaining = countsRef.current[type] ?? 0;
     if (remaining <= 0) return false;
+    if (serverActive()) {
+      // Der Server zieht das Item ab und meldet das neue Inventar
+      localSessionRef.current!.client.consume(type);
+      return true;
+    }
     countsRef.current = { ...countsRef.current, [type]: remaining - 1 };
     setUiState(previous => {
       const hotbar = [...previous.hotbar];
@@ -1192,7 +1330,7 @@ export default function Game() {
       return updateInventoryState({ ...previous, hotbar }, { ...countsRef.current });
     });
     return true;
-  }, []);
+  }, [serverActive]);
 
   const handlePlayerAttackRequest = useCallback((targetPlayerId: string, damage = 4, ranged = false) => {
     const session = multiplayerSessionRef.current;
@@ -1210,6 +1348,7 @@ export default function Game() {
     if (survivalRulesLocked) return;
     const inventory = initialInventory(m);
     countsRef.current = inventory.counts;
+    pushServerState(m, inventory.slots, createEmptyArmor(), null, uiStateRef.current.selectedSlot);
     setDrops([]);
     setUiState(prev => ({
       ...prev, mode: m,
@@ -1219,7 +1358,7 @@ export default function Game() {
       armorSlots: createEmptyArmor(),
       offhandSlot: null,
     }));
-  }, [survivalRulesLocked]);
+  }, [survivalRulesLocked, pushServerState]);
 
   const handleWorldLoadProgress = useCallback((loadedChunks: number, totalChunks: number) => {
     if (awaitingHostWorldRef.current) return;
@@ -1253,6 +1392,7 @@ export default function Game() {
     pendingKnockbackRef.current.set(0, 0, 0);
     chestsRef.current.clear();
     furnacesRef.current.clear();
+    pushServerState(mode, inventory.slots, createEmptyArmor(), null, 0, { chests: [], furnaces: [] });
     nextDropIdRef.current = 1;
     setDrops([]);
     setDead(false);
@@ -1274,7 +1414,7 @@ export default function Game() {
       armorSlots: createEmptyArmor(),
       offhandSlot: null,
     }));
-  }, []);
+  }, [pushServerState]);
 
   const enterLoadedWorld = useCallback((
     worldType: WorldType,
@@ -1303,6 +1443,16 @@ export default function Game() {
       }),
     ]));
     furnacesRef.current = new Map(game.furnaces.map(([key, contents]) => [key, { ...contents }]));
+    pushServerState(
+      game.mode,
+      game.inventorySlots
+        ? game.inventorySlots.map(stack => stack ? { ...stack } : null)
+        : createInventoryFromLegacy(game.hotbar, game.counts, game.mode),
+      game.armorSlots ? game.armorSlots.map(stack => stack ? { ...stack } : null) : createEmptyArmor(),
+      game.offhandSlot ? { ...game.offhandSlot } : null,
+      game.selectedSlot,
+      { chests: [...chestsRef.current.entries()], furnaces: [...furnacesRef.current.entries()] },
+    );
     playerPosRef.current.set(game.position.x, game.position.y, game.position.z);
     tpRef.current = { ...game.position };
     playerChunkRef.current = {
@@ -1340,7 +1490,7 @@ export default function Game() {
     setStarted(false);
     setWorldLoading(true);
     setWorldRevision(revision => revision + 1);
-  }, []);
+  }, [pushServerState]);
 
   const startNewWorld = useCallback(async (options: CreateWorldOptions): Promise<void> => {
     await saveChainRef.current;
@@ -1572,10 +1722,15 @@ export default function Game() {
   }, []);
 
   const onMobDrop = useCallback((type: BlockType, position: THREE.Vector3, count: number) => {
+    if (serverActive()) {
+      // Mobs laufen noch im Client; der Server erzeugt die Beute-Items
+      localSessionRef.current!.client.mobLoot(type, count, position);
+      return;
+    }
     for (let index = 0; index < count; index++) {
       onBlockBreak(type, position.clone().add(new THREE.Vector3((index % 2) * 0.18, 0, Math.floor(index / 2) * 0.18)));
     }
-  }, [onBlockBreak]);
+  }, [onBlockBreak, serverActive]);
 
   const handleMobAttackRequest = useCallback((
     mobId: number,
@@ -1612,6 +1767,15 @@ export default function Game() {
   }, []);
 
   const onCollectDrop = useCallback((drop: DroppedItem): boolean => {
+    if (serverActive()) {
+      // Der Server prüft Abstand und Platz; das Item verschwindet erst auf seine Meldung
+      const now = performance.now();
+      if (now - (pendingPickupRef.current.get(drop.id) ?? 0) > 350) {
+        pendingPickupRef.current.set(drop.id, now);
+        localSessionRef.current!.client.pickup(drop.id);
+      }
+      return false;
+    }
     const previous = uiStateRef.current;
     const amount = drop.count ?? 1;
     const added = addItems(previous.inventorySlots, drop.type, amount);
@@ -1633,7 +1797,7 @@ export default function Game() {
     uiStateRef.current = next;
     setUiState(next);
     return added.remainder === 0;
-  }, []);
+  }, [serverActive]);
 
   const onExpireDrop = useCallback((drop: DroppedItem) => {
     setDrops(prev => prev.filter(item => item.id !== drop.id));
@@ -1646,6 +1810,10 @@ export default function Game() {
     origin: THREE.Vector3,
     direction: THREE.Vector3,
   ) => {
+    if (serverActive()) {
+      localSessionRef.current!.client.dropItem(slotIndex, whole, direction);
+      return;
+    }
     const previous = uiStateRef.current;
     const stack = previous.inventorySlots[slotIndex];
     if (!stack || previous.mode === undefined) return;
@@ -1675,6 +1843,11 @@ export default function Game() {
   }, []);
 
   const onBlockPlace = useCallback((type: BlockType) => {
+    if (serverActive()) {
+      // Blöcke zieht der Server beim Platzieren selbst ab; hier nur andere Verbrauchsitems (Pfeile)
+      localSessionRef.current!.client.consume(type);
+      return;
+    }
     const newCnt = Math.max(0, (countsRef.current[type] || 0) - 1);
     countsRef.current[type] = newCnt;
     setUiState(prev => {
@@ -1685,8 +1858,12 @@ export default function Game() {
   }, []);
 
   const handleSlotSelect = useCallback((i: number) => {
+    if (serverActive()) {
+      serverSelectedRef.current = i;
+      localSessionRef.current!.client.selectSlot(i);
+    }
     setUiState(prev => ({ ...prev, selectedSlot: i }));
-  }, []);
+  }, [serverActive]);
 
   const handleCraft = useCallback((result: BlockType, count: number, consume: { type: BlockType; count: number }[]) => {
     const previous = uiStateRef.current;
@@ -1735,6 +1912,10 @@ export default function Game() {
   }, []);
 
   const handleSwapHands = useCallback(() => {
+    if (serverActive()) {
+      localSessionRef.current!.client.swapHands();
+      return;
+    }
     setUiState(prev => {
       const slots = [...prev.inventorySlots];
       const mainHand = slots[prev.selectedSlot] ?? null;
@@ -1763,6 +1944,7 @@ export default function Game() {
 
   const handleChestOpen = useCallback((x: number, y: number, z: number) => {
     document.exitPointerLock?.();
+    if (serverActive()) { localSessionRef.current!.client.interact({ x, y, z }); return; }
     const session = multiplayerSessionRef.current;
     const onServer = session?.isServerDedicated() === true;
     if (onServer) {
@@ -1786,6 +1968,7 @@ export default function Game() {
 
   const handleCraftingTableOpen = useCallback((x: number, y: number, z: number) => {
     document.exitPointerLock?.();
+    if (serverActive()) { localSessionRef.current!.client.interact({ x, y, z }); return; }
     setOpenCraftingTable({ x, y, z });
     setInventoryOpen(false);
     setOpenChest(null);
@@ -1794,6 +1977,7 @@ export default function Game() {
 
   const handleFurnaceOpen = useCallback((x: number, y: number, z: number) => {
     document.exitPointerLock?.();
+    if (serverActive()) { localSessionRef.current!.client.interact({ x, y, z }); return; }
     const key = `${x},${y},${z}`;
     const stored = furnacesRef.current.get(key) ?? createFurnace();
     const { contents, leftovers } = migrateFurnace(stored);
@@ -2148,6 +2332,8 @@ export default function Game() {
       {/* ── Modals ───────────────────────────────────────────── */}
       {inventoryOpen && (
         <Inventory
+          key={serverWindow ? `w${serverWindow.id}` : 'local'}
+          remote={serverWindow?.kind === 'inventory' ? serverWindow : undefined}
           mode={mode}
           inventorySlots={uiState.inventorySlots}
           armorSlots={uiState.armorSlots}
@@ -2159,7 +2345,8 @@ export default function Game() {
       )}
       {openChest && chestContents && (
         <ChestUI
-          key={`${openChest.x},${openChest.y},${openChest.z}`}
+          key={`${openChest.x},${openChest.y},${openChest.z}${serverWindow ? `:w${serverWindow.id}` : ''}`}
+          remote={serverWindow?.kind === 'chest' ? serverWindow : undefined}
           contents={chestContents}
           inventorySlots={uiState.inventorySlots}
           onChange={handleChestChange}
@@ -2168,6 +2355,8 @@ export default function Game() {
       )}
       {openCraftingTable && (
         <CraftingTable
+          key={serverWindow ? `w${serverWindow.id}` : 'local'}
+          remote={serverWindow?.kind === 'crafting' ? serverWindow : undefined}
           mode={mode}
           inventorySlots={uiState.inventorySlots}
           onInventoryChange={handleCraftingTableChange}
@@ -2176,7 +2365,8 @@ export default function Game() {
       )}
       {openFurnace && (
         <FurnaceUI
-          key={`${openFurnace.x},${openFurnace.y},${openFurnace.z}`}
+          key={`${openFurnace.x},${openFurnace.y},${openFurnace.z}${serverWindow ? `:w${serverWindow.id}` : ''}`}
+          remote={serverWindow?.kind === 'furnace' ? serverWindow : undefined}
           inventorySlots={uiState.inventorySlots}
           contents={furnacesRef.current.get(`${openFurnace.x},${openFurnace.y},${openFurnace.z}`) ?? createFurnace()}
           onChange={handleFurnaceChange}
@@ -2292,6 +2482,7 @@ export default function Game() {
                 onBlockBreak={onBlockBreak}
                 onBlockPlace={onBlockPlace}
                 onWorldBlockChange={handleWorldBlockChange}
+                serverApi={serverApi}
                 onChestOpen={handleChestOpen}
                 onCraftingTableOpen={handleCraftingTableOpen}
                 onFurnaceOpen={handleFurnaceOpen}

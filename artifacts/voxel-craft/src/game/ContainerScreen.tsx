@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { BLOCK_NAMES } from './blocks';
 import {
-  clickSlot, distribute, gatherToCursor, insertStack, returnCursor, swapWithHotbar, INV_ALL,
+  insertStack, returnCursor, INV_ALL,
   type ContainerState, type Groups, type Rules,
 } from './containerEngine';
+import { applyAction } from './core/containerRules';
+import type { ContainerAction, FurnaceExtra, GameMode, RemoteWindow } from './core/protocol';
 import { useIconVersion } from './itemIcons';
 import { Backdrop, ItemView, Label, SlotBox, UI_FONT, panelStyle } from './uiKit';
 import type { InventorySlot } from './inventoryModel';
@@ -15,6 +17,10 @@ export interface ScreenApi {
   slot: (group: string, index: number, opts?: { big?: boolean; ghost?: ReactNode }) => ReactNode;
   /** beliebige Zustandsänderung (z. B. Rezeptbuch-Befüllung, Creative-Palette) */
   update: (fn: (state: ContainerState) => ContainerState) => void;
+  /** Aktion ausführen: lokal vorhersagen und (bei Server-Fenstern) an den Server schicken */
+  act: (action: ContainerAction) => void;
+  /** Ofen-Fortschritt vom Server (nur Server-Fenster) */
+  extra: FurnaceExtra | null;
   rightMode: boolean;
 }
 
@@ -22,8 +28,12 @@ interface ContainerScreenProps {
   title?: string;
   rules: Rules;
   initial: Groups;
-  /** nach jeder Nutzer-Aktion: neue Slot-Gruppen speichern */
-  onCommit: (groups: Groups) => void;
+  /** nach jeder Nutzer-Aktion: neue Slot-Gruppen speichern (nur ohne Server-Fenster) */
+  onCommit?: (groups: Groups) => void;
+  /** Fenster, das der Server verwaltet: Aktionen gehen als Absicht an den Server */
+  remote?: RemoteWindow;
+  mode?: GameMode;
+  gridSize?: number;
   onClose: () => void;
   /** periodische Simulation (Ofen) – gibt neue Gruppen zurück oder null */
   /** Gruppen (z. B. Crafting-Gitter), deren Inhalt beim Schließen ins Inventar zurückgelegt wird */
@@ -39,6 +49,7 @@ const isTouchDevice = () =>
 
 export default function ContainerScreen({
   title, rules, initial, onCommit, onClose, tick, onSimulate, returnOnClose, children,
+  remote, mode = 'SURVIVAL', gridSize = 2,
 }: ContainerScreenProps) {
   useIconVersion();
   const [state, setStateRaw] = useState<ContainerState>(() => ({
@@ -48,8 +59,10 @@ export default function ContainerScreen({
   const [rightMode, setRightMode] = useState(false);
   const rightModeRef = useRef(false);
   rightModeRef.current = rightMode;
-  const live = useRef({ onCommit, onSimulate, rules, returnOnClose });
-  live.current = { onCommit, onSimulate, rules, returnOnClose };
+  const live = useRef({ onCommit, onSimulate, rules, returnOnClose, mode, gridSize });
+  live.current = { onCommit, onSimulate, rules, returnOnClose, mode, gridSize };
+  const lastSeq = useRef(0);
+  const [extra, setExtra] = useState<FurnaceExtra | null>(remote?.initial.extra ?? null);
 
   const hover = useRef<{ group: string; index: number } | null>(null);
   const [hoverStack, setHoverStack] = useState<InventorySlot>(null);
@@ -62,16 +75,37 @@ export default function ContainerScreen({
   const setState = useCallback((next: ContainerState, commit: boolean) => {
     stateRef.current = next;
     setStateRaw(next);
-    if (commit) live.current.onCommit(next.groups);
+    if (commit) live.current.onCommit?.(next.groups);
   }, []);
 
+  const act = useCallback((action: ContainerAction) => {
+    const next = applyAction(stateRef.current, live.current.rules, action, {
+      mode: live.current.mode, gridSize: live.current.gridSize,
+    });
+    setState(next, !remote);
+    if (remote) lastSeq.current = remote.send(action);
+  }, [remote, setState]);
+
+  // Server-Fenster: maßgeblichen Zustand übernehmen, sobald alle eigenen Aktionen bestätigt sind
+  useEffect(() => {
+    if (!remote) return;
+    return remote.subscribe(update => {
+      if (update.ack < lastSeq.current) return;
+      const next = { groups: update.groups, cursor: update.cursor };
+      stateRef.current = next;
+      setStateRaw(next);
+      setExtra(update.extra ?? null);
+    });
+  }, [remote]);
+
   const update = useCallback((fn: (s: ContainerState) => ContainerState) => {
+    if (remote) return; // Server-Fenster: nur über act()
     setState(fn(stateRef.current), true);
-  }, [setState]);
+  }, [remote, setState]);
 
   // Ofen & Co.: Simulation
   useEffect(() => {
-    if (!tick) return;
+    if (!tick || remote) return;
     let last = performance.now();
     const id = window.setInterval(() => {
       const now = performance.now();
@@ -84,10 +118,11 @@ export default function ContainerScreen({
       }
     }, 100);
     return () => window.clearInterval(id);
-  }, [tick, setState]);
+  }, [tick, remote, setState]);
 
   // Beim Schließen: Cursor-Stack zurück ins Inventar
   useEffect(() => () => {
+    if (remote) return; // der Server legt Cursor und Gitter beim Schließen zurück
     const { rules: r, returnOnClose: back } = live.current;
     let result = returnCursor(stateRef.current, r, INV_ALL);
     for (const group of back ?? []) {
@@ -100,21 +135,20 @@ export default function ContainerScreen({
         result = { ...result, groups };
       }
     }
-    live.current.onCommit(r.recompute ? r.recompute(result.groups) : result.groups);
-  }, []);
+    live.current.onCommit?.(r.recompute ? r.recompute(result.groups) : result.groups);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const finishDrag = useCallback(() => {
     const d = drag.current;
     drag.current = null;
     if (!d) return;
-    const rulesNow = live.current.rules;
     if (d.keys.length <= 1) {
       const k = d.keys[0];
-      if (k) setState(clickSlot(stateRef.current, rulesNow, k.group, k.index, d.button, false), true);
+      if (k) act({ k: 'click', group: k.group, index: k.index, button: d.button, shift: false });
     } else {
-      setState(distribute(stateRef.current, rulesNow, d.keys, d.button), true);
+      act({ k: 'distribute', keys: d.keys, button: d.button });
     }
-  }, [setState]);
+  }, [act]);
 
   useEffect(() => {
     const move = (e: PointerEvent) => {
@@ -128,7 +162,7 @@ export default function ContainerScreen({
       const h = hover.current;
       if (digit && h) {
         e.preventDefault();
-        setState(swapWithHotbar(stateRef.current, live.current.rules, h.group, h.index, Number(digit[1]) - 1), true);
+        act({ k: 'swap', group: h.group, index: h.index, hotbar: Number(digit[1]) - 1 });
       }
     };
     window.addEventListener('pointermove', move);
@@ -139,7 +173,7 @@ export default function ContainerScreen({
       window.removeEventListener('pointerup', up);
       window.removeEventListener('keydown', key);
     };
-  }, [finishDrag, setState]);
+  }, [finishDrag, act]);
 
   const slot = (group: string, index: number, opts?: { big?: boolean; ghost?: ReactNode }) => {
     const stack = state.groups[group]?.[index] ?? null;
@@ -154,7 +188,7 @@ export default function ContainerScreen({
       // Doppelklick: alles Gleiche einsammeln
       if (button === 0 && current.cursor && lastClick.current.key === id && now - lastClick.current.time < 320 && !e.shiftKey) {
         lastClick.current = { key: '', time: 0 };
-        setState(gatherToCursor(current, live.current.rules), true);
+        act({ k: 'gather' });
         return;
       }
       lastClick.current = { key: id, time: now };
@@ -162,7 +196,7 @@ export default function ContainerScreen({
         drag.current = { button, keys: [{ group, index }] };
         return; // wird beim Loslassen ausgeführt (Klick oder Verteilen)
       }
-      setState(clickSlot(current, live.current.rules, group, index, button, e.shiftKey), true);
+      act({ k: 'click', group, index, button, shift: e.shiftKey });
     };
     const onEnter = () => {
       hover.current = { group, index };
@@ -214,7 +248,7 @@ export default function ContainerScreen({
       >✕</div>
       <section data-no-look="1" onClick={e => e.stopPropagation()} style={panelStyle}>
         {title && <Label>{title}</Label>}
-        {children({ groups: state.groups, cursor: state.cursor, slot, update, rightMode })}
+        {children({ groups: state.groups, cursor: state.cursor, slot, update, act, extra, rightMode })}
         {isTouchDevice() && (
           <div
             role="button"

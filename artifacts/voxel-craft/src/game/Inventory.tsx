@@ -1,13 +1,11 @@
 import { useMemo, useState } from 'react';
 import { BlockType, BLOCK_NAMES } from './blocks';
 import ContainerScreen, { type ScreenApi } from './ContainerScreen';
-import {
-  INV_ALL, INV_HOTBAR, INV_MAIN, insertStack, type Groups, type MoveTarget, type Rules,
-} from './containerEngine';
-import { RecipeBook, craftingParts, fillRecipe } from './craftingUi';
-import {
-  getArmorSlot, getMaxStackSize, type ArmorSlots, type InventorySlot,
-} from './inventoryModel';
+import type { Groups } from './containerEngine';
+import { rulesFor } from './core/containerRules';
+import type { RemoteWindow } from './core/protocol';
+import { RecipeBook } from './craftingUi';
+import { getMaxStackSize, type ArmorSlots, type InventorySlot } from './inventoryModel';
 import { SlotBox, Label, Row, blockSwatch, insetStyle, scrollAreaProps, UI_FONT } from './uiKit';
 
 export { blockSwatch } from './uiKit';
@@ -20,6 +18,8 @@ interface Props {
   offhandSlot: InventorySlot;
   onInventoryChange: (slots: InventorySlot[], armor: ArmorSlots, offhand: InventorySlot) => void;
   onClose: () => void;
+  /** Fenster, das der Server verwaltet (Mehrspieler-/Einzelspieler-Server) */
+  remote?: RemoteWindow;
   // Altlasten (werden nicht mehr benötigt)
   counts?: Record<number, number>;
   onAssign?: (slot: number, type: BlockType) => void;
@@ -55,33 +55,6 @@ const isWaterType = (t: number) =>
 const PALETTE: BlockType[] = Array.from({ length: BlockType.STRING }, (_, i) => i + 1)
   .filter(t => !isWaterType(t))
   .concat(BlockType.TALL_GRASS, BlockType.POPPY, BlockType.DANDELION, BlockType.TORCH, BlockType.STONE_SLAB) as BlockType[];
-
-const armorTarget = (stack: NonNullable<InventorySlot>, groups: Groups): MoveTarget[] | null => {
-  const slot = getArmorSlot(stack.type);
-  if (slot === null || groups.armor[slot]) return null;
-  return [{ group: 'armor', from: slot, to: slot + 1 }];
-};
-
-function buildRules(): Rules {
-  const craft = craftingParts();
-  return {
-    defs: {
-      ...craft.defs,
-      armor: { maxStack: 1, accepts: (t, i) => getArmorSlot(t) === i },
-      offhand: {},
-    },
-    recompute: craft.recompute,
-    onTake: craft.onTake,
-    quickMove: (group, index, stack, groups) => {
-      if (group === 'inv') {
-        const armor = armorTarget(stack, groups);
-        if (armor) return armor;
-        return index < 9 ? [INV_MAIN] : [INV_HOTBAR];
-      }
-      return INV_ALL;
-    },
-  };
-}
 
 function PlayerFigure() {
   return (
@@ -123,15 +96,7 @@ function CreativePalette({ api }: { api: ScreenApi }) {
   }, [cat, query]);
 
   const pick = (type: BlockType, button: 0 | 2, shift: boolean) => {
-    api.update(state => {
-      if (state.cursor) return { ...state, cursor: null }; // Item auf Palette = löschen
-      const full = { type, count: getMaxStackSize(type) };
-      if (shift) {
-        const inserted = insertStack(state.groups, rulesRef, INV_ALL, full);
-        return { ...state, groups: inserted.groups };
-      }
-      return { ...state, cursor: button === 2 ? { type, count: 1 } : full };
-    });
+    api.act({ k: 'creative', type, button, shift });
   };
 
   return (
@@ -173,13 +138,13 @@ function CreativePalette({ api }: { api: ScreenApi }) {
   );
 }
 
-const rulesRef: Rules = buildRules();
+const rulesRef = rulesFor('inventory');
 
 export default function Inventory({
-  mode, inventorySlots, armorSlots, offhandSlot, onInventoryChange, onClose,
+  mode, inventorySlots, armorSlots, offhandSlot, onInventoryChange, onClose, remote,
 }: Props) {
   const rules = rulesRef;
-  const initial: Groups = useMemo(() => ({
+  const initial: Groups = useMemo(() => remote ? remote.initial.groups : ({
     inv: [...inventorySlots],
     armor: [...armorSlots],
     offhand: [offhandSlot],
@@ -195,6 +160,9 @@ export default function Inventory({
     <ContainerScreen
       rules={rules}
       initial={initial}
+      remote={remote}
+      mode={mode}
+      gridSize={2}
       returnOnClose={['craft']}
       onClose={onClose}
       onCommit={groups => onInventoryChange(
@@ -207,7 +175,7 @@ export default function Inventory({
             <RecipeBook
               gridSize={2}
               inv={api.groups.inv}
-              onPick={recipe => api.update(state => fillRecipe(state, rules, recipe, 2))}
+              onPick={recipe => api.act({ k: 'fill', recipeId: recipe.id })}
             />
           )}
           <div>

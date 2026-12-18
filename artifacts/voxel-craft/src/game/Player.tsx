@@ -45,6 +45,13 @@ const BUBBLE_DRAIN_SEC   = 1.5;
 const BUBBLE_REFILL_SEC  = 0.2;
 const DROWN_TICK_SEC     = 1.0;
 
+export interface ServerBlockApi {
+  breakStart(p: { x: number; y: number; z: number }): void;
+  breakFinish(p: { x: number; y: number; z: number }): void;
+  breakInstant(p: { x: number; y: number; z: number }): void;
+  place(hit: { x: number; y: number; z: number }, normal: { x: number; y: number; z: number }): void;
+}
+
 interface PlayerProps {
   mode:           'CREATIVE' | 'SURVIVAL';
   healthValue: number;
@@ -82,6 +89,8 @@ interface PlayerProps {
   onCraftingTableOpen?: (x: number, y: number, z: number) => void;
   onFurnaceOpen?: (x: number, y: number, z: number) => void;
   onIgniteTnt?: (x: number, y: number, z: number) => void;
+  /** Wenn gesetzt, entscheidet der Server über Abbauen/Platzieren; der Client sendet nur Absichten. */
+  serverApi?: ServerBlockApi | null;
   worldBorderEnabled?: boolean;
   thirdPerson?: boolean;
   isDead?:         boolean;
@@ -276,6 +285,7 @@ export default function Player({
   offhandValue, armorPoints, chatOpen,     onSwapHands, armorSlots, authoritativeMobs, onMobAttackRequest, onFireArrow,
   breakingRef,
   canPlace, onBlockBreak, onBlockPlace, onWorldBlockChange, onChestOpen, onCraftingTableOpen, onFurnaceOpen, onIgniteTnt,
+  serverApi = null,
   worldBorderEnabled = true,
   thirdPerson = false,
   isDead = false, respawnTrigger = 0, tpRef, pendingMobDamageRef, pendingKnockbackRef,
@@ -1016,9 +1026,13 @@ if (foodUsed) {
               const blockType = worldManager.getBlock(hp.x, hp.y, hp.z);
               if (blockType !== BlockType.AIR) {
                 playBlockBreakSound(blockType);
-                worldManager.setBlock(hp.x, hp.y, hp.z, BlockType.AIR);
-                onWorldBlockChange?.(hp.x, hp.y, hp.z, BlockType.AIR);
-                removeDependents(hp.x, hp.y, hp.z, onWorldBlockChange);
+                if (serverApi) {
+                  serverApi.breakInstant({ x: hp.x, y: hp.y, z: hp.z });
+                } else {
+                  worldManager.setBlock(hp.x, hp.y, hp.z, BlockType.AIR);
+                  onWorldBlockChange?.(hp.x, hp.y, hp.z, BlockType.AIR);
+                  removeDependents(hp.x, hp.y, hp.z, onWorldBlockChange);
+                }
               }
               breakStart.current = now;
             }
@@ -1032,6 +1046,7 @@ if (foodUsed) {
               if (breakPos.current === null) {
                 breakPos.current = hp.clone();
                 breakStart.current = now;
+                serverApi?.breakStart({ x: hp.x, y: hp.y, z: hp.z });
               }
 
               const target = breakPos.current;
@@ -1054,11 +1069,16 @@ if (foodUsed) {
 
               if (elapsed >= breakDuration && target && blockType !== BlockType.AIR) {
                 playBlockBreakSound(blockType);
-                worldManager.setBlock(target.x, target.y, target.z, BlockType.AIR);
-                onWorldBlockChange?.(target.x, target.y, target.z, BlockType.AIR);
-                removeDependents(target.x, target.y, target.z, onWorldBlockChange);
-                if (canHarvestBlockWithTool(blockType, heldItem)) {
-                  onBlockBreak(getBlockDrop(blockType), new THREE.Vector3(target.x + 0.5, target.y + 0.5, target.z + 0.5));
+                if (serverApi) {
+                  // Der Server prüft Zeit, Reichweite und Werkzeug, entfernt den Block und erzeugt den Drop
+                  serverApi.breakFinish({ x: target.x, y: target.y, z: target.z });
+                } else {
+                  worldManager.setBlock(target.x, target.y, target.z, BlockType.AIR);
+                  onWorldBlockChange?.(target.x, target.y, target.z, BlockType.AIR);
+                  removeDependents(target.x, target.y, target.z, onWorldBlockChange);
+                  if (canHarvestBlockWithTool(blockType, heldItem)) {
+                    onBlockBreak(getBlockDrop(blockType), new THREE.Vector3(target.x + 0.5, target.y + 0.5, target.z + 0.5));
+                  }
                 }
                 breakPos.current = null; breakStart.current = 0;
                 breakingRef.current.active = false;
@@ -1097,7 +1117,15 @@ if (foodUsed) {
           } else if (ray.prevPos && now - lastPlace.current > 250) {
             const pp  = ray.prevPos;
             const blk = hotbar.current[slot.current];
-            if (isPlaceableBlock(blk)) {
+            if (serverApi && ray.normal && isPlaceableBlock(blk)) {
+              serverApi.place(
+                { x: ray.hitPos.x, y: ray.hitPos.y, z: ray.hitPos.z },
+                { x: ray.normal.x, y: ray.normal.y, z: ray.normal.z },
+              );
+              lastPlace.current = now;
+              { swingStartRef.current = performance.now(); swingCountRef.current++; }
+              lastSwingAtRef.current = swingStartRef.current;
+            } else if (isPlaceableBlock(blk)) {
               const placed = ray.normal
                 ? resolvePlacement(blk, pp.x, pp.y, pp.z, ray.normal, (a, b, c) => worldManager.getBlock(a, b, c))
                 : null;

@@ -1,7 +1,9 @@
 import { useMemo } from 'react';
 import ContainerScreen from './ContainerScreen';
-import { INV_HOTBAR, INV_MAIN, type Groups, type Rules } from './containerEngine';
-import { getMaxStackSize, type InventorySlot } from './inventoryModel';
+import type { Groups } from './containerEngine';
+import { rulesFor } from './core/containerRules';
+import type { RemoteWindow } from './core/protocol';
+import type { InventorySlot } from './inventoryModel';
 import { Label, Row } from './uiKit';
 
 export const CHEST_COLUMNS = 9;
@@ -11,38 +13,23 @@ interface Props {
   inventorySlots: InventorySlot[];
   onChange: (contents: InventorySlot[], inventorySlots: InventorySlot[]) => void;
   onClose: () => void;
+  remote?: RemoteWindow;
 }
 
-const rules: Rules = {
-  defs: { chest: {} },
-  quickMove: (group, index) =>
-    group === 'inv' ? [{ group: 'chest' }] : [INV_HOTBAR, INV_MAIN].reverse(),
-};
+const rules = rulesFor('chest');
 
-/** Gleiche Items zusammenfassen und nach Typ sortieren. */
-function sortSlots(slots: InventorySlot[]): InventorySlot[] {
-  const totals = new Map<number, number>();
-  for (const s of slots) if (s) totals.set(s.type, (totals.get(s.type) ?? 0) + s.count);
-  const out: InventorySlot[] = [];
-  for (const type of [...totals.keys()].sort((a, b) => a - b)) {
-    let left = totals.get(type)!;
-    const max = getMaxStackSize(type);
-    while (left > 0) { const n = Math.min(max, left); out.push({ type, count: n }); left -= n; }
-  }
-  while (out.length < slots.length) out.push(null);
-  return out;
-}
-
-export default function ChestUI({ contents, inventorySlots, onChange, onClose }: Props) {
-  const initial: Groups = useMemo(() => ({
+export default function ChestUI({ contents, inventorySlots, onChange, onClose, remote }: Props) {
+  const initial: Groups = useMemo(() => remote ? remote.initial.groups : ({
     chest: [...contents], inv: [...inventorySlots],
   }), []); // eslint-disable-line react-hooks/exhaustive-deps
-  const rows = Math.ceil(contents.length / CHEST_COLUMNS);
+  const chestSize = initial.chest?.length ?? contents.length;
+  const rows = Math.ceil(chestSize / CHEST_COLUMNS);
 
   return (
     <ContainerScreen
       rules={rules}
       initial={initial}
+      remote={remote}
       onClose={onClose}
       onCommit={groups => onChange(groups.chest, groups.inv)}
     >
@@ -55,7 +42,7 @@ export default function ChestUI({ contents, inventorySlots, onChange, onClose }:
               data-touch-btn="1"
               onPointerDown={e => {
                 e.preventDefault(); e.stopPropagation();
-                api.update(state => ({ ...state, groups: { ...state.groups, chest: sortSlots(state.groups.chest) } }));
+                api.act({ k: 'sort' });
               }}
               style={{
                 padding: '2px 8px', fontSize: 11, fontWeight: 700, background: '#8b8b8b',
@@ -66,7 +53,7 @@ export default function ChestUI({ contents, inventorySlots, onChange, onClose }:
           {Array.from({ length: rows }, (_, r) => (
             <Row key={r}>
               {Array.from({ length: CHEST_COLUMNS }, (_, c) => r * CHEST_COLUMNS + c)
-                .filter(i => i < contents.length)
+                .filter(i => i < chestSize)
                 .map(i => api.slot('chest', i))}
             </Row>
           ))}

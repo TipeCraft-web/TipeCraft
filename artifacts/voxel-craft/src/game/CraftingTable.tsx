@@ -1,7 +1,9 @@
 import { useMemo, useState } from 'react';
 import ContainerScreen from './ContainerScreen';
-import { INV_ALL, INV_HOTBAR, INV_MAIN, type Groups, type Rules } from './containerEngine';
-import { RecipeBook, craftingParts, fillRecipe } from './craftingUi';
+import type { Groups } from './containerEngine';
+import { rulesFor } from './core/containerRules';
+import type { RemoteWindow } from './core/protocol';
+import { RecipeBook } from './craftingUi';
 import type { InventorySlot } from './inventoryModel';
 import { Label, Row } from './uiKit';
 
@@ -10,18 +12,13 @@ interface Props {
   inventorySlots: InventorySlot[];
   onInventoryChange: (slots: InventorySlot[]) => void;
   onClose: () => void;
+  remote?: RemoteWindow;
 }
 
-const craft = craftingParts();
-const rules: Rules = {
-  defs: craft.defs,
-  recompute: craft.recompute,
-  onTake: craft.onTake,
-  quickMove: (group, index) => (group === 'inv' ? [index < 9 ? INV_MAIN : INV_HOTBAR] : INV_ALL),
-};
+const rules = rulesFor('crafting');
 
-export default function CraftingTable({ inventorySlots, onInventoryChange, onClose }: Props) {
-  const initial: Groups = useMemo(() => ({
+export default function CraftingTable({ mode, inventorySlots, onInventoryChange, onClose, remote }: Props) {
+  const initial: Groups = useMemo(() => remote ? remote.initial.groups : ({
     inv: [...inventorySlots],
     craft: Array<InventorySlot>(9).fill(null),
     craftOut: [null],
@@ -34,6 +31,9 @@ export default function CraftingTable({ inventorySlots, onInventoryChange, onClo
     <ContainerScreen
       rules={rules}
       initial={initial}
+      remote={remote}
+      mode={mode}
+      gridSize={3}
       returnOnClose={['craft']}
       onClose={onClose}
       onCommit={groups => onInventoryChange(groups.inv)}
@@ -44,7 +44,7 @@ export default function CraftingTable({ inventorySlots, onInventoryChange, onClo
             <RecipeBook
               gridSize={3}
               inv={api.groups.inv}
-              onPick={recipe => api.update(state => fillRecipe(state, rules, recipe, 3))}
+              onPick={recipe => api.act({ k: 'fill', recipeId: recipe.id })}
             />
           )}
           <div>

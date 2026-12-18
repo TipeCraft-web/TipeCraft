@@ -1,66 +1,13 @@
 import { useMemo, useState } from 'react';
 import { BlockType, BLOCK_NAMES } from './blocks';
 import {
-  RECIPES, RECIPE_CATEGORIES, canCraftRecipe, findRecipe, planGrid, recipeNeeds,
+  RECIPES, RECIPE_CATEGORIES, canCraftRecipe, recipeNeeds,
   type Recipe, type RecipeCategory,
 } from './craftingRecipes';
-import {
-  INV_ALL, insertStack, type ContainerState, type GroupDef, type Groups, type Rules,
-} from './containerEngine';
 import { countInventory, type InventorySlot } from './inventoryModel';
 import { blockSwatch, insetStyle, scrollAreaProps, useTap, UI_FONT } from './uiKit';
 
-/** Gruppen-Regeln für ein Crafting-Gitter ('craft') mit Ergebnis-Slot ('craftOut'). */
-export function craftingParts(): {
-  defs: Record<string, GroupDef>;
-  recompute: (g: Groups) => Groups;
-  onTake: (g: Groups, group: string) => Groups;
-} {
-  return {
-    defs: { craft: {}, craftOut: { takeOnly: true } },
-    recompute: g => {
-      const grid = (g.craft ?? []).map(s => s?.type ?? BlockType.AIR);
-      const recipe = findRecipe(grid);
-      return { ...g, craftOut: [recipe ? { type: recipe.result, count: recipe.count } : null] };
-    },
-    onTake: (g, group) => {
-      if (group !== 'craftOut') return g;
-      const craft = (g.craft ?? []).map<InventorySlot>(s =>
-        s ? (s.count > 1 ? { ...s, count: s.count - 1 } : null) : null);
-      return { ...g, craft };
-    },
-  };
-}
-
-/** Rezeptbuch-Klick: Gitter leeren und mit Zutaten aus dem Inventar füllen. */
-export function fillRecipe(
-  state: ContainerState, rules: Rules, recipe: Recipe, gridSize: number,
-): ContainerState {
-  let groups: Groups = { ...state.groups, craft: [...state.groups.craft], inv: [...state.groups.inv] };
-  // vorhandene Zutaten zurück ins Inventar
-  for (let i = 0; i < groups.craft.length; i++) {
-    const stack = groups.craft[i];
-    if (!stack) continue;
-    const inserted = insertStack(groups, rules, INV_ALL, stack);
-    if (inserted.rest) return state; // Inventar voll
-    groups = { ...inserted.groups, craft: [...inserted.groups.craft] };
-    groups.craft[i] = null;
-  }
-  const grid = planGrid(recipe, countInventory(groups.inv), gridSize);
-  if (!grid) return { ...state, groups: rules.recompute ? rules.recompute(groups) : groups };
-  const inv = [...groups.inv];
-  const craft = Array<InventorySlot>(gridSize * gridSize).fill(null);
-  grid.forEach((type, i) => {
-    if (type === BlockType.AIR) return;
-    const idx = inv.findIndex(s => s && s.type === type);
-    if (idx < 0) return;
-    const s = inv[idx]!;
-    inv[idx] = s.count > 1 ? { ...s, count: s.count - 1 } : null;
-    craft[i] = { type, count: 1 };
-  });
-  groups = { ...groups, inv, craft };
-  return { ...state, groups: rules.recompute ? rules.recompute(groups) : groups };
-}
+export { craftingParts, fillRecipe } from './core/containerRules';
 
 const names = (types: readonly BlockType[]) =>
   types.length > 3 ? `${BLOCK_NAMES[types[0]] ?? '?'} (o. ä.)` : types.map(t => BLOCK_NAMES[t] ?? '?').join(' / ');

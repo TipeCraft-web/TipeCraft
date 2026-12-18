@@ -1,9 +1,9 @@
 import { useCallback, useMemo, useRef } from 'react';
 import ContainerScreen from './ContainerScreen';
-import { INV_ALL, INV_HOTBAR, INV_MAIN, type Groups, type Rules } from './containerEngine';
-import {
-  COOK_SECONDS, FUEL_SECONDS, SMELT_RECIPES, tickFurnace, type FurnaceContents,
-} from './furnaceModel';
+import type { Groups } from './containerEngine';
+import { rulesFor } from './core/containerRules';
+import type { RemoteWindow } from './core/protocol';
+import { COOK_SECONDS, tickFurnace, type FurnaceContents } from './furnaceModel';
 import type { InventorySlot } from './inventoryModel';
 import { Label, Row } from './uiKit';
 
@@ -17,21 +17,10 @@ interface FurnaceUIProps {
   /** reine Simulation (kein Re-Render des Spiels) */
   onSimulate: (contents: FurnaceContents) => void;
   onClose: () => void;
+  remote?: RemoteWindow;
 }
 
-const rules: Rules = {
-  defs: {
-    input: {},
-    fuel: { accepts: t => FUEL_SECONDS.has(t) },
-    output: { takeOnly: true },
-  },
-  quickMove: (group, _index, stack) => {
-    if (group !== 'inv') return INV_ALL;
-    if (SMELT_RECIPES.has(stack.type)) return [{ group: 'input' }];
-    if (FUEL_SECONDS.has(stack.type)) return [{ group: 'fuel' }];
-    return _index < 9 ? [INV_MAIN] : [INV_HOTBAR];
-  },
-};
+const rules = rulesFor('furnace');
 
 function Flame({ fraction }: { fraction: number }) {
   const path = 'M7 0 C9 4 13 6 13 11 C13 14 10 16 7 16 C4 16 1 14 1 11 C1 8 3 7 4 5 C5 7 6 7 6 6 C6 4 6 2 7 0Z';
@@ -55,13 +44,13 @@ function Arrow({ fraction }: { fraction: number }) {
   );
 }
 
-export default function FurnaceUI({ contents, inventorySlots, onChange, onSimulate, onClose }: FurnaceUIProps) {
+export default function FurnaceUI({ contents, inventorySlots, onChange, onSimulate, onClose, remote }: FurnaceUIProps) {
   const meta = useRef({
     burnLeft: contents.burnLeft ?? 0, burnTotal: contents.burnTotal ?? 0, cook: contents.cook ?? 0,
   });
   const base = useRef(contents);
 
-  const initial: Groups = useMemo(() => ({
+  const initial: Groups = useMemo(() => remote ? remote.initial.groups : ({
     inv: [...inventorySlots],
     input: [contents.input ?? null],
     fuel: [contents.fuel ?? null],
@@ -81,20 +70,23 @@ export default function FurnaceUI({ contents, inventorySlots, onChange, onSimula
     return { ...g, input: [next.input ?? null], fuel: [next.fuel ?? null], output: [next.output ?? null] };
   }, [toFurnace]);
 
-  const burning = meta.current.burnLeft > 0;
-  const flame = burning && meta.current.burnTotal ? Math.max(0.05, meta.current.burnLeft / meta.current.burnTotal) : 0;
-  const arrow = Math.min(1, meta.current.cook / COOK_SECONDS);
 
   return (
     <ContainerScreen
       rules={rules}
       initial={initial}
+      remote={remote}
       onClose={onClose}
       tick={tick}
       onSimulate={g => onSimulate(toFurnace(g))}
       onCommit={g => onChange(toFurnace(g), g.inv)}
     >
-      {api => (
+      {api => {
+        const m = api.extra ?? meta.current;
+        const burning = m.burnLeft > 0;
+        const flame = burning && m.burnTotal ? Math.max(0.05, m.burnLeft / m.burnTotal) : 0;
+        const arrow = Math.min(1, m.cook / COOK_SECONDS);
+        return (
         <div>
           <Label>Ofen</Label>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 14, margin: '4px 0 14px' }}>
@@ -113,7 +105,8 @@ export default function FurnaceUI({ contents, inventorySlots, onChange, onSimula
           <div style={{ height: 8 }} />
           <Row>{Array.from({ length: 9 }, (_, c) => api.slot('inv', c))}</Row>
         </div>
-      )}
+        );
+      }}
     </ContainerScreen>
   );
 }

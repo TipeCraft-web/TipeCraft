@@ -227,9 +227,10 @@ interface SliderProps {
   step?: number;
   format?: (value: number) => string;
   onChange: (value: number) => void;
+  hint?: string;
 }
 
-export function Slider({ label, value, min, max, step = 1, format, onChange }: SliderProps) {
+export function Slider({ label, value, min, max, step = 1, format, onChange, hint }: SliderProps) {
   return (
     <div style={{ marginBottom: 18 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, fontSize: 14, marginBottom: 8 }}>
@@ -249,6 +250,7 @@ export function Slider({ label, value, min, max, step = 1, format, onChange }: S
         onTouchStart={event => event.stopPropagation()}
         style={{ width: '100%', accentColor: '#70d7ff', touchAction: 'pan-y', margin: 0 }}
       />
+      {hint && <div style={{ fontSize: 12, opacity: 0.7, marginTop: 6 }}>{hint}</div>}
     </div>
   );
 }
