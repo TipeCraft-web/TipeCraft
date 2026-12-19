@@ -10,7 +10,7 @@ import fs from "node:fs";
 const app: Express = express();
 app.set("trust proxy", 1);
 
-// 1. Health- & Sitemap-Endpunkte (ganz oben, damit keine unnötigen Logs entstehen)
+// 1. Health- & Sitemap-Endpunkte
 app.get("/health", (_req, res) => {
   res.status(200).send("OK");
 });
@@ -26,44 +26,45 @@ app.get("/sitemap.xml", (_req, res) => {
   );
 });
 
-// 2. Eingebaute Gzip/Brotli-Komprimierung (ohne extra npm-Paket!)
-// Spart ca. 75% Datenvolumen bei JS-, CSS-, HTML- und JSON-Antworten
+// 2. Eingebaute Gzip/Brotli-Komprimierung (nur für große Antworten, sicher für res.json & API)
 app.use((req, res, next) => {
   const acceptEncoding = req.headers["accept-encoding"] || "";
-  const originalSend = res.send.bind(res);
+  const originalEnd = res.end.bind(res);
 
-  res.send = function (body?: unknown) {
+  res.end = function (chunk?: unknown, encodingOrCb?: BufferEncoding | (() => void), cb?: () => void) {
     if (
       res.headersSent ||
-      !body ||
+      !chunk ||
       res.getHeader("Content-Encoding") ||
-      (typeof body !== "string" && !Buffer.isBuffer(body))
+      req.path.startsWith("/api/")
     ) {
-      return originalSend(body);
+      return originalEnd(chunk as never, encodingOrCb as never, cb);
     }
 
-    const buf = Buffer.isBuffer(body) ? body : Buffer.from(body);
-    if (buf.length < 1024) {
-      return originalSend(body);
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+    if (buf.length < 2048) {
+      return originalEnd(chunk as never, encodingOrCb as never, cb);
     }
 
     if (acceptEncoding.includes("br")) {
       res.setHeader("Content-Encoding", "br");
       res.setHeader("Vary", "Accept-Encoding");
       res.removeHeader("Content-Length");
-      return originalSend(zlib.brotliCompressSync(buf, {
+      const compressed = zlib.brotliCompressSync(buf, {
         params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 },
-      }));
+      });
+      return originalEnd(compressed, cb);
     }
 
     if (acceptEncoding.includes("gzip")) {
       res.setHeader("Content-Encoding", "gzip");
       res.setHeader("Vary", "Accept-Encoding");
       res.removeHeader("Content-Length");
-      return originalSend(zlib.gzipSync(buf, { level: 6 }));
+      const compressed = zlib.gzipSync(buf, { level: 6 });
+      return originalEnd(compressed, cb);
     }
 
-    return originalSend(body);
+    return originalEnd(chunk as never, encodingOrCb as never, cb);
   };
 
   next();
@@ -123,7 +124,6 @@ app.get("/assets/{*splat}", (req, res, next) => {
     return next();
   }
 
-  // Gehashte Vite-Assets (z.B. index-Dk01I3Aw.js) 1 Jahr im Browser cachen!
   res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
   res.setHeader("Content-Type", contentType);
   res.setHeader("Vary", "Accept-Encoding");
@@ -159,7 +159,6 @@ app.use(
   }),
 );
 
-// Fallback für React-Router (index.html kurz cachen, damit Updates sofort ankommen)
 app.get("/{*splat}", (_req, res) => {
   res.setHeader("Cache-Control", "no-cache");
   res.sendFile(path.join(frontendDistPath, "index.html"));
