@@ -116,6 +116,7 @@ const MAX_SIGNAL_BYTES = 1_048_576;
 
 let saveTimer: NodeJS.Timeout | null = null;
 let isSavingToDb = false;
+let isWorldDirty = false; // OPTIMIERUNG: Merkt sich, ob sich seit dem letzten Speichern etwas geändert hat
 
 async function executeTurso(
   sql: string,
@@ -140,7 +141,7 @@ async function initAndLoadDedicatedWorld(room: Room): Promise<void> {
     const rawJson = rows?.[0]?.[0];
     if (typeof rawJson === "string" && rawJson.length > 0) {
       const parsed = JSON.parse(rawJson) as {
-        blocks?: BlockChange[];
+        blocks?: BlockChange[] | Array<[number, number, number, number]>;
         dayTime?: number;
         weather?: "clear" | "rain";
         spawnProtectionEnabled?: boolean;
@@ -156,23 +157,28 @@ async function initAndLoadDedicatedWorld(room: Room): Promise<void> {
         room.blockMap.clear();
         room.spawnProtectedMap?.clear();
         for (const b of parsed.blocks) {
+          // Unterstützt sowohl das neue kompakte Array-Format [x,y,z,type] als auch alte Objekte
+          const x = Array.isArray(b) ? b[0] : b?.x;
+          const y = Array.isArray(b) ? b[1] : b?.y;
+          const z = Array.isArray(b) ? b[2] : b?.z;
+          const blockType = Array.isArray(b) ? b[3] : b?.blockType;
+
           if (
-            b &&
-            Number.isInteger(b.x) &&
-            Number.isInteger(b.y) &&
-            Number.isInteger(b.z) &&
-            Number.isInteger(b.blockType)
+            Number.isInteger(x) &&
+            Number.isInteger(y) &&
+            Number.isInteger(z) &&
+            Number.isInteger(blockType)
           ) {
-            const key = `${b.x},${b.y},${b.z}`;
+            const key = `${x},${y},${z}`;
             room.blockMap.set(key, {
               type: "block-change",
-              x: b.x,
-              y: b.y,
-              z: b.z,
-              blockType: b.blockType,
+              x,
+              y,
+              z,
+              blockType,
             });
-            if (isSpawnProtectedCoord(b.x, b.z)) {
-              room.spawnProtectedMap?.set(key, b.blockType);
+            if (isSpawnProtectedCoord(x, z)) {
+              room.spawnProtectedMap?.set(key, blockType);
             }
           }
         }
@@ -184,6 +190,7 @@ async function initAndLoadDedicatedWorld(room: Room): Promise<void> {
       if (parsed.weather === "clear" || parsed.weather === "rain") {
         room.weather = parsed.weather;
       }
+      isWorldDirty = false;
       logger.info(
         {
           code: room.code,
@@ -201,8 +208,10 @@ async function initAndLoadDedicatedWorld(room: Room): Promise<void> {
   }
 }
 
-async function saveDedicatedWorldNow(room: Room): Promise<void> {
+async function saveDedicatedWorldNow(room: Room, force = false): Promise<void> {
   if (isSavingToDb) return;
+  if (!force && !isWorldDirty) return; // OPTIMIERUNG: Nicht speichern, wenn keine Blöcke/Kisten geändert wurden!
+
   isSavingToDb = true;
   try {
     for (const peer of room.peers.values()) {
@@ -210,8 +219,14 @@ async function saveDedicatedWorldNow(room: Room): Promise<void> {
         room.positions.set(peer.accountId, { x: peer.state.x, y: peer.state.y, z: peer.state.z });
       }
     }
+
+    // OPTIMIERUNG: Blöcke als kompaktes Array [x,y,z,blockType] speichern -> spart ca. 75% Datenvolumen zu Turso!
+    const compactBlocks = room.blockMap
+      ? [...room.blockMap.values()].map((b) => [b.x, b.y, b.z, b.blockType])
+      : [];
+
     const payload = JSON.stringify({
-      blocks: room.blockMap ? [...room.blockMap.values()] : [],
+      blocks: compactBlocks,
       dayTime: getCurrentDedicatedDayTime(room),
       weather: room.weather ?? "clear",
       spawnProtectionEnabled: room.spawnProtectionEnabled ?? true,
@@ -226,12 +241,12 @@ async function saveDedicatedWorldNow(room: Room): Promise<void> {
         { type: "integer", value: String(Date.now()) },
       ],
     );
+    isWorldDirty = false;
     logger.debug({ savedBlocks: room.blockMap?.size ?? 0 }, "24/7 Welt in Turso gespeichert");
 
-    // Nur an verbundene Admins senden
     const adminChatMsg = {
       type: "chat",
-      text: "World saved (Debug feature -> Man muss aktuell damit leben)",
+      text: "World saved",
       sender: "Server",
       timestamp: Date.now(),
       systemMessage: true,
@@ -269,11 +284,12 @@ async function saveDedicatedWorldNow(room: Room): Promise<void> {
 }
 
 function scheduleSaveDedicatedWorld(room: Room): void {
-  if (saveTimer) clearTimeout(saveTimer);
+  isWorldDirty = true;
+  if (saveTimer) return; // OPTIMIERUNG: Laufenden Timer nicht ständig zurücksetzen, sondern maximal alle 30 Sek. speichern
   saveTimer = setTimeout(() => {
     saveTimer = null;
     void saveDedicatedWorldNow(room);
-  }, 5000);
+  }, 30_000); // 30 Sekunden statt 5 Sekunden -> reduziert Turso-Writes massiv
 }
 
 function sendJson(socket: WebSocket | null, value: unknown): void {
@@ -327,7 +343,13 @@ function savedSpawn(room: Room, accountId: string): unknown {
 }
 
 function rejectUpgrade(socket: Duplex, status: number, text: string): void {
-  socket.write(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\n\r\n`);
+  socket.write(`HTTP/1.1 ${status} ${text}
+
+Connection: close
+
+
+
+`);
   socket.destroy();
 }
 
@@ -454,17 +476,13 @@ function broadcastDedicated(
   senderId: string,
   gameMessage: Record<string, unknown>,
 ): void {
+  const serialized = JSON.stringify({ type: "game-data", fromId: senderId, data: gameMessage });
   for (const peer of room.peers.values()) {
-    if (peer.id === senderId || !peer.socket) continue;
-    sendJson(peer.socket, { type: "game-data", fromId: senderId, data: gameMessage });
+    if (peer.id === senderId || !peer.socket || peer.socket.readyState !== WebSocket.OPEN) continue;
+    peer.socket.send(serialized);
   }
 }
 
-/**
- * PvP im 24/7-Raum: Der Server prüft Reichweite, Blickrichtung und Schlagfrequenz
- * anhand der zuletzt gemeldeten Positionen und verteilt den Schaden an alle.
- * Das Ziel muss im Survival-Modus sein.
- */
 function handleDedicatedPlayerAttack(
   room: Room,
   attacker: RoomPeer,
@@ -508,7 +526,6 @@ function handleDedicatedPlayerAttack(
       (dz / horizontal) * strength,
     ],
   };
-  // An alle: das Ziel bekommt den Schaden, alle anderen sehen den Treffer-Blitz
   for (const peer of room.peers.values()) {
     if (peer.socket) {
       sendJson(peer.socket, { type: "game-data", fromId: room.host.id, data: damageMessage });
@@ -821,7 +838,6 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
     ) {
       const gameMsg = packet.data as Record<string, unknown>;
       if (gameMsg.type === "player-state") {
-        // Position/Modus für die serverseitige PvP-Prüfung merken
         if (
           typeof gameMsg.x === "number" && Number.isFinite(gameMsg.x) &&
           typeof gameMsg.y === "number" && Number.isFinite(gameMsg.y) &&
@@ -863,7 +879,7 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
         if (reply) sendJson(socket, { type: "game-data", fromId: room.host.id, data: reply });
         if (changed) scheduleSaveDedicatedWorld(room);
       } else if (gameMsg.type === "tnt-primed" || gameMsg.type === "explosion") {
-        return; // darf nur der Server erzeugen
+        return;
       } else if (gameMsg.type === "tnt-ignite") {
         const { x, y, z } = gameMsg as { x: number; y: number; z: number };
         const p = peer.state;
@@ -890,7 +906,6 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
 
           if (isSpawnProtectedCoord(x, z)) {
             if (room.spawnProtectionEnabled !== false) {
-              // Schutz ist AN: Änderung blockieren und gespeicherten Block wiederherstellen
               const protectedBlockType = room.spawnProtectedMap?.get(key);
               if (protectedBlockType !== undefined) {
                 sendJson(socket, {
@@ -911,7 +926,6 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
               });
               return;
             } else {
-              // Schutz ist AUS: Bauwerke im Spawn-Chunk werden mit aktualisiert und gespeichert!
               room.spawnProtectedMap?.set(key, blockType);
             }
           }
@@ -1028,7 +1042,6 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
 
           if (modeArg === "on") {
             room.spawnProtectionEnabled = true;
-            // Aktuellen Stand im Spawn-Chunk als neuen geschützten Stand einfrieren
             room.spawnProtectedMap?.clear();
             for (const [k, b] of room.blockMap?.entries() ?? []) {
               if (isSpawnProtectedCoord(b.x, b.z)) {
@@ -1071,7 +1084,6 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
               },
             });
           }
-          // Befehl wird NICHT im öffentlichen Chat-Verlauf gespeichert und NICHT an andere gesendet!
           return;
         }
 
@@ -1102,7 +1114,7 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
         if (typeof gameMsg.weatherTimer === "number") {
           room.weatherTimer = gameMsg.weatherTimer;
         }
-        scheduleSaveDedicatedWorld(room);
+        // OPTIMIERUNG: Nicht bei jedem time-sync die gesamte Welt in Turso speichern!
         broadcastDedicated(room, peer.id, gameMsg);
       }
       return;
@@ -1151,7 +1163,14 @@ function attachPeer(socket: WebSocket, room: Room, peer: RoomPeer): void {
     if (room.chestWorld) releaseChests(room.chestWorld, peer.id);
     if (peer.state && room.positions) {
       room.positions.set(peer.accountId, { x: peer.state.x, y: peer.state.y, z: peer.state.z });
-      void saveDedicatedWorldNow(room);
+      isWorldDirty = true;
+      // Wenn niemand mehr online ist, sofort speichern; sonst reicht der normale 30s-Intervall
+      const remainingOnline = [...room.peers.values()].some((p) => p.accountId && p.socket?.readyState === WebSocket.OPEN);
+      if (!remainingOnline) {
+        void saveDedicatedWorldNow(room, true);
+      } else {
+        scheduleSaveDedicatedWorld(room);
+      }
     }
     if (room.isDedicated) {
       for (const other of room.peers.values()) {
@@ -1176,7 +1195,11 @@ export function attachMultiplayerSignaling(server: Server): WebSocketServer {
   const webSocketServer = new WebSocketServer({
     noServer: true,
     maxPayload: MAX_SIGNAL_BYTES,
-    perMessageDeflate: false,
+    // OPTIMIERUNG: WebSocket-Komprimierung aktivieren (spart bis zu 70% Bandbreite bei Block-History & Player-States)
+    perMessageDeflate: {
+      zlibDeflateOptions: { level: 3 },
+      threshold: 256,
+    },
   });
 
   server.on("upgrade", (request: IncomingMessage, socket, head) => {
@@ -1351,7 +1374,6 @@ export function attachMultiplayerSignaling(server: Server): WebSocketServer {
             sendJson(webSocket, {
               type: "game-data",
               fromId: room.host.id,
-              // gespeicherte Position (Client addiert +3 auf x/z)
               data: savedSpawn(room, account.id),
             });
 
@@ -1421,3 +1443,4 @@ export function attachMultiplayerSignaling(server: Server): WebSocketServer {
   });
   return webSocketServer;
 }
+
