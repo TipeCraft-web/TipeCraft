@@ -8,7 +8,7 @@
       "@context": "https://schema.org",
       "@type": "WebApplication",
       "name": "TipeCraft",
-      "url": "https://tipe-craft--tbctnnwmh9jkjhh.replit.app/",
+      "url": "https://tipecraft.onrender.com/",
       "operatingSystem": "Web browser",
       "applicationCategory": "GameApplication",
       "inLanguage": "de",
@@ -22,16 +22,16 @@
     <title>TipeCraft: 3D-Voxel-Sandbox direkt im Browser spielen</title>
     <meta name="description" content="TipeCraft ist ein 3D-Voxel-Sandboxspiel im Browser: Erkunde Biome, baue Blöcke ab, craft Werkzeuge und spiele allein oder online mit Freunden in eigenen Welten." />
     <meta name="robots" content="index, follow" />
-    <link rel="canonical" href="https://tipe-craft--tbctnnwmh9jkjhh.replit.app/" />
+    <link rel="canonical" href="https://tipecraft.onrender.com/" />
     <meta property="og:title" content="TipeCraft: 3D-Voxel-Sandbox direkt im Browser" />
     <meta property="og:description" content="Erkunde Biome, baue Blöcke ab, craft Werkzeuge und spiele allein oder online in deiner eigenen Voxel-Welt." />
     <meta property="og:type" content="website" />
-    <meta property="og:url" content="https://tipe-craft--tbctnnwmh9jkjhh.replit.app/" />
-    <meta property="og:image" content="https://tipe-craft--tbctnnwmh9jkjhh.replit.app/opengraph.jpg" />
+    <meta property="og:url" content="https://tipecraft.onrender.com/" />
+    <meta property="og:image" content="https://tipecraft.onrender.com/opengraph.jpg" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="TipeCraft: 3D-Voxel-Sandbox direkt im Browser" />
     <meta name="twitter:description" content="Erkunde Biome, baue Blöcke ab, craft Werkzeuge und spiele allein oder online in deiner eigenen Voxel-Welt." />
-    <meta name="twitter:image" content="https://tipe-craft--tbctnnwmh9jkjhh.replit.app/opengraph.jpg" />
+    <meta name="twitter:image" content="https://tipecraft.onrender.com/opengraph.jpg" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -118,15 +118,17 @@
         </p>
       </section>
     </main>
-        <!-- AFK-Schutz: Trennt alle Verbindungen nach 10 Minuten Inaktivität -->
+
+    <!-- AFK- & Tab-Schutz: Pausiert Verbindungen bei Inaktivität oder geschlossenem/inaktivem Tab -->
     <script>
       (function () {
-        const AFK_TIMEOUT_MS = 10 * 60 * 1000; // 10 Minuten
+        const AFK_TIMEOUT_MS = 10 * 60 * 1000;
+        const HIDDEN_TAB_TIMEOUT_MS = 2 * 60 * 1000;
         let afkTimer = null;
+        let hiddenTimer = null;
         let isAfk = false;
         const activeSockets = new Set();
 
-        // Alle WebSockets automatisch erfassen, damit wir sie bei AFK schließen können
         const OriginalWebSocket = window.WebSocket;
         window.WebSocket = function (...args) {
           const ws = new OriginalWebSocket(...args);
@@ -136,11 +138,12 @@
         };
         window.WebSocket.prototype = OriginalWebSocket.prototype;
 
-        function triggerAfkMode() {
+        function triggerAfkMode(reasonText) {
           if (isAfk) return;
           isAfk = true;
+          clearTimeout(afkTimer);
+          clearTimeout(hiddenTimer);
 
-          // 1. Alle laufenden WebSocket-Verbindungen zum Server sofort trennen
           for (const ws of activeSockets) {
             try {
               ws.close(1000, "AFK Timeout");
@@ -148,16 +151,15 @@
           }
           activeSockets.clear();
 
-          // 2. Seite leeren & freundliche Meldung anzeigen (stoppt 3D-Engine & Hintergrund-Traffic)
           document.body.innerHTML = `
             <div style="
               position: fixed; inset: 0; background: #0f172a; color: #f8fafc;
               display: flex; flex-direction: column; align-items: center; justify-content: center;
-              font-family: Inter, sans-serif; text-align: center; padding: 24px;
+              font-family: Inter, sans-serif; text-align: center; padding: 24px; z-index: 99999;
             ">
-              <h2 style="margin: 0 0 12px; font-size: 24px;">Verbindung wegen Inaktivität getrennt</h2>
+              <h2 style="margin: 0 0 12px; font-size: 24px;">Verbindung pausiert</h2>
               <p style="margin: 0 0 24px; color: #94a3b8; max-width: 420px;">
-                Du warst länger als 10 Minuten inaktiv. Um Server-Ressourcen zu sparen, wurde deine Sitzung pausiert.
+                ${reasonText}
               </p>
               <button onclick="window.location.reload()" style="
                 background: #22c55e; color: #052e16; border: none; border-radius: 8px;
@@ -172,10 +174,25 @@
         function resetAfkTimer() {
           if (isAfk) return;
           clearTimeout(afkTimer);
-          afkTimer = setTimeout(triggerAfkMode, AFK_TIMEOUT_MS);
+          afkTimer = setTimeout(
+            () => triggerAfkMode("Du warst länger als 10 Minuten inaktiv. Um Bandbreite zu sparen, wurde deine Sitzung getrennt."),
+            AFK_TIMEOUT_MS
+          );
         }
 
-        // Bei jeder Nutzer-Aktivität Timer zurücksetzen
+        document.addEventListener("visibilitychange", () => {
+          if (isAfk) return;
+          if (document.hidden) {
+            hiddenTimer = setTimeout(
+              () => triggerAfkMode("Der Browser-Tab war länger als 2 Minuten im Hintergrund. Deine Verbindung wurde pausiert."),
+              HIDDEN_TAB_TIMEOUT_MS
+            );
+          } else {
+            clearTimeout(hiddenTimer);
+            resetAfkTimer();
+          }
+        });
+
         ["mousemove", "mousedown", "keydown", "touchstart", "scroll", "pointerdown"].forEach((evt) => {
           window.addEventListener(evt, resetAfkTimer, { passive: true });
         });
@@ -186,5 +203,3 @@
   </body>
 </html>
 
-  </body>
-</html>
