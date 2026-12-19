@@ -36,6 +36,23 @@ export interface ServerInventory {
 let client: Client | null = null;
 const activeServerSessions = new Map<string, WebSocket>();
 
+const ACCOUNT_CACHE_TTL_MS = 60_000;
+const accountCache = new Map<string, { data: Account; expiresAt: number }>();
+const inventoryCache = new Map<string, { json: string; data: ServerInventory }>();
+let openTicketsCache: { count: number; expiresAt: number } | null = null;
+
+function cacheAccount(account: Account): Account {
+  accountCache.set(account.id, {
+    data: account,
+    expiresAt: Date.now() + ACCOUNT_CACHE_TTL_MS,
+  });
+  return account;
+}
+
+function invalidateAccountCache(id: string): void {
+  accountCache.delete(id);
+}
+
 export function registerServerSession(accountId: string, socket: WebSocket): boolean {
   if (activeServerSessions.has(accountId)) return false;
   activeServerSessions.set(accountId, socket);
@@ -93,32 +110,21 @@ export async function initializeAccountStore(): Promise<void> {
   getJwtSecret();
 
   const db = getDatabase();
-  await db.execute(`
-    CREATE TABLE IF NOT EXISTS users (
+
+  await db.batch([
+    `CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY,
       username TEXT NOT NULL COLLATE NOCASE UNIQUE,
       password_hash TEXT NOT NULL,
       is_admin INTEGER NOT NULL DEFAULT 0,
+      is_vip INTEGER NOT NULL DEFAULT 0,
+      is_banned INTEGER NOT NULL DEFAULT 0,
+      ban_reason TEXT,
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       last_online TEXT,
       total_playtime_seconds INTEGER NOT NULL DEFAULT 0
-    )
-  `);
-
-  const table = await db.execute("PRAGMA table_info(users)");
-  const columns = new Set(table.rows.map((row) => String(row.name)));
-  if (!columns.has("is_banned")) {
-    await db.execute("ALTER TABLE users ADD COLUMN is_banned INTEGER NOT NULL DEFAULT 0");
-  }
-  if (!columns.has("is_vip")) {
-    await db.execute("ALTER TABLE users ADD COLUMN is_vip INTEGER NOT NULL DEFAULT 0");
-  }
-  if (!columns.has("ban_reason")) {
-    await db.execute("ALTER TABLE users ADD COLUMN ban_reason TEXT");
-  }
-
-  await db.execute(`
-    CREATE TABLE IF NOT EXISTS server_bans (
+    )`,
+    `CREATE TABLE IF NOT EXISTS server_bans (
       server_code TEXT NOT NULL,
       username TEXT NOT NULL COLLATE NOCASE,
       reason TEXT,
@@ -126,19 +132,8 @@ export async function initializeAccountStore(): Promise<void> {
       until_ms INTEGER,
       banned_by TEXT,
       PRIMARY KEY (server_code, username)
-    )
-  `);
-  const banCols = await db.execute("PRAGMA table_info(server_bans)");
-  const banColNames = new Set(banCols.rows.map((r) => String(r.name)));
-  if (!banColNames.has("until_ms")) {
-    await db.execute("ALTER TABLE server_bans ADD COLUMN until_ms INTEGER");
-  }
-  if (!banColNames.has("banned_by")) {
-    await db.execute("ALTER TABLE server_bans ADD COLUMN banned_by TEXT");
-  }
-
-  await db.execute(`
-    CREATE TABLE IF NOT EXISTS support_tickets (
+    )`,
+    `CREATE TABLE IF NOT EXISTS support_tickets (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       account_id TEXT,
       username TEXT NOT NULL,
@@ -147,16 +142,10 @@ export async function initializeAccountStore(): Promise<void> {
       admin_reply TEXT,
       status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed')),
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-    )
-  `);
-  const supportTicketColumns = await db.execute("PRAGMA table_info(support_tickets)");
-  if (!supportTicketColumns.rows.some((row) => String(row.name) === "account_id")) {
-    await db.execute("ALTER TABLE support_tickets ADD COLUMN account_id TEXT");
-  }
-  await db.execute("CREATE INDEX IF NOT EXISTS support_tickets_account_created ON support_tickets (account_id, created_at DESC)");
-  await db.execute("CREATE INDEX IF NOT EXISTS support_tickets_status_created ON support_tickets (status, created_at DESC)");
-  await db.execute(`
-    CREATE TABLE IF NOT EXISTS player_inventories (
+    )`,
+    "CREATE INDEX IF NOT EXISTS support_tickets_account_created ON support_tickets (account_id, created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS support_tickets_status_created ON support_tickets (status, created_at DESC)",
+    `CREATE TABLE IF NOT EXISTS player_inventories (
       server_id TEXT NOT NULL,
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       inventory_json TEXT NOT NULL,
@@ -166,8 +155,8 @@ export async function initializeAccountStore(): Promise<void> {
       hunger INTEGER NOT NULL DEFAULT 20,
       updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       PRIMARY KEY (server_id, user_id)
-    )
-  `);
+    )`,
+  ], "write");
 
   const passwordHash = await bcrypt.hash(adminPassword, 12);
   await db.execute({
@@ -182,6 +171,10 @@ export async function initializeAccountStore(): Promise<void> {
 }
 
 export async function loadServerInventory(serverId: string, userId: string): Promise<ServerInventory | null> {
+  const cacheKey = `${serverId}:${userId}`;
+  const cached = inventoryCache.get(cacheKey);
+  if (cached) return cached.data;
+
   const result = await getDatabase().execute({
     sql: `SELECT inventory_json, armor_json, offhand_json, health, hunger
           FROM player_inventories WHERE server_id = ? AND user_id = ?`,
@@ -189,13 +182,16 @@ export async function loadServerInventory(serverId: string, userId: string): Pro
   });
   const row = result.rows[0];
   if (!row) return null;
-  return {
+
+  const data: ServerInventory = {
     slots: JSON.parse(String(row.inventory_json)) as unknown[],
     armor: JSON.parse(String(row.armor_json)) as unknown[],
     offhand: row.offhand_json == null ? null : JSON.parse(String(row.offhand_json)) as unknown,
     health: Number(row.health),
     hunger: Number(row.hunger),
   };
+  inventoryCache.set(cacheKey, { json: JSON.stringify(data), data });
+  return data;
 }
 
 export async function saveServerInventory(
@@ -203,6 +199,16 @@ export async function saveServerInventory(
   userId: string,
   inventory: ServerInventory,
 ): Promise<void> {
+  const cacheKey = `${serverId}:${userId}`;
+  const serialized = JSON.stringify(inventory);
+
+  const existing = inventoryCache.get(cacheKey);
+  if (existing && existing.json === serialized) {
+    return;
+  }
+
+  inventoryCache.set(cacheKey, { json: serialized, data: inventory });
+
   await getDatabase().execute({
     sql: `INSERT INTO player_inventories
             (server_id, user_id, inventory_json, armor_json, offhand_json, health, hunger, updated_at)
@@ -240,6 +246,7 @@ export async function createSupportTicket(input: {
   category: string;
   message: string;
 }): Promise<SupportTicket> {
+  openTicketsCache = null;
   const result = await getDatabase().execute({
     sql: `INSERT INTO support_tickets (account_id, username, category, message)
           VALUES (?, ?, ?, ?) RETURNING id, username, category, message, admin_reply, status, created_at`,
@@ -253,7 +260,7 @@ export async function createSupportTicket(input: {
 export async function listSupportTicketsForAccount(accountId: string): Promise<SupportTicket[]> {
   const result = await getDatabase().execute({
     sql: `SELECT id, username, category, message, admin_reply, status, created_at
-          FROM support_tickets WHERE account_id = ? ORDER BY created_at DESC, id DESC`,
+          FROM support_tickets WHERE account_id = ? ORDER BY created_at DESC, id DESC LIMIT 50`,
     args: [accountId],
   });
   return result.rows.map((row) => mapSupportTicket(row as unknown as Record<string, unknown>));
@@ -262,16 +269,21 @@ export async function listSupportTicketsForAccount(accountId: string): Promise<S
 export async function listSupportTickets(): Promise<SupportTicket[]> {
   const result = await getDatabase().execute(
     `SELECT id, username, category, message, admin_reply, status, created_at
-     FROM support_tickets ORDER BY created_at DESC, id DESC`,
+     FROM support_tickets ORDER BY created_at DESC, id DESC LIMIT 100`,
   );
   return result.rows.map((row) => mapSupportTicket(row as unknown as Record<string, unknown>));
 }
 
 export async function countOpenSupportTickets(): Promise<number> {
+  if (openTicketsCache && openTicketsCache.expiresAt > Date.now()) {
+    return openTicketsCache.count;
+  }
   const result = await getDatabase().execute(
     "SELECT COUNT(*) AS count FROM support_tickets WHERE status = 'open'",
   );
-  return Number(result.rows[0]?.count) || 0;
+  const count = Number(result.rows[0]?.count) || 0;
+  openTicketsCache = { count, expiresAt: Date.now() + 30_000 };
+  return count;
 }
 
 export async function updateSupportTicket(
@@ -289,6 +301,7 @@ export async function updateSupportTicket(
     args.push(updates.status);
   }
   if (sets.length === 0) return false;
+  openTicketsCache = null;
   args.push(id);
   const result = await getDatabase().execute({
     sql: `UPDATE support_tickets SET ${sets.join(", ")} WHERE id = ?`,
@@ -298,6 +311,7 @@ export async function updateSupportTicket(
 }
 
 export async function deleteSupportTicket(id: number): Promise<boolean> {
+  openTicketsCache = null;
   const result = await getDatabase().execute({
     sql: "DELETE FROM support_tickets WHERE id = ?",
     args: [id],
@@ -305,7 +319,7 @@ export async function deleteSupportTicket(id: number): Promise<boolean> {
   return Number(result.rowsAffected) > 0;
 }
 
-export async function findAccountByUsername(username: string): Promise<Account & { passwordHash: string } | null> {
+export async function findAccountByUsername(username: string): Promise<(Account & { passwordHash: string }) | null> {
   const result = await getDatabase().execute({
     sql: `SELECT id, username, password_hash, is_admin, is_vip, is_banned, ban_reason, created_at, last_online, total_playtime_seconds
           FROM users WHERE username = ? COLLATE NOCASE`,
@@ -313,32 +327,49 @@ export async function findAccountByUsername(username: string): Promise<Account &
   });
   const row = result.rows[0];
   if (!row) return null;
+  const account = cacheAccount(mapAccount(row as unknown as Record<string, unknown>));
   return {
-    ...mapAccount(row as unknown as Record<string, unknown>),
+    ...account,
     passwordHash: String(row.password_hash),
   };
 }
 
 export async function findAccountById(id: string): Promise<Account | null> {
+  const cached = accountCache.get(id);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data;
+  }
+
   const result = await getDatabase().execute({
     sql: `SELECT id, username, is_admin, is_vip, is_banned, ban_reason, created_at, last_online, total_playtime_seconds
           FROM users WHERE id = ?`,
     args: [id],
   });
   const row = result.rows[0];
-  return row ? mapAccount(row as unknown as Record<string, unknown>) : null;
+  return row ? cacheAccount(mapAccount(row as unknown as Record<string, unknown>)) : null;
 }
 
 export async function createAccount(username: string, password: string): Promise<Account> {
   const passwordHash = await bcrypt.hash(password, 12);
   const id = randomUUID();
+  const createdAt = new Date().toISOString();
+
   await getDatabase().execute({
-    sql: "INSERT INTO users (id, username, password_hash) VALUES (?, ?, ?)",
-    args: [id, username, passwordHash],
+    sql: "INSERT INTO users (id, username, password_hash, created_at) VALUES (?, ?, ?, ?)",
+    args: [id, username, passwordHash, createdAt],
   });
-  const account = await findAccountById(id);
-  if (!account) throw new Error("Account konnte nach der Registrierung nicht geladen werden.");
-  return account;
+
+  return cacheAccount({
+    id,
+    username,
+    isAdmin: false,
+    isVip: false,
+    isBanned: false,
+    banReason: null,
+    createdAt,
+    lastOnline: null,
+    totalPlaytimeSeconds: 0,
+  });
 }
 
 export async function verifyPassword(password: string, passwordHash: string): Promise<boolean> {
@@ -346,15 +377,25 @@ export async function verifyPassword(password: string, passwordHash: string): Pr
 }
 
 export async function markAccountOnline(id: string): Promise<void> {
+  const now = new Date().toISOString();
+  const cached = accountCache.get(id);
+  if (cached) cached.data.lastOnline = now;
+
   await getDatabase().execute({
     sql: "UPDATE users SET last_online = ? WHERE id = ?",
-    args: [new Date().toISOString(), id],
+    args: [now, id],
   });
 }
 
 export async function recordAccountDisconnect(id: string, connectedAt: number): Promise<void> {
   const disconnectedAt = Date.now();
   const seconds = Math.max(0, Math.floor((disconnectedAt - connectedAt) / 1000));
+  invalidateAccountCache(id);
+
+  for (const key of inventoryCache.keys()) {
+    if (key.endsWith(`:${id}`)) inventoryCache.delete(key);
+  }
+
   await getDatabase().execute({
     sql: `UPDATE users
           SET last_online = ?, total_playtime_seconds = total_playtime_seconds + ?
@@ -366,6 +407,8 @@ export async function recordAccountDisconnect(id: string, connectedAt: number): 
 export async function setGlobalBan(id: string, reason: string, banned: boolean): Promise<Account | null> {
   const account = await findAccountById(id);
   if (!account || account.isAdmin) return null;
+  invalidateAccountCache(id);
+
   await getDatabase().execute({
     sql: "UPDATE users SET is_banned = ?, ban_reason = ? WHERE id = ?",
     args: [banned ? 1 : 0, banned ? reason : null, id],
@@ -376,6 +419,7 @@ export async function setGlobalBan(id: string, reason: string, banned: boolean):
 export async function deleteAccount(id: string): Promise<boolean> {
   const account = await findAccountById(id);
   if (!account || account.isAdmin) return false;
+  invalidateAccountCache(id);
   await getDatabase().execute({ sql: "DELETE FROM users WHERE id = ?", args: [id] });
   return true;
 }
@@ -489,9 +533,16 @@ export async function verifySessionToken(token: string): Promise<Account | null>
 }
 
 export async function setVip(username: string, vip: boolean): Promise<boolean> {
+  for (const [id, entry] of accountCache.entries()) {
+    if (entry.data.username.toLowerCase() === username.toLowerCase()) {
+      invalidateAccountCache(id);
+      break;
+    }
+  }
   const result = await getDatabase().execute({
     sql: "UPDATE users SET is_vip = ? WHERE username = ? COLLATE NOCASE",
     args: [vip ? 1 : 0, username],
   });
   return Number(result.rowsAffected) > 0;
 }
+
