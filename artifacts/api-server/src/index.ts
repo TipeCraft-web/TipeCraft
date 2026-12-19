@@ -1,7 +1,7 @@
 import app from "./app";
 import { logger } from "./lib/logger";
 import { createServer } from "node:http";
-import { attachMultiplayerSignaling } from "./lib/multiplayerSignaling";
+import * as signalingModule from "./lib/multiplayerSignaling";
 import { initializeAccountStore } from "./lib/accountStore";
 
 const rawPort = process.env["PORT"];
@@ -19,20 +19,43 @@ if (Number.isNaN(port) || port <= 0) {
 }
 
 const server = createServer(app);
+
+// OPTIMIERUNG: Verbindungen länger offen halten -> spart wiederholte TLS-Handshakes & Bandbreite
+server.keepAliveTimeout = 65_000;
+server.headersTimeout = 66_000;
+
 await initializeAccountStore();
-const signalingServer = attachMultiplayerSignaling(server);
+const signalingServer = signalingModule.attachMultiplayerSignaling(server);
 
 server.listen(port, () => {
   logger.info({ port }, "Server listening");
 });
 
-const shutdown = () => {
+let isShuttingDown = false;
+const shutdown = async () => {
+  if (isShuttingDown) return;
+  isShuttingDown = true;
+
+  logger.info("Server shutting down, closing connections...");
   for (const client of signalingServer.clients) {
     client.close(1001, "Server shutting down");
   }
   signalingServer.close();
+
+  // Falls vorhanden, 24/7-Welt vor dem Beenden noch schnell in Turso sichern
+  const maybeFlush = (signalingModule as { flushDedicatedWorldOnShutdown?: () => Promise<void> })
+    .flushDedicatedWorldOnShutdown;
+  if (typeof maybeFlush === "function") {
+    try {
+      await maybeFlush();
+    } catch (err) {
+      logger.error({ err }, "Fehler beim finalen Speichern der Welt");
+    }
+  }
+
   server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 4000).unref();
 };
 
-process.once("SIGTERM", shutdown);
-process.once("SIGINT", shutdown);
+process.once("SIGTERM", () => void shutdown());
+process.once("SIGINT", () => void shutdown());
