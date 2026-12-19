@@ -118,5 +118,73 @@
         </p>
       </section>
     </main>
+        <!-- AFK-Schutz: Trennt alle Verbindungen nach 10 Minuten Inaktivität -->
+    <script>
+      (function () {
+        const AFK_TIMEOUT_MS = 10 * 60 * 1000; // 10 Minuten
+        let afkTimer = null;
+        let isAfk = false;
+        const activeSockets = new Set();
+
+        // Alle WebSockets automatisch erfassen, damit wir sie bei AFK schließen können
+        const OriginalWebSocket = window.WebSocket;
+        window.WebSocket = function (...args) {
+          const ws = new OriginalWebSocket(...args);
+          activeSockets.add(ws);
+          ws.addEventListener("close", () => activeSockets.delete(ws));
+          return ws;
+        };
+        window.WebSocket.prototype = OriginalWebSocket.prototype;
+
+        function triggerAfkMode() {
+          if (isAfk) return;
+          isAfk = true;
+
+          // 1. Alle laufenden WebSocket-Verbindungen zum Server sofort trennen
+          for (const ws of activeSockets) {
+            try {
+              ws.close(1000, "AFK Timeout");
+            } catch (_) {}
+          }
+          activeSockets.clear();
+
+          // 2. Seite leeren & freundliche Meldung anzeigen (stoppt 3D-Engine & Hintergrund-Traffic)
+          document.body.innerHTML = `
+            <div style="
+              position: fixed; inset: 0; background: #0f172a; color: #f8fafc;
+              display: flex; flex-direction: column; align-items: center; justify-content: center;
+              font-family: Inter, sans-serif; text-align: center; padding: 24px;
+            ">
+              <h2 style="margin: 0 0 12px; font-size: 24px;">Verbindung wegen Inaktivität getrennt</h2>
+              <p style="margin: 0 0 24px; color: #94a3b8; max-width: 420px;">
+                Du warst länger als 10 Minuten inaktiv. Um Server-Ressourcen zu sparen, wurde deine Sitzung pausiert.
+              </p>
+              <button onclick="window.location.reload()" style="
+                background: #22c55e; color: #052e16; border: none; border-radius: 8px;
+                padding: 12px 24px; font-size: 16px; font-weight: 600; cursor: pointer;
+              ">
+                Wieder verbinden
+              </button>
+            </div>
+          `;
+        }
+
+        function resetAfkTimer() {
+          if (isAfk) return;
+          clearTimeout(afkTimer);
+          afkTimer = setTimeout(triggerAfkMode, AFK_TIMEOUT_MS);
+        }
+
+        // Bei jeder Nutzer-Aktivität Timer zurücksetzen
+        ["mousemove", "mousedown", "keydown", "touchstart", "scroll", "pointerdown"].forEach((evt) => {
+          window.addEventListener(evt, resetAfkTimer, { passive: true });
+        });
+
+        resetAfkTimer();
+      })();
+    </script>
+  </body>
+</html>
+
   </body>
 </html>
